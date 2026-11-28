@@ -604,3 +604,37 @@ test('while leagues are owed a rebuild, a tick whose chunk was a cheap one goes 
   assert.deepEqual([part.skipped, part.sportKey, part.pending, part.more], [false, 'icehockey_nhl', 2, undefined]);
   assert.equal(JSON.parse(d.store.get('trends:icehockey_nhl')).lastError, null);
 });
+
+test('with no standard number posted for the player, a goblin or demon is told by the sportsbooks\' price on the same side, and by the player\'s other numbers', async () => {
+  const { pickemKindByPrice, pickemOf } = await import('../docs/trends.js');
+  assert.deepEqual([-650, -150, -149, -110, 105, 110, 300, null, undefined].map(pickemKindByPrice), ['goblin', 'goblin', 'alt', 'alt', 'alt', 'demon', 'demon', 'alt', 'alt']);
+
+  const mk = { player_shots_on_goal: { stat: 'shots', label: 'SOG', marketLabel: 'Shots on Goal' }, player_shots_on_goal_alternate: { stat: 'shots', label: 'SOG', marketLabel: 'Shots on Goal' } };
+  const pp = (name, point, side = 'Over') => ({ name: side, description: name, point, price: -137 });
+  const dk = (name, point, price, side = 'Over') => ({ name: side, description: name, point, price });
+  const o = { bookmakers: [
+    // PrizePicks posts no standard number for either player: every number of theirs is an alternate.
+    { key: 'prizepicks', title: 'PrizePicks', markets: [{ key: 'player_shots_on_goal_alternate', outcomes: [pp('Kyle Connor', 0.5), pp('Kyle Connor', 1.5), pp('Kyle Connor', 2.5), pp('Kyle Connor', 3.5), pp('Kyle Connor', 4.5), pp('Kyle Connor', 5.5), pp('Lane Hutson', 0.5), pp('Lane Hutson', 1.5, 'Under')] }] },
+    { key: 'draftkings', title: 'DraftKings', markets: [{ key: 'player_shots_on_goal_alternate', outcomes: [dk('Kyle Connor', 1.5, -650), dk('Kyle Connor', 2.5, -120), dk('Kyle Connor', 4.5, 240), dk('Lane Hutson', 1.5, -400, 'Under')] }] },
+    { key: 'betmgm', title: 'BetMGM', markets: [{ key: 'player_shots_on_goal_alternate', outcomes: [dk('Kyle Connor', 1.5, -500)] }] },
+  ] };
+  const lines = extractTrendLines(o, game, mk);
+  const kind = (name, point, side = 'over') => lines.find((l) => l.playerName === name && l.point === point).pickem[side].kind;
+  assert.equal(kind('Kyle Connor', 1.5), 'goblin', 'well odds-on at the sportsbooks');
+  assert.equal(kind('Kyle Connor', 0.5), 'goblin', 'no sportsbook prices it, and it is an easier number than one of his goblins');
+  assert.equal(kind('Kyle Connor', 2.5), 'alt', 'near even money says nothing either way');
+  assert.equal(kind('Kyle Connor', 3.5), 'alt', 'between a goblin and a demon, with no price');
+  assert.equal(kind('Kyle Connor', 4.5), 'demon');
+  assert.equal(kind('Kyle Connor', 5.5), 'demon', 'a harder number than one of his demons');
+  assert.equal(kind('Lane Hutson', 1.5, 'under'), 'goblin');
+  assert.equal(kind('Lane Hutson', 0.5), 'alt', 'nothing to go by');
+
+  // A board built before this: the kind stored is 'alt', and the row's own sportsbook prices settle it when it is shown.
+  const stored = { pickem: { kind: 'alt', link: 'x', bookKey: 'prizepicks', book: 'PrizePicks' }, quotes: [{ american: -650, decimal: 1.154, bookKey: 'draftkings' }, { american: -500, decimal: 1.2, bookKey: 'betmgm' }] };
+  assert.deepEqual([pickemOf(stored).kind, pickemOf(stored).link], ['goblin', 'x']);
+  assert.equal(pickemOf({ pickem: { kind: 'alt' }, quotes: [{ american: 180, decimal: 2.8, bookKey: 'fanduel' }] }).kind, 'demon');
+  assert.equal(pickemOf({ pickem: { kind: 'alt' }, quotes: [] }).kind, 'alt');
+  assert.equal(pickemOf({ pickem: { kind: 'alt' }, quotes: [{ american: -137, decimal: 1.73, bookKey: 'prizepicks' }] }).kind, 'alt', 'PrizePicks\' own flat price says nothing');
+  assert.equal(pickemOf({ pickem: { kind: 'demon' }, quotes: [{ american: -650, decimal: 1.154, bookKey: 'draftkings' }] }).kind, 'demon', 'a kind measured against the standard number stands');
+  assert.equal(pickemOf({ quotes: [] }), null);
+});
