@@ -558,3 +558,49 @@ test('a league owed a rebuild goes first, the one that plays soonest at the head
   const second = await runTrendsBuild(two.env, ctx, NOW + 5 * 60e3, failing);
   assert.deepEqual([second.skipped, second.sportKey], [false, 'basketball_nba']);
 });
+
+test('while leagues are owed a rebuild, a tick whose chunk was a cheap one goes on to the next chunks: three at most, the league in hand first', async () => {
+  const { chunkWasCheap, MAX_OWED_CHUNKS_PER_TICK } = await import('../worker/src/trends.js');
+  assert.equal(MAX_OWED_CHUNKS_PER_TICK, 3);
+  assert.equal(chunkWasCheap({ diag: ['espn probe: roster 403', 'espn bundle: 4 of 4 teams, 103 players, oldest 12.5h'] }), true);
+  assert.equal(chunkWasCheap({ diag: ['espn bundle: 3 of 4 teams, 80 players, oldest 2h'] }), false, 'a team the bundle does not hold sends the build to ESPN: that chunk has the tick to itself');
+  assert.equal(chunkWasCheap({ diag: ['espn bundle: 0 of 0 teams'] }), false);
+  assert.equal(chunkWasCheap({ diag: [] }), false);
+  assert.equal(chunkWasCheap(null), false);
+
+  const at = (h) => new Date(NOW + h * 3.6e6).toISOString();
+  const row = (id, eventId, sportKey, h) => ({ id, eventId, sportKey, playerName: id, athleteId: id, statKey: 'points', point: 9.5, side: 'over', commenceMs: NOW + h * 3.6e6, rates: { l20: 0.9 }, periods: { l20: { rate: 0.9, hits: 18, games: 20 } }, quotes: [{ american: -200, decimal: 1.5, bookKey: 'draftkings', book: 'DraftKings' }], american: -200, decimal: 1.5, logKey: `${id}:points` });
+  const seed = (store, nhlCount) => {
+    const nhl = Array.from({ length: nhlCount }, (_, i) => ({ ...nbaGame, id: `h${i}`, sport_key: 'icehockey_nhl', commence_time: at(4 + i / 10) }));
+    const nba = [{ ...nbaGame, id: 'n9', commence_time: at(20) }];
+    store.set('trends:icehockey_nhl', JSON.stringify({ sportKey: 'icehockey_nhl', title: 'NHL', builtAt: NOW - 60e3, checkedAt: NOW - 60e3, stampsVersion: STAMPS_VERSION - 1, stamps: {}, pending: 0, rows: nhl.map((g) => row(`r${g.id}`, g.id, 'icehockey_nhl', 4)), logs: {} }));
+    store.set('trends:basketball_nba', JSON.stringify({ sportKey: 'basketball_nba', title: 'NBA', builtAt: NOW - 3600e3, checkedAt: NOW - 3600e3, stampsVersion: STAMPS_VERSION - 1, stamps: {}, pending: 0, rows: [row('rn9', 'n9', 'basketball_nba', 20)], logs: {} }));
+    return { fetchFullSlate: async () => [...nba, ...nhl], deps: { basketball_nba: deps, icehockey_nhl: deps }, enabled: ['basketball_nba', 'icehockey_nhl'] };
+  };
+
+  // Eight NHL games and one NBA game, every chunk a cheap one: the whole of it in one tick.
+  const a = makeKvStore();
+  const optsA = { ...seed(a.store, 8), chain: () => true };
+  const one = await runTrendsBuild(a.env, ctx, NOW, optsA);
+  assert.deepEqual([one.sportKey, one.pending, one.more.map((m) => `${m.sportKey}:${m.pending}`)], ['icehockey_nhl', 2, ['icehockey_nhl:0', 'basketball_nba:0']]);
+  assert.equal((await runTrendsBuild(a.env, ctx, NOW + 5 * 60e3, optsA)).skipped, true, 'and nothing is owed after it');
+
+  // Twenty games: three chunks a tick, no more.
+  const b = makeKvStore();
+  const big = await runTrendsBuild(b.env, ctx, NOW, { ...seed(b.store, 20), chain: () => true });
+  assert.deepEqual([big.pending, big.more.map((m) => `${m.sportKey}:${m.pending}`)], [14, ['icehockey_nhl:8', 'icehockey_nhl:2']]);
+
+  // A chunk that was not a cheap one has the tick to itself, as before.
+  const c = makeKvStore();
+  const plain = await runTrendsBuild(c.env, ctx, NOW, seed(c.store, 8));
+  assert.deepEqual([plain.sportKey, plain.pending, plain.more], ['icehockey_nhl', 2, undefined]);
+
+  // A further chunk that fails is left for the next tick: the first one stands and nothing is written down against the league.
+  const d = makeKvStore();
+  let calls = 0;
+  const flaky = { ...deps, fetchOdds: async (...args) => { if (++calls > 6) throw new Error('odds are down'); return deps.fetchOdds(...args); } };
+  const opts = seed(d.store, 8);
+  const part = await runTrendsBuild(d.env, ctx, NOW, { ...opts, deps: { ...opts.deps, icehockey_nhl: flaky }, chain: () => true });
+  assert.deepEqual([part.skipped, part.sportKey, part.pending, part.more], [false, 'icehockey_nhl', 2, undefined]);
+  assert.equal(JSON.parse(d.store.get('trends:icehockey_nhl')).lastError, null);
+});
