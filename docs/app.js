@@ -11014,8 +11014,11 @@ const parlayMaxLegs = (book) => PARLAY_MAX_LEGS[book] ?? 20;
 const parlayBookId = (bookKey) => bookIdFor(bookKey) ?? String(bookKey ?? '').toLowerCase();
 const parlayBookName = (id) => SPORTSBOOKS[id]?.name ?? (id === 'prizepicks' ? 'PrizePicks' : id);
 const parlayRows = () => [...parlayState.sports].flatMap((k) => parlayState.rows[k] ?? []);
-// No PrizePicks leg on an alternate number: a goblin or demon pays its own multiplier, not the Power Play table.
+// A PrizePicks goblin or demon is a pick like any other, with no price: it pays its own multiplier, not the Power Play
+// table, so the leg says what it is and a lineup that holds one shows no payout (2026-11-28, the owner, of a lineup
+// built on 5 of 5: "only 1 SoG card came up. There's definitely more"). Until then these numbers were left out.
 const parlayQuote = (row) => {
+  if (parlayState.book === 'prizepicks' && row.pickem) return { american: null, decimal: null, link: row.pickem.link ?? null, book: 'PrizePicks', bookKey: 'prizepicks', pickem: row.pickem.kind };
   if (parlayState.book === 'prizepicks' && isAltLine(row)) return null;
   const at = (row.quotes ?? []).find((q) => parlayBookId(q.bookKey) === parlayState.book) ?? null;
   if (at || !row.ufc) return at;
@@ -11100,6 +11103,8 @@ async function loadParlaySport(sport) {
     return;
   }
   const url = new URL('/trends', CONFIG.WORKER_URL); url.searchParams.set('sport', sport);
+  // PrizePicks' goblins and demons on numbers no sportsbook prices come too: a PrizePicks lineup can take them (parlayQuote), and no other book is offered a row it has no price on.
+  url.searchParams.set('pickem', '1');
   const res = await fetch(url, { headers: { Accept: 'application/json' } });
   const body = await res.json();
   const t = body.trends;
@@ -11171,7 +11176,8 @@ function parlayCandidates() {
     if (r.ufc && s.ufcProps.size && !s.ufcProps.has(r.ufc.prop)) continue;
     const q = parlayQuote(r);
     if (!q) continue;
-    if (!q.unpriced && (q.american < s.odds[0] || q.american > s.odds[1])) continue;
+    // A leg with no price (no line yet, or a PrizePicks goblin or demon) has nothing to hold against the odds range.
+    if (!q.unpriced && !q.pickem && (q.american < s.odds[0] || q.american > s.odds[1])) continue;
     if (!r.ufc && !r.tennis) {
       if (!passesHitBars(s, (n) => parlayWindow(r, n, s.season))) continue;
       if (s.minH2H > 0 && !((r.periods?.h2h?.games ?? 0) > 0 && rate(r, 'h2h') >= s.minH2H - 1e-9)) continue;
@@ -11297,8 +11303,11 @@ function parlayLegFlag(row) {
   return `<p class="parlay-leg-red" title="${esc(flags.map((f) => `${f.title}: ${f.text}`).join(' '))}"><span aria-hidden="true">🚩</span> <strong>Red flag:</strong> ${esc(flags.map((f) => f.title).join(' · '))}</p>`;
 }
 
+/** The ticket's price: {decimal, american, priced, unpriced, pickem}. With a PrizePicks goblin or demon on it there is no price to show (decimal null): PrizePicks sets that lineup's payout itself. */
 function parlayPriceOf(legs) {
   const priced = legs.filter((l) => !l.quote?.unpriced && (Number.isFinite(l.quote?.decimal) || Number.isFinite(l.quote?.american)));
+  const pickem = legs.filter((l) => l.quote?.pickem).length;
+  if (pickem) return { decimal: null, american: null, priced: priced.length, unpriced: legs.length - priced.length - pickem, pickem };
   if (!priced.length) return null;
   const dec = parlayDecimal(priced.map((l) => l.quote.decimal ?? americanToDecimal(l.quote.american)), { pickem: parlayState.book === 'prizepicks' });
   return dec ? { decimal: dec, american: decimalToAmerican(dec), priced: priced.length, unpriced: legs.length - priced.length } : null;
@@ -11520,7 +11529,7 @@ function renderParlayLeg(leg) {
       <div class="parlay-leg-head">
         ${avatarHtml(r)}
         <div class="parlay-leg-who"><strong>${esc(r.playerName)}</strong> <small>${esc(r.team ?? '')}</small> ${stars(leg.score)}${roleTag(r.role)}${injuryTag(r.injury)}</div>
-        <span class="parlay-leg-price">${esc(formatAmerican(q.american))}</span>
+        ${q.pickem ? `<span class="parlay-leg-price is-pickem is-${esc(q.pickem)}" title="${esc((PICKEM_WORDS[q.pickem] ?? PICKEM_WORDS.alt).note)}">${esc((PICKEM_WORDS[q.pickem] ?? PICKEM_WORDS.alt).label)}</span>` : `<span class="parlay-leg-price">${esc(formatAmerican(q.american))}</span>`}
         <button type="button" class="parlay-lock ${locked ? 'is-on' : ''}" data-parlay-lock="${esc(r.id)}" aria-pressed="${locked}" title="${locked ? 'Unlock' : 'Lock this leg'}">${locked ? '🔒' : '🔓'}</button>
       </div>
       <p class="parlay-leg-line">${esc(lineText(r))} <small>${esc(teamAbbr(r.away))} @ ${esc(teamAbbr(r.home))} · ${esc(trendTimeFmt.format(new Date(r.commenceMs)))}</small></p>
@@ -11584,6 +11593,8 @@ function renderParlay() {
   // Every book, always, with how many of the upcoming lines it has posted: early in the day only a book or two has tomorrow's props up.
   const linesAt = new Map(PARLAY_BOOKS.map((b) => [b, 0]));
   for (const r of live) for (const q of r.quotes ?? []) { const b = parlayBookId(q.bookKey); if (linesAt.has(b)) linesAt.set(b, linesAt.get(b) + 1); }
+  // PrizePicks' goblins and demons are lines it has up too.
+  for (const r of live) if (r.pickem) linesAt.set('prizepicks', linesAt.get('prizepicks') + 1);
   if (!PARLAY_BOOKS.includes(s.book)) s.book = PARLAY_BOOKS[0];
   el.parlayBook.innerHTML = PARLAY_BOOKS.map((b) => `<option value="${esc(b)}" ${s.book === b ? 'selected' : ''}>${esc(parlayBookName(b))} (${linesAt.get(b) ? `${linesAt.get(b)} lines` : 'no lines yet'})</option>`).join('');
   const maxLegs = parlayMaxLegs(s.book);
@@ -11663,10 +11674,11 @@ function renderParlay() {
   const bookLines = linesAt.get(s.book) ?? 0;
   el.parlayResult.innerHTML = `${summary}${legs.length ? `
     <div class="parlay-card">
-      <div class="parlay-card-head"><strong>${legs.length}-leg ${s.book === 'prizepicks' ? 'Power Play' : 'parlay'}</strong> ${price ? `<span class="parlay-price">${esc(formatAmerican(price.american))}</span>` : ''}<span class="parlay-card-book">${bookBadge(s.book, parlayBookName(s.book))}${esc(parlayBookName(s.book))}</span></div>
+      <div class="parlay-card-head"><strong>${legs.length}-leg ${s.book === 'prizepicks' ? (price?.pickem ? 'lineup' : 'Power Play') : 'parlay'}</strong> ${price && Number.isFinite(price.decimal) ? `<span class="parlay-price">${esc(formatAmerican(price.american))}</span>` : ''}<span class="parlay-card-book">${bookBadge(s.book, parlayBookName(s.book))}${esc(parlayBookName(s.book))}</span></div>
       ${s.note ? `<p class="parlay-note">${esc(s.note)}</p>` : ''}
       ${parlayFlagNote(legs)}
-      ${price?.unpriced ? `<p class="parlay-note">${esc(String(price.unpriced))} leg${price.unpriced === 1 ? ' has' : 's have'} no line yet; the price covers the ${esc(String(price.priced))} priced leg${price.priced === 1 ? '' : 's'}.</p>` : legs.length && !price ? '<p class="parlay-note">No line on any of these legs yet; the price comes once a book posts them.</p>' : ''}
+      ${price?.pickem ? `<p class="parlay-note">${price.pickem === legs.length ? (legs.length === 1 ? 'This pick is' : `All ${legs.length} picks are`) : `${esc(String(price.pickem))} of these ${esc(String(legs.length))} picks ${price.pickem === 1 ? 'is' : 'are'}`} a goblin or demon. PrizePicks pays less for a goblin and more for a demon than a standard pick, so no payout is shown here: PrizePicks shows it once the picks are in your lineup.</p>` : ''}
+      ${price?.unpriced && !price.pickem ? `<p class="parlay-note">${esc(String(price.unpriced))} leg${price.unpriced === 1 ? ' has' : 's have'} no line yet; the price covers the ${esc(String(price.priced))} priced leg${price.priced === 1 ? '' : 's'}.</p>` : legs.length && !price ? '<p class="parlay-note">No line on any of these legs yet; the price comes once a book posts them.</p>' : ''}
       <div class="parlay-card-top">${all ? `<a class="parlay-all" href="${escUrl(all)}" target="_blank" rel="noopener">Add all ${legs.length} legs to your ${esc(parlayBookName(s.book))} slip ↗</a>` : some ? `<a class="parlay-all" href="${escUrl(some)}" target="_blank" rel="noopener">Add ${slipLegs.length} of ${legs.length} legs to your ${esc(parlayBookName(s.book))} slip ↗</a><p class="row-sub">${esc(parlayBookName(s.book))} has no slip link for the other ${legs.length - slipLegs.length}: add ${legs.length - slipLegs.length === 1 ? 'it' : 'them'} by hand (${legs.filter((l) => !slipLegs.includes(l)).map((l) => esc(l.row?.selection ?? l.selection ?? '')).filter(Boolean).join('; ')}).</p>` : parlaySlipNote(s.book, legs)}</div>
       <div class="parlay-legs">${legs.map(renderParlayLeg).join('')}</div>
       <div class="parlay-card-foot">${all ? `<a class="parlay-all" href="${escUrl(all)}" target="_blank" rel="noopener">Add all ${legs.length} legs to your ${esc(parlayBookName(s.book))} slip ↗</a>` : parlaySlipNote(s.book, legs)}${onyxQuick(legs.map((l) => ({ selection: l.row.selection, game: l.row.away && l.row.home ? `${l.row.away} @ ${l.row.home}` : '' })))}${playbookBlock({ key: playbookKey(s.book, legs.map((l) => l.row.id)), legs: legs.map((l) => ({ selection: l.row.selection ?? `${l.row.playerName} ${l.row.side} ${l.row.point} ${l.row.marketLabel ?? l.row.statLabel}`, game: l.row.ufc || l.row.tennis ? `${l.row.away} vs ${l.row.home}` : `${l.row.away} @ ${l.row.home}` })), book: s.book, bookName: parlayBookName(s.book) })}</div>
@@ -11674,7 +11686,7 @@ function renderParlay() {
     <div class="parlay-payout">
       <h3>Potential payout</h3>
       <label>Enter amount <span class="parlay-amount"><span>$</span><input id="parlayAmount" type="number" min="1" step="1" inputmode="decimal" value="${esc(String(s.amount))}"></span></label>
-      <div class="parlay-payout-value"><span>Payout</span><strong>${price ? `$${(s.amount * price.decimal).toFixed(2)}` : '—'}</strong></div>
+      <div class="parlay-payout-value"><span>Payout</span><strong>${price && Number.isFinite(price.decimal) ? `$${(s.amount * price.decimal).toFixed(2)}` : price?.pickem ? 'Set by PrizePicks' : '—'}</strong></div>
     </div>` : `<p class="empty">${s.note || (!live.length ? 'No lines on this board yet.' : !bookLines ? `${esc(parlayBookName(s.book))} has not posted lines for the upcoming games yet; pick a book with lines, or check back after it posts.` : 'Set the filters and hit Build.')}</p>`}`;
 }
 
@@ -11751,7 +11763,7 @@ el.parlayView?.addEventListener('input', (event) => {
   if (t === el.parlayL5) { s.minL5 = Math.max(0, Math.min(5, Math.round(Number(t.value) || 0))); el.parlayL5Label.textContent = hitBarText(s.minL5, 5); }
   else if (t === el.parlayL10) { s.minL10 = Math.max(0, Math.min(10, Math.round(Number(t.value) || 0))); el.parlayL10Label.textContent = hitBarText(s.minL10, 10); el.parlaySeasonNote.textContent = parlayBarsNote(s, parlaySeasonYear()); }
   else if (t === el.parlayH2H) { s.minH2H = Math.round(Number(t.value) / 10) / 10; el.parlayH2HLabel.textContent = s.minH2H ? `${Math.round(s.minH2H * 100)}%+` : 'Any'; }
-  else if (t.id === 'parlayAmount') { s.amount = Math.max(0, Number(t.value) || 0); const strong = el.parlayResult.querySelector('.parlay-payout-value strong'); const price = parlayPriceOf(s.built ?? []); if (strong) strong.textContent = price ? `$${(s.amount * price.decimal).toFixed(2)}` : '—'; }
+  else if (t.id === 'parlayAmount') { s.amount = Math.max(0, Number(t.value) || 0); const strong = el.parlayResult.querySelector('.parlay-payout-value strong'); const price = parlayPriceOf(s.built ?? []); if (strong) strong.textContent = price && Number.isFinite(price.decimal) ? `$${(s.amount * price.decimal).toFixed(2)}` : price?.pickem ? 'Set by PrizePicks' : '—'; }
 });
 el.parlayView?.addEventListener('change', (event) => {
   const s = parlayState; const t = event.target;

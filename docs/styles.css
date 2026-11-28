@@ -6861,9 +6861,9 @@ body:has(.history:not([hidden])) .trends-dock, body:has(.stats-panel:not([hidden
 a.trend-price { text-decoration: none; }
 /* A PrizePicks goblin or demon in the price's place, and the tag under a line a sportsbook prices: PrizePicks' own green and red. */
 a.trend-price.is-pickem { font-size: 0.86rem; letter-spacing: 0.01em; }
-a.trend-price.is-pickem.is-goblin, .pickem-tag.is-goblin { color: #7ee787; border-color: rgba(126, 231, 135, 0.55); }
-a.trend-price.is-pickem.is-demon, .pickem-tag.is-demon { color: #ff7b7b; border-color: rgba(239, 68, 68, 0.55); }
-a.trend-price.is-pickem.is-alt, .pickem-tag.is-alt { color: var(--text-muted, #a0a0cc); }
+a.trend-price.is-pickem.is-goblin, .pickem-tag.is-goblin, .parlay-leg-price.is-pickem.is-goblin { color: #7ee787; border-color: rgba(126, 231, 135, 0.55); }
+a.trend-price.is-pickem.is-demon, .pickem-tag.is-demon, .parlay-leg-price.is-pickem.is-demon { color: #ff7b7b; border-color: rgba(239, 68, 68, 0.55); }
+a.trend-price.is-pickem.is-alt, .pickem-tag.is-alt, .parlay-leg-price.is-pickem.is-alt { color: var(--text-muted, #a0a0cc); }
 .pickem-tag { display: inline-flex; align-items: center; margin: 6px 6px 0 0; padding: 3px 8px; border-radius: 999px; font-size: 0.7rem; font-weight: 800; letter-spacing: 0.04em; text-transform: uppercase; border: 1px solid rgba(160, 160, 204, 0.4); background: rgba(255, 255, 255, 0.04); }
 .pickem-note { margin: 8px 0 0; }
 a.trend-price.is-slip { border-color: var(--success); }
