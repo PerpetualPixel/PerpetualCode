@@ -5,6 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { runResultsDigest, digestStatus, etInstant, WINS_DAY_KEY, DIGEST_DAY_KEY } from '../worker/src/discord-results-digest.js';
+import { markForDayClear, purgeKey, DAY_CLEAR_PREFIX } from '../worker/src/discord-purge.js';
 
 const UPDATES = 'https://discord.com/api/webhooks/223456789012345678/zzzDEF_ghi-jklMNOpqrSTUvwxYZ0123456789abcdefghijklmnopqrstuvwxyzABCDEF';
 const WINS = 'https://discord.com/api/webhooks/723456789012345678/winsDEF_ghi-jklMNOpqrSTUvwxYZ0123456789abcdefghijklmnopqrstuvwxyzABCDEF';
@@ -129,4 +130,47 @@ test('the units in the message are the day\'s net: said when the day is up, left
   const r = await runResultsDigest(level.env, at(MORNING, 6, 7), { deps: deps(d2, { plays: async (date) => (date === DAY ? [play({ id: 'win', profit: 1 }), play({ id: 'lost', result: 'loss', profit: -1 })] : []), ledger: async () => null }) });
   assert.deepEqual([r.wins.wins, r.wins.units], [1, 0]);
   assert.equal(d2.calls[0].body.content, '🏆 **1 winner** · Friday, November 27', 'level on the day: the winner, and no units');
+});
+
+test('when a channel\'s daily roll-up goes out, the day\'s result cards there are handed to the sweep; a "so far" run clears nothing', async () => {
+  const listing = () => {
+    const store = new Map();
+    const kv = { async get(k) { return store.get(k)?.value ?? null; }, async put(k, value, opts = {}) { store.set(k, { value, metadata: opts.metadata ?? null }); }, async delete(k) { store.delete(k); },
+      async list({ prefix = '' } = {}) { return { keys: [...store.entries()].filter(([k]) => k.startsWith(prefix)).map(([name, v]) => ({ name, metadata: v.metadata })) }; } };
+    return { store, env: { DISCORD_UPDATES_WEBHOOK: UPDATES, POTD_KV: kv } };
+  };
+  const { env, store } = listing();
+  await markForDayClear(env, 'tennis-results', '777', inDay);
+  await markForDayClear(env, 'tennis-results', '778', inDay + 3600e3);
+  await markForDayClear(env, 'tennis-results', '999', inDay + 86400e3, '2026-11-28');
+  const d = fakeDiscord();
+  const so = await runResultsDigest(env, at(DAY, 23), { force: true, day: DAY, deps: deps(d, { ledger: async () => null }) });
+  assert.equal(so.daily.soFar, true);
+  assert.equal([...store.keys()].filter((k) => k.startsWith(DAY_CLEAR_PREFIX)).length, 3, 'a so-far run leaves every tag');
+  const r = await runResultsDigest(env, at(MORNING, 6, 7), { deps: deps(d, { ledger: async () => null }) });
+  assert.deepEqual([r.daily.posted, r.daily.cleared], [1, 2]);
+  assert.deepEqual([...store.keys()].filter((k) => k.startsWith(DAY_CLEAR_PREFIX)), [`${DAY_CLEAR_PREFIX}tennis-results:2026-11-28:999`], 'the next day\'s card waits for its own roll-up');
+  assert.ok(store.has(purgeKey('tennis-results', '777')) && store.has(purgeKey('tennis-results', '778')), 'handed to the sweep');
+  assert.equal((await runResultsDigest(env, at(MORNING, 6, 22), { deps: deps(d, { ledger: async () => null }) })).daily.cleared, undefined, 'posted once, cleared once');
+});
+
+test('one-offs: a list is posted one by one, each once; `again` posts a day already on record once more and writes its record afresh', async () => {
+  const { env, store } = makeEnv({ DISCORD_UPDATES_WEBHOOK: UPDATES });
+  const d = fakeDiscord();
+  // The day's roll-up is on record: an ordinary run skips it.
+  assert.equal((await runResultsDigest(env, at(MORNING, 6, 7), { deps: deps(d, { ledger: async () => null }) })).daily.posted, 1);
+  assert.equal(d.calls.length, 1);
+  assert.equal((await runResultsDigest(env, at(MORNING, 6, 22), { deps: deps(d, { ledger: async () => null }) })).daily.skipped, 'posted');
+  // A list of one-offs, one of them `again` for that day and one for a day with nothing: posted on any tick, once.
+  const list = [{ id: 'again-1', source: 'tennis', day: DAY, again: true }, { id: 'empty-1', source: 'tennis', day: '2026-11-20', again: true }, { id: 'off-1', source: 'nba', day: DAY, again: true }];
+  const r = await runResultsDigest(env, at(MORNING, 15), { deps: deps(d, { ledger: async () => null, oneOff: list }) });
+  assert.deepEqual(r.oneOff.map((o) => [o.id, o.posted ?? null, o.skipped ?? null]), [['again-1', 1, null], ['empty-1', null, 'no plays']], 'the NBA one is left out: no results channel for it');
+  assert.equal(d.calls.length, 2, 'the day went out once more');
+  assert.equal(JSON.parse(store.get(DIGEST_DAY_KEY(DAY))).at, at(MORNING, 15), 'its record is written afresh');
+  const again = await runResultsDigest(env, at(MORNING, 15, 15), { deps: deps(d, { ledger: async () => null, oneOff: list }) });
+  assert.equal(again.oneOff, undefined, 'each id once');
+  assert.equal(d.calls.length, 2);
+  // A single one-off still answers as one.
+  const one = await runResultsDigest(env, at(MORNING, 16), { deps: deps(d, { ledger: async () => null, oneOff: { id: 'single-1', source: 'tennis', day: DAY, again: true } }) });
+  assert.deepEqual([one.oneOff.id, one.oneOff.posted], ['single-1', 1]);
 });

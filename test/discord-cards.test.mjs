@@ -158,7 +158,7 @@ test('the line above the card says the bet outright, and the message carries the
   assert.equal(cardMessage(t['test-live'], { role: ROLE, buttons: false }).payload.components, undefined);
 });
 
-test('the template test: one card for each of the four, in the live channel, each with its picture and buttons, marked as a test, and nobody pinged', async () => {
+test('the template test: one card for each of the four, in the live channel, each with its picture and buttons, marked as a test; the live one pings the members\' role', async () => {
   const { env, store } = makeEnv({ DISCORD_LIVE_WEBHOOK: HOOK, DISCORD_UPDATES_WEBHOOK: UPDATES, DISCORD_LIVE_ROLE_ID: ROLE });
   hello(store);
   const d = fakeDiscord();
@@ -167,13 +167,14 @@ test('the template test: one card for each of the four, in the live channel, eac
   assert.deepEqual(drawn, ['test-live', 'test-won', 'test-lost', 'test-void']);
   assert.deepEqual(d.calls.map((c) => [c.method, c.url]), Array(4).fill(['POST', `${HOOK}?wait=true&with_components=true`]));
   assert.deepEqual(d.calls.map((c) => c.body.content), [
-    '🧪 **TEST · not a real play**\n🎾 **TAKE · Test Player to win the match** · −150 at FanDuel · 1u',
+    `🧪 **TEST · not a real play**\n<@&${ROLE}> 🎾 **TAKE · Test Player to win the match** · −150 at FanDuel · 1u`,
     '🧪 **TEST · not a real play**\n✅ **WON** · Test Player to win the match · final 6-0 4-6 7-6 · +0.67u',
     '🧪 **TEST · not a real play**\n❌ **LOST** · Test Player to win the match · final 6-0 4-6 3-6 · −1.00u',
     '🧪 **TEST · not a real play**\n⚪ **VOID** · Test Player to win the match · stake returned',
   ]);
-  for (const c of d.calls) {
-    assert.deepEqual(c.body.allowed_mentions, { parse: [], roles: [] }, 'a test of the templates pings nobody');
+  for (const [i, c] of d.calls.entries()) {
+    assert.deepEqual(c.body.allowed_mentions, { parse: [], roles: [ROLE] }, 'the role may be pinged, and only the live card\'s words carry the mention (2026-11-28): the settled ones ping nobody');
+    assert.equal(c.body.content.includes(`<@&${ROLE}>`), i === 0);
     assert.equal(c.file.size, PNG.length, 'the picture rides with the message');
     assert.deepEqual(c.body.embeds[0].image, { url: 'attachment://card.png' });
   }
@@ -524,7 +525,9 @@ test('the full template test: the four play cards in the live channel and the tw
   const d = fakeDiscord();
   await run(env, NOW, d, { testId: 't-both', testScope: 'cards+leans' });
   assert.deepEqual(d.calls.map((c) => c.url.split('?')[0]), [HOOK, HOOK, HOOK, HOOK, LEANS, LEANS]);
-  assert.ok(d.calls.every((c) => c.body.content.startsWith('🧪 **TEST · not a real play**') && c.file && c.body.allowed_mentions.roles.length === 0));
+  assert.ok(d.calls.every((c) => c.body.content.startsWith('🧪 **TEST · not a real play**') && c.file));
+  assert.deepEqual(d.calls.map((c) => c.body.allowed_mentions.roles), [[ROLE], [ROLE], [ROLE], [ROLE], [], []], 'the play cards may ping the members\' role, the leans never');
+  assert.deepEqual(d.calls.map((c) => c.body.content.includes(`<@&${ROLE}>`)), [true, false, false, false, false, false], 'only the live play card carries the mention');
   assert.deepEqual((await discordStatus(env)).test, { id: 't-both', state: 'done', at: NOW, cards: 4, leans: 2, pictures: 6, buttons: true });
   await run(env, NOW + 60e3, d, { testId: 't-both', testScope: 'cards+leans' });
   assert.equal(d.calls.length, 6);
@@ -535,8 +538,9 @@ test('a look at a restyle: one live play card in the live channel and one lean c
   hello(store);
   const d = fakeDiscord();
   await run(env, NOW, d, { testId: 't-pair', testScope: 'pair' });
-  assert.deepEqual(d.calls.map((c) => [c.url.split('?')[0], c.body.content.split('\n')[1].split(' · ')[0]]), [[HOOK, '🎾 **TAKE'], [LEANS, '💡 **LEAN']]);
-  assert.ok(d.calls.every((c) => c.file && c.body.allowed_mentions.roles.length === 0));
+  assert.deepEqual(d.calls.map((c) => [c.url.split('?')[0], c.body.content.split('\n')[1].split(' · ')[0]]), [[HOOK, `<@&${ROLE}> 🎾 **TAKE`], [LEANS, '💡 **LEAN']]);
+  assert.ok(d.calls.every((c) => c.file));
+  assert.deepEqual(d.calls.map((c) => c.body.allowed_mentions.roles), [[ROLE], []], 'the play pings the members\' role, the lean nobody');
   assert.deepEqual((await discordStatus(env)).test, { id: 't-pair', state: 'done', at: NOW, cards: 1, leans: 1, pictures: 2, buttons: true });
 });
 

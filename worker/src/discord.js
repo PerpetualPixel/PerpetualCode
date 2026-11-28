@@ -43,7 +43,7 @@
  * The webhook URL is a credential: it is read from the environment, never
  * logged, and never returned by a route.
  */
-import { markForPurge } from './discord-purge.js';
+import { markForPurge, markForDayClear } from './discord-purge.js';
 import { etParts } from './potd.js';
 import { tennisLivePlaysKey, liveRecordOf, TENNIS_LIVE_PLAYS_INDEX } from './tennis-live-plays.js';
 import { SPORTSBOOKS } from '../../docs/engine.js';
@@ -91,7 +91,7 @@ const TOUR = { atp: 'ATP', wta: 'WTA' };
  * this value and the next tick posts one sample play, marked as a test, with the role ping; the tick after edits it
  * to its settled form. That is the whole path a real play takes.
  */
-export const TEST_ALERT_ID = '2026-11-25-8';
+export const TEST_ALERT_ID = '2026-11-28-1';
 /**
  * What the test sends: 'cards' (one card for each template in the live channel: live play, won, lost, void, with
  * their buttons and no ping), 'all' (one alert with its ping, its edit, and the result card), 'results' (the
@@ -519,7 +519,7 @@ export async function syncLiveDiscord(env, now = Date.now(), { deps = {} } = {})
     // One card for each template, in the live channel, with their buttons: nobody is pinged. With 'cards+leans' the two lean cards follow, in the leans channel.
     const cards = [];
     const pair = testScope === 'pair';
-    for (const play of Object.values(testPlays(now)).slice(0, pair ? 1 : 4)) cards.push(await dress(play, { record: testRecord, role: null, test: true }));
+    for (const play of Object.values(testPlays(now)).slice(0, pair ? 1 : 4)) cards.push(await dress(play, { record: testRecord, test: true }));
     const leanCards = [];
     if (testScope !== 'cards' && cfg.leans) for (const play of Object.values(testLeans(now)).slice(0, pair ? 1 : 2)) leanCards.push(await dress(play, { role: null, test: true }));
     ledger.test = { id: testId, state: 'sending', at: now };
@@ -559,7 +559,7 @@ export async function syncLiveDiscord(env, now = Date.now(), { deps = {} } = {})
     let state = cfg.updates ? 'sent' : 'no results channel';
     for (const card of cards) {
       const u = await send(cfg.updates, card);
-      if (!u.ok) { state = 'failed'; fail('test result', u); }
+      if (!u.ok) { state = 'failed'; fail('test result', u); } else await markForDayClear(env, 'tennis-results', u.id, now);
     }
     ledger.test = { id: testId, state: 'done', at: now, updates: state };
     dirty = true;
@@ -580,7 +580,7 @@ export async function syncLiveDiscord(env, now = Date.now(), { deps = {} } = {})
     if (cfg.updates) {
       const u = await send(cfg.updates, await dress(won, { record: testRecord, result: true, test: true }));
       ledger.test.updates = u.ok ? 'sent' : 'failed';
-      if (!u.ok) fail('test update', u);
+      if (!u.ok) fail('test update', u); else await markForDayClear(env, 'tennis-results', u.id, now);
     }
     dirty = true;
   }
@@ -642,7 +642,12 @@ export async function syncLiveDiscord(env, now = Date.now(), { deps = {} } = {})
       ledger.plays[p.id] = { ...entry, state: 'done', doneAt: now, lv: LINK_VERSION };
       out.settled++;
       // `res` says whether the result reached the results channel: one Discord refused is tried again below.
-      if (cfg.updates) { const u = await send(cfg.updates, await mine({ result: true })); ledger.plays[p.id].res = Boolean(u.ok || u.unknown); if (!u.ok && !u.unknown) { ledger.plays[p.id].resTries = 1; fail('update', u); } }
+      if (cfg.updates) {
+        const u = await send(cfg.updates, await mine({ result: true })); ledger.plays[p.id].res = Boolean(u.ok || u.unknown);
+        if (!u.ok && !u.unknown) { ledger.plays[p.id].resTries = 1; fail('update', u); }
+        // Tagged with its day: it comes down when the day's roll-up has gone out (worker/src/discord-purge.js).
+        if (u.ok && u.id) await markForDayClear(env, 'tennis-results', u.id, now);
+      }
       dirty = true;
     }
   }
@@ -658,6 +663,7 @@ export async function syncLiveDiscord(env, now = Date.now(), { deps = {} } = {})
     const u = await send(cfg.updates, await dress(p, { record: await recordOf(p), result: true, ...(lean ? { role: null } : {}) }));
     ledger.plays[p.id] = u.ok || u.unknown ? { ...entry, res: true } : { ...entry, res: false, resTries: (entry.resTries ?? 0) + 1 };
     if (!u.ok && !u.unknown) fail('update', u);
+    if (u.ok && u.id) await markForDayClear(env, 'tennis-results', u.id, now);
     dirty = true;
   }
   // A message posted with older links (the worker's own address under its buttons) is edited once, as it stands,

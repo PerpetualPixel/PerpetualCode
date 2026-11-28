@@ -26,14 +26,55 @@ export const PURGE_PREFIX = 'discord:purge:';
 export const PURGE_A_SWEEP = 40;
 const MARK_TTL = 3 * 86400;
 
-/** The live channels' webhooks by the name a mark carries. */
+/** The channels' webhooks by the name a mark carries: the live channels, and the results channels (see the day's clear). */
 export const PURGE_CHANNELS = {
   'tennis-live': (env) => discordConfig(env).live,
   'tennis-leans': (env) => discordConfig(env).leans,
   nba: (env) => webhookOf(env?.DISCORD_LIVE_BASKETBALL_WEBHOOK),
   nfl: (env) => webhookOf(env?.DISCORD_FOOTBALL_WEBHOOK),
+  'tennis-results': (env) => discordConfig(env).updates,
+  'nba-results': (env) => webhookOf(env?.DISCORD_NBA_RESULTS_WEBHOOK),
+  'nfl-results': (env) => webhookOf(env?.DISCORD_NFL_RESULTS_WEBHOOK),
 };
 export const purgeKey = (channel, messageId) => `${PURGE_PREFIX}${channel}:${messageId}`;
+
+/*
+ * The results channels' day (2026-11-28, the owner: "at the end of the day ... the results channel should just
+ * have the daily, if not the daily and the weekly wrap up"): each play's result card is tagged with the day it
+ * belongs to (the 6am-to-6am ET window, worker/src/discord-results-digest.js) when it is posted, and when that
+ * day's roll-up lands the tagged cards of that day and any earlier are handed to the sweep, due at once. The
+ * roll-ups themselves are never tagged, so they stay.
+ */
+export const DAY_CLEAR_PREFIX = 'discord:dayclear:';
+export const dayClearKey = (channel, dateKey, messageId) => `${DAY_CLEAR_PREFIX}${channel}:${dateKey}:${messageId}`;
+/** The ET date of the results day `now` falls in: a day runs 6am to 6am ET. */
+export const resultsDayOf = (now) => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit' }).format(now - 6 * 3600e3);
+
+/** A result card just posted: tagged with its day, to come down when that day's roll-up has gone out. */
+export async function markForDayClear(env, channel, messageId, at, dateKey = resultsDayOf(at)) {
+  if (!messageId || !PURGE_CHANNELS[channel] || !env?.POTD_KV) return false;
+  await env.POTD_KV.put(dayClearKey(channel, dateKey, messageId), '1', { metadata: { channel, messageId: String(messageId), at, day: dateKey }, expirationTtl: 10 * 86400 });
+  return true;
+}
+
+/**
+ * The day's roll-up has gone out for a results channel: every result card tagged with that day or an earlier one
+ * is handed to the sweep, due at once. Returns how many.
+ */
+export async function clearResultCards(env, channel, dateKey, now = Date.now()) {
+  if (!env?.POTD_KV?.list) return 0;
+  const listed = await env.POTD_KV.list({ prefix: `${DAY_CLEAR_PREFIX}${channel}:`, limit: 1000 });
+  let n = 0;
+  for (const key of listed?.keys ?? []) {
+    const m = key.metadata ?? {};
+    if (!m.messageId || !m.day) { await env.POTD_KV.delete(key.name); continue; }
+    if (m.day > dateKey) continue;
+    await markForPurge(env, channel, m.messageId, now - SHOW_MS);
+    await env.POTD_KV.delete(key.name);
+    n++;
+  }
+  return n;
+}
 
 /** A message just posted to a live channel: marked to come down SHOW_MS after `at`. Nothing without an id. */
 export async function markForPurge(env, channel, messageId, at) {

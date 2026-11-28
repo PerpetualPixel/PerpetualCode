@@ -326,7 +326,7 @@ test('the one-off rides a deploy: posted once on the first tick whatever the hou
   assert.deepEqual(await runResultsDigest(env, at('2026-11-25', 22, 7), { deps: { fetch: d.fetch, oneOff: { id: 'y', source: 'nfl', day: '2026-11-25' } } }), { skipped: 'hour' });
   assert.ok(!store.has(DIGEST_ONE_OFF_KEY('y')));
   // None is pending in the code.
-  assert.equal(ONE_OFF, null);
+  assert.ok(ONE_OFF === null || (Array.isArray(ONE_OFF) && ONE_OFF.every((o) => o.id && o.source && o.day)), 'none, or a list of {id, source, day}');
 });
 
 test('the roll-up goes as its card: the picture as the one embed with the tag in the content, the day recorded as drawn; the written roll-up when the picture cannot be drawn or Discord refuses it', async () => {

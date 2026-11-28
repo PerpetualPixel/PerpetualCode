@@ -58,6 +58,7 @@ import { tennisLivePlaysKey, liveRecordOf } from './tennis-live-plays.js';
 import { SPORTSBOOKS } from '../../docs/engine.js';
 import { resultsCardModel, weeklyCardModel } from './results-card.js';
 import { winsCollageModel } from './wins-collage.js';
+import { clearResultCards } from './discord-purge.js';
 
 export const DIGEST_HOUR = 6; // 6am ET, every day; the weekly on Monday
 /**
@@ -78,7 +79,17 @@ export const DIGEST_STATUS_KEY = 'discord:digest:status';
  * whose window is still open posts what has settled "so far" and leaves no day record, so the morning's roll-up
  * still covers the whole day.
  */
-export const ONE_OFF = null; // the last: { id: '2026-11-25-nba-1', source: 'nba', day: '2026-11-25' }, the NBA channel's first evening
+// One or a list; `again` posts a day whose roll-up is already on record once more (2026-11-28: the results
+// channels were cleared by hand and the roll-up cards went with the play cards, so each day's is posted again).
+export const ONE_OFF = [
+  { id: '2026-11-28-again-tennis-25', source: 'tennis', day: '2026-11-25', again: true },
+  { id: '2026-11-28-again-tennis-26', source: 'tennis', day: '2026-11-26', again: true },
+  { id: '2026-11-28-again-tennis-27', source: 'tennis', day: '2026-11-27', again: true },
+  { id: '2026-11-28-again-nba-25', source: 'nba', day: '2026-11-25', again: true },
+  { id: '2026-11-28-again-nba-27', source: 'nba', day: '2026-11-27', again: true },
+  { id: '2026-11-28-again-nfl-26', source: 'nfl', day: '2026-11-26', again: true },
+  { id: '2026-11-28-again-nfl-27', source: 'nfl', day: '2026-11-27', again: true },
+]; // before these: { id: '2026-11-25-nba-1', source: 'nba', day: '2026-11-25' }, the NBA channel's first evening
 export const DIGEST_ONE_OFF_KEY = (id) => `discord:digest:oneoff:${id}`;
 /** The channels whose daily goes out when the day's last game ends. */
 export const SLATE_SOURCES = ['nba', 'nfl'];
@@ -348,14 +359,15 @@ const writeJson = (env, key, value) => env.POTD_KV.put(key, JSON.stringify(value
  * roll-up alone: its window as it stands when the window is still open (said "so far", and nothing recorded, so
  * the morning's post still covers the whole day), the day as usual once it has closed.
  */
-async function runSource(env, name, source, hook, now, clock, { fetcher, tag, deps, picture, day = null, early = false }) {
+async function runSource(env, name, source, hook, now, clock, { fetcher, tag, deps, picture, day = null, early = false, again = false }) {
   const out = { daily: null, weekly: null };
   const win = day ? { playedDateKey: day, startMs: etInstant(day, DIGEST_HOUR), endMs: etInstant(shiftDate(day, 1), DIGEST_HOUR) } : digestWindow(clock.date);
   const { playedDateKey } = win;
   // `early` is the day's roll-up posted at the end of its slate, before its window closes: the whole day's, said and recorded as such.
   const soFar = Boolean(day) && now < win.endMs && !early;
   const startMs = win.startMs; const endMs = now < win.endMs && (soFar || early) ? now : win.endMs;
-  const onFile = soFar ? null : await readJson(env, DIGEST_DAY_KEY(playedDateKey, name));
+  // `again`: the day is posted once more although it is on record (a one-off), and the record is written afresh.
+  const onFile = soFar || again ? null : await readJson(env, DIGEST_DAY_KEY(playedDateKey, name));
   if (onFile) {
     out.daily = { skipped: 'posted', day: playedDateKey };
     // A day posted at the end of its slate: what settled after that (a play graded late) is added to the day's tally, so the week's roll-up counts it. Nothing is posted.
@@ -373,6 +385,9 @@ async function runSource(env, name, source, hook, now, clock, { fetcher, tag, de
       if (r.ok) {
         if (!soFar) await writeJson(env, DIGEST_DAY_KEY(playedDateKey, name), { at: now, plays: plays.length, ...talliesOf(plays), messageIds: r.ids, card: r.card, ...(early ? { early: true } : {}) });
         out.daily = { posted: r.ids.length, day: playedDateKey, plays: plays.length, card: r.card, ...(soFar ? { soFar: true } : {}), ...(early ? { early: true } : {}) };
+        // The day's roll-up is up: the play-by-play result cards of the day (and any earlier still there) come down,
+        // so the channel keeps the roll-ups alone (2026-11-28, the owner; worker/src/discord-purge.js).
+        if (!soFar) { const cleared = await clearResultCards(env, `${name}-results`, playedDateKey, now).catch(() => 0); if (cleared) out.daily.cleared = cleared; }
       } else {
         out.daily = { failed: r.status, day: playedDateKey };
       }
@@ -494,13 +509,17 @@ export async function runResultsDigest(env, now = Date.now(), { force = false, d
   // The one-off first, on any tick: once, marked before it is sent so a run that dies mid-send does not send it again.
   const oneOff = deps.oneOff !== undefined ? deps.oneOff : ONE_OFF;
   let oneOffOut = null;
-  if (oneOff?.id && hooks[oneOff.source] && SOURCES[oneOff.source] && !(await readJson(env, DIGEST_ONE_OFF_KEY(oneOff.id)))) {
-    await writeJson(env, DIGEST_ONE_OFF_KEY(oneOff.id), { at: now, state: 'sending', ...oneOff });
-    io.tag = await mention();
-    const r = await runSource(env, oneOff.source, SOURCES[oneOff.source], hooks[oneOff.source], now, clock, { ...io, day: oneOff.day });
-    await writeJson(env, DIGEST_ONE_OFF_KEY(oneOff.id), { at: now, state: r.daily?.posted ? 'done' : 'skipped', ...oneOff, result: r.daily });
-    oneOffOut = { id: oneOff.id, source: oneOff.source, ...r.daily };
+  const oneOffs = Array.isArray(oneOff) ? oneOff : oneOff ? [oneOff] : [];
+  const oneOffOuts = [];
+  for (const one of oneOffs) {
+    if (!one?.id || !hooks[one.source] || !SOURCES[one.source] || await readJson(env, DIGEST_ONE_OFF_KEY(one.id))) continue;
+    await writeJson(env, DIGEST_ONE_OFF_KEY(one.id), { at: now, state: 'sending', ...one });
+    io.tag ??= await mention();
+    const r = await runSource(env, one.source, SOURCES[one.source], hooks[one.source], now, clock, { ...io, day: one.day, again: Boolean(one.again) });
+    await writeJson(env, DIGEST_ONE_OFF_KEY(one.id), { at: now, state: r.daily?.posted ? 'done' : 'skipped', ...one, result: r.daily });
+    oneOffOuts.push({ id: one.id, source: one.source, ...r.daily });
   }
+  if (oneOffOuts.length) oneOffOut = Array.isArray(oneOff) ? oneOffOuts : oneOffOuts[0];
   // The NBA's and the NFL's day, the moment its slate is over: on any tick, and not on a forced or one-day run (those say what they were asked).
   let slateOut = null;
   if (!force && !day) {

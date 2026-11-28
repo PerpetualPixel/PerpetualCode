@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { syncBasketballDiscord, syncFootballDiscord, syncLeagueDiscord, leagueConfig, footballStatus, LEAGUES, basketballConfig, basketballStatus, slipPost, gradePost, slipLine, slipMessage, playbookLines, testSlipPost, DISCORD_NBA_LEDGER_KEY, NBA_FRESH_MS, REPLY_HINT } from '../worker/src/discord-nba.js';
 import { slipCardSvg, slipCardHeight, textWidth, CARD_W } from '../worker/src/card-svg.js';
-import { purgeKey } from '../worker/src/discord-purge.js';
+import { purgeKey, dayClearKey, resultsDayOf } from '../worker/src/discord-purge.js';
 
 const NOW = Date.parse('2026-11-26T01:12:00Z');
 const HOOK = 'https://discord.com/api/webhooks/423456789012345678/nbaDEF_ghi-jklMNOpqrSTUvwxYZ0123456789abcdefghijklmnopqrstuvwxyzABCDEF';
@@ -191,14 +191,14 @@ test('when the game ends each open post is settled once, and its card in the liv
   assert.equal(Object.values(ledgerOf(refused.store).posts)[0].state, 'open');
 });
 
-test('the test card goes out once, marked as a test and tagging nobody; the status says what is set up and never the address', async () => {
+test('the test card goes out once, marked as a test and pinging the members\' role as a real play would; the status says what is set up and never the address', async () => {
   const { env, store } = makeEnv({ DISCORD_LIVE_BASKETBALL_WEBHOOK: HOOK, DISCORD_LIVE_ROLE_ID: ROLE });
   const d = fakeDiscord();
   await run(env, NOW, d, { games: [], testId: 't-nba' });
   await run(env, NOW + 60e3, d, { games: [], testId: 't-nba' });
   assert.equal(d.calls.length, 1);
-  assert.match(d.calls[0].body.content, /^🧪 \*\*TEST · not a real play\*\*\n🏀 \*\*LIVE PLAY\*\* · \+105 at FanDuel · 1u\nTest Guard Over 19\.5 Points \(Test Team at Sample Team\)/);
-  assert.deepEqual(d.calls[0].body.allowed_mentions, { parse: [], users: [] });
+  assert.match(d.calls[0].body.content, new RegExp(`^🧪 \\*\\*TEST · not a real play\\*\\*\\n<@&${ROLE}> 🏀 \\*\\*LIVE PLAY\\*\\* · \\+105 at FanDuel · 1u\\nTest Guard Over 19\\.5 Points \\(Test Team at Sample Team\\)`));
+  assert.deepEqual(d.calls[0].body.allowed_mentions, { parse: [], users: [], roles: [ROLE] });
   const status = await basketballStatus(env);
   assert.deepEqual([status.channel, status.secretRejected, status.role, status.test.state, status.test.picture, status.lastError], [true, false, true, 'done', true, null]);
   assert.ok(!JSON.stringify(status).includes('423456789012345678') && !JSON.stringify(status).includes('nbaDEF'));
@@ -412,6 +412,7 @@ test('with a results webhook, each settled play\'s card goes to the results chan
   assert.equal(d.calls[1].body.components, undefined, 'the results card carries no button');
   const entry = Object.values(ledgerOf(store).posts)[0];
   assert.deepEqual([entry.state, entry.res], ['done', true]);
+  assert.ok([...store.keys()].some((k) => k.startsWith(`discord:dayclear:nba-results:${resultsDayOf(NOW + 2 * 3600e3)}:`)), 'the result card is tagged with its day, to come down with the roll-up');
   await runR(env, NOW + 3 * 3600e3, d, { play: playOf([slip()], { builtAt: NOW }), watch });
   assert.equal(d.calls.length, 2, 'and never again');
   const status = await basketballStatus(env);

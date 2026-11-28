@@ -38,7 +38,7 @@
  * The webhook address is a credential (see worker/src/discord.js): only in the worker's secrets, never logged,
  * never returned by a route.
  */
-import { markForPurge } from './discord-purge.js';
+import { markForPurge, markForDayClear } from './discord-purge.js';
 import { deliver, readJson, markTest, webhookOf, discordConfig } from './discord.js';
 import { readWatchIndex, liveWatchKey } from './live-probe.js';
 import { livePlayKey, boxValue } from './live-board.js';
@@ -48,8 +48,8 @@ import { getSettings } from './settings.js';
 
 /** A league's channel: its webhook secret, its ledger, how it is named, and its test card's id (a new value sends one more). */
 export const LEAGUES = {
-  nba: { secret: 'DISCORD_LIVE_BASKETBALL_WEBHOOK', results: 'DISCORD_NBA_RESULTS_WEBHOOK', ledger: 'discord:nba:ledger', name: 'NBA', emoji: '🏀', testId: '2026-11-25-nba-1' },
-  nfl: { secret: 'DISCORD_FOOTBALL_WEBHOOK', results: 'DISCORD_NFL_RESULTS_WEBHOOK', ledger: 'discord:nfl:ledger', name: 'NFL', emoji: '🏈', testId: '2026-11-25-nfl-1' },
+  nba: { secret: 'DISCORD_LIVE_BASKETBALL_WEBHOOK', results: 'DISCORD_NBA_RESULTS_WEBHOOK', ledger: 'discord:nba:ledger', name: 'NBA', emoji: '🏀', testId: '2026-11-28-nba-1' },
+  nfl: { secret: 'DISCORD_FOOTBALL_WEBHOOK', results: 'DISCORD_NFL_RESULTS_WEBHOOK', ledger: 'discord:nfl:ledger', name: 'NFL', emoji: '🏈', testId: '2026-11-28-nfl-1' },
 };
 export const DISCORD_NBA_LEDGER_KEY = LEAGUES.nba.ledger;
 /** A slip is posted only while the board that made it is this fresh: an older build's prices are gone. */
@@ -253,13 +253,15 @@ export async function syncLeagueDiscord(env, now = Date.now(), league = 'nba', {
     entry.res = Boolean(u.ok || u.unknown);
     if (!entry.res) { entry.resTries = (entry.resTries ?? 0) + 1; entry.resAt = now; fail('result', u); }
     else ledger.lastResultAt = now;
+    // Tagged with its day: it comes down when the day's roll-up has gone out (worker/src/discord-purge.js).
+    if (u.ok && u.id) await markForDayClear(env, `${league}-results`, u.id, now);
   };
 
   // The test card, once per test id.
   const testId = deps.testId ?? sport.testId;
   if (testId && ledger.test?.id !== testId) {
     const post = testSlipPost(now, league);
-    const card = slipMessage(post, { png: await picture(post), buttons: !ledger.noButtons });
+    const card = slipMessage(post, { png: await picture(post), role: cfg.role, buttons: !ledger.noButtons });
     markTest(card.payload); if (card.plain !== card.payload) markTest(card.plain);
     ledger.test = { id: testId, state: 'sending', at: now };
     await writeLedger(env, ledger);

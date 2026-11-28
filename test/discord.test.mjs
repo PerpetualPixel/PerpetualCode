@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { discordConfig, livePlayMessage, liveResultMessage, syncLiveDiscord, discordStatus, testAlertMessage, whyLine, meter, cardLink, bookRedirect, TEST_ALERT_ID, DISCORD_LEDGER_KEY, FRESH_MS, POST_TRIES } from '../worker/src/discord.js';
-import { purgeKey } from '../worker/src/discord-purge.js';
+import { purgeKey, dayClearKey, resultsDayOf } from '../worker/src/discord-purge.js';
 
 const NOW = Date.parse('2026-11-25T18:00:00Z');
 const HOOK = 'https://discord.com/api/webhooks/123456789012345678/abcDEF_ghi-jklMNOpqrSTUvwxYZ0123456789abcdefghijklmnopqrstuvwxyzABCDEF';
@@ -184,6 +184,7 @@ test('a tracked play is posted once when it opens; when it settles its card is l
   assert.match(d.calls[1].body.embeds[0].description, /^\*\*Final 6-0 4-6 7-6\*\* · \*\*\+0\.57u\*\*/);
   assert.match(d.calls[1].body.embeds[0].footer.text, /^Our Match Winner record: 8-2 · \+3\.29u$/);
   assert.equal(JSON.parse(store.get(DISCORD_LEDGER_KEY)).plays['atp:1:live_ml'].state, 'done');
+  assert.ok(store.has(dayClearKey('tennis-results', resultsDayOf(NOW + 40 * 60e3), '900000000000000002')), 'the result card is tagged with its day, to come down with the roll-up');
   assert.deepEqual(await sync(env, NOW + 41 * 60e3, d, plays), { posted: 0, settled: 0, failed: 0 });
   assert.equal(d.calls.length, 2, 'and never again');
 });

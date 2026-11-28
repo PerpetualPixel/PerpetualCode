@@ -4,7 +4,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { markForPurge, purgeLiveCards, purgeKey, SHOW_MS, PURGE_A_SWEEP, PURGE_PREFIX, PURGE_CHANNELS } from '../worker/src/discord-purge.js';
+import { markForPurge, purgeLiveCards, purgeKey, SHOW_MS, PURGE_A_SWEEP, PURGE_PREFIX, PURGE_CHANNELS, markForDayClear, clearResultCards, dayClearKey, resultsDayOf, DAY_CLEAR_PREFIX } from '../worker/src/discord-purge.js';
 
 const LIVE = 'https://discord.com/api/webhooks/123456789012345678/abcDEF_ghi-jklMNOpqrSTUvwxYZ0123456789abcdefghijklmnopqrstuvwxyzABCDEF';
 const LEANS = 'https://discord.com/api/webhooks/323456789012345678/yyyDEF_ghi-jklMNOpqrSTUvwxYZ0123456789abcdefghijklmnopqrstuvwxyzABCDEF';
@@ -36,7 +36,7 @@ test('a posted card is marked with its channel, id and time; nothing is marked w
   assert.equal(await markForPurge(env, 'results', '1', NOW), false);
   assert.equal(store.size, 2);
   assert.ok(purgeKey('nfl', '5').startsWith(PURGE_PREFIX));
-  assert.deepEqual(Object.keys(PURGE_CHANNELS), ['tennis-live', 'tennis-leans', 'nba', 'nfl']);
+  assert.deepEqual(Object.keys(PURGE_CHANNELS), ['tennis-live', 'tennis-leans', 'nba', 'nfl', 'tennis-results', 'nba-results', 'nfl-results']);
   assert.equal(SHOW_MS, 15 * 60e3);
 });
 
@@ -92,4 +92,29 @@ test('a mark for a channel no longer set up is dropped, a broken mark too, and a
   const plain = { POTD_KV: { async get() { return null; }, async put() {}, async delete() {} } };
   assert.deepEqual(await purgeLiveCards(plain, NOW), { due: 0, deleted: 0, failed: 0, waiting: 0 });
   assert.equal(await markForPurge({}, 'nba', '1', NOW), false);
+});
+
+test('a result card is tagged with its day (6am to 6am ET), and when the day\'s roll-up has gone out the day\'s cards and earlier ones are handed to the sweep, due at once', async () => {
+  assert.equal(resultsDayOf(Date.parse('2026-11-28T04:00:00Z')), '2026-11-27', '11pm ET on the 27th is the 27th');
+  assert.equal(resultsDayOf(Date.parse('2026-11-28T10:59:00Z')), '2026-11-27', '5:59am ET on the 28th is still the 27th');
+  assert.equal(resultsDayOf(Date.parse('2026-11-28T11:01:00Z')), '2026-11-28', '6:01am ET on the 28th is the 28th');
+  const { env, store } = makeEnv({ DISCORD_UPDATES_WEBHOOK: LIVE, DISCORD_NBA_RESULTS_WEBHOOK: NBA });
+  const night = Date.parse('2026-11-28T03:00:00Z');
+  assert.equal(await markForDayClear(env, 'nba-results', '501', night), true);
+  assert.equal(await markForDayClear(env, 'nba-results', '502', night + 3600e3), true);
+  assert.equal(await markForDayClear(env, 'nba-results', '400', night - 86400e3), true, 'one from the day before, never cleared');
+  assert.equal(await markForDayClear(env, 'nba-results', '600', night + 86400e3), true, 'one from the day after');
+  assert.equal(await markForDayClear(env, 'tennis-results', '700', night), true, 'another channel\'s');
+  assert.equal(await markForDayClear(env, 'wins', '1', night), false, 'not a results channel');
+  assert.deepEqual(store.get(dayClearKey('nba-results', '2026-11-27', '501')).metadata, { channel: 'nba-results', messageId: '501', at: night, day: '2026-11-27' });
+  store.set(`${DAY_CLEAR_PREFIX}nba-results:junk`, { value: '1', metadata: null });
+  // The 27th's roll-up goes out: the 27th's two and the 26th's one are handed to the sweep; the 28th's and the other channel's wait.
+  const morning = Date.parse('2026-11-28T11:07:00Z');
+  assert.equal(await clearResultCards(env, 'nba-results', '2026-11-27', morning), 3);
+  assert.deepEqual([...store.keys()].filter((k) => k.startsWith(DAY_CLEAR_PREFIX)).sort(), [dayClearKey('nba-results', '2026-11-28', '600'), dayClearKey('tennis-results', '2026-11-27', '700')]);
+  const d = fakeDiscord();
+  assert.deepEqual(await purgeLiveCards(env, morning, { deps: { fetch: d.fetch } }), { due: 3, deleted: 3, failed: 0, waiting: 0 }, 'due at once, not 15 minutes on');
+  assert.deepEqual(d.calls.map((c) => c.url).sort(), [`${NBA}/messages/400`, `${NBA}/messages/501`, `${NBA}/messages/502`].sort());
+  assert.equal(await clearResultCards(env, 'nba-results', '2026-11-27', morning), 0, 'nothing left for the day');
+  assert.equal(await clearResultCards({ POTD_KV: { async get() { return null; }, async put() {}, async delete() {} } }, 'nba-results', '2026-11-27', morning), 0, 'a KV that cannot list clears nothing');
 });
