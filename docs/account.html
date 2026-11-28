@@ -13,8 +13,8 @@
      <meta> ignores — X-Frame-Options equivalent protection would need a
      real header, so clickjacking is not covered here. -->
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: https:; connect-src 'self' https://pixel-pick-odds.mgbouldering.workers.dev; object-src 'none'; base-uri 'self'; form-action 'self'">
-<script src="frame-guard.js?v=1.426"></script>
-<script src="loader-fx.js?v=1.426" defer></script>
+<script src="frame-guard.js?v=1.427"></script>
+<script src="loader-fx.js?v=1.427" defer></script>
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>PerpetualPicks - Account Settings</title>
   <style>
@@ -326,6 +326,15 @@
     <div id="loading-state" class="skeleton"><span class="acct-loader"><canvas class="pp-loader-fx"></canvas></span><span>Loading account…</span></div>
 
     <div id="settings-body" class="hidden">
+      <!-- Single sign-on (worker/src/sso.js): which providers the account signs in with, and for an account that has
+           no password, the way to get one. Hidden for an account that signs in with a password alone. -->
+      <div class="card hidden" id="sso-card">
+        <h2>Sign-in</h2>
+        <div id="sso-card-message"></div>
+        <p id="sso-card-text" style="color: #c0c0e0; font-size: 14px; line-height: 1.5; margin-bottom: 16px;"></p>
+        <button type="button" class="button hidden" id="sso-set-password">Email me a link to set a password</button>
+      </div>
+
       <!-- Profile: username -->
       <div class="card">
         <h2>Username</h2>
@@ -505,6 +514,6 @@
     </div>
   </div>
 
-  <script src="account.js?v=1.426" defer></script>
+  <script src="account.js?v=1.427" defer></script>
 </body>
 </html>

@@ -11,6 +11,7 @@ import {
 } from './auth-email.js';
 import { validateUsername } from './username-policy.js';
 import { overLimit, clearLimit } from './rate-limit.js';
+import { NO_PASSWORD, identitiesOf, recordConsent, ssoProviders } from './sso.js';
 
 /**
  * What a route says when something broke on this side. The exception's own
@@ -233,6 +234,9 @@ export async function handleRegister(request, env, ctx) {
   try {
     const body = await request.json();
     const { password, username, notifyEmail, turnstileToken } = body;
+    // The form's "I'm 21+ and I agree to the Terms & Privacy Policy" box, kept on record when the page sends it
+    // (worker/src/sso.js recordConsent). The page has always required the box; this route does not, yet.
+    const agreed = body.agree21 === true;
 
     const human = await verifyTurnstile(env, turnstileToken, request.headers.get('CF-Connecting-IP'));
     if (!human) {
@@ -290,6 +294,7 @@ export async function handleRegister(request, env, ctx) {
     const verificationToken = generateVerificationToken();
     const tokenExpires = now + 24 * 60 * 60 * 1000; // 24 hours
     const notifyFlag = notifyEmail ? 1 : 0;
+    const accountId = byEmail?.id ?? generateId();
 
     if (byEmail) {
       // Signed up before and never verified, link still alive: the newest
@@ -315,13 +320,15 @@ export async function handleRegister(request, env, ctx) {
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
         .bind(
-          generateId(), email, passwordHash, username, 0,
+          accountId, email, passwordHash, username, 0,
           verificationToken, tokenExpires,
           notifyFlag, notifyFlag,
           now, now,
         )
         .run();
     }
+
+    if (agreed) await later(ctx, () => recordConsent(env, accountId, 'terms+21', now));
 
     // Send verification email (a handful an hour to one address at most; the link can be asked for again, see handleResendVerification).
     if (await mailAllowed(env, 'verify', email)) {
@@ -656,7 +663,7 @@ export async function handleMe(request, env) {
     }
 
     const user = await env.DB.prepare(
-      `SELECT id, email, email_verified, username, pending_email,
+      `SELECT id, email, email_verified, username, pending_email, password_hash,
               notify_potd_email, notify_picks_email, notify_ladder_email,
               notify_potd_sms, notify_picks_sms,
               notify_tracking_report_email
@@ -675,6 +682,11 @@ export async function handleMe(request, env) {
       verified: Boolean(user.email_verified),
       username: user.username,
       pendingEmail: user.pending_email,
+      // An account made by single sign-on has no password until "Forgot password?" gives it one (worker/src/sso.js);
+      // the settings that ask for the current password say so. And the providers it signs in with.
+      hasPassword: user.password_hash !== NO_PASSWORD,
+      // Asked only while a provider is set up: with single sign-on off, this route reads what it always read.
+      signInWith: ssoProviders(env).length ? await identitiesOf(env, user.id) : [],
       notifications: {
         potdEmail: Boolean(user.notify_potd_email),
         picksEmail: Boolean(user.notify_picks_email),
