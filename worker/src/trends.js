@@ -435,7 +435,15 @@ export async function runTrendsBuild(env, ctx, now = Date.now(), { fetchFullSlat
   // The league checked longest ago goes first, so three leagues share the
   // ticks evenly; one chunk per tick keeps every tick inside its budget.
   const stored = await Promise.all(enabled.map((k) => getTrends(env, k)));
-  const order = stored.sort((a, b) => (a.checkedAt ?? a.builtAt ?? 0) - (b.checkedAt ?? b.builtAt ?? 0)).map((s) => s.sportKey);
+  // A league that is owed a rebuild goes before the rest, the one that plays soonest first, and keeps its place until
+  // it is whole: its stored board predates this build (STAMPS_VERSION), or it is part-way through one (pending). With
+  // eight leagues taking turns a rebuild of all of them reached today's slate hours late and a chunk at a time
+  // (2026-11-28: the NHL's goblins, due before a 4 PM game, were six hours out). A league whose last build failed
+  // takes its ordinary turn, so one that keeps failing cannot hold the others up.
+  const owed = (s) => !s.lastError && (s.stampsVersion !== STAMPS_VERSION || (s.pending ?? 0) > 0);
+  const soonest = (s) => (s.rows ?? []).reduce((m, r) => (r.commenceMs > now && r.commenceMs < m ? r.commenceMs : m), Infinity);
+  const checked = (s) => s.checkedAt ?? s.builtAt ?? 0;
+  const order = stored.sort((a, b) => Number(owed(b)) - Number(owed(a)) || (owed(a) && soonest(a) !== soonest(b) ? soonest(a) - soonest(b) : 0) || checked(a) - checked(b)).map((s) => s.sportKey);
   const events = await fetchFullSlate();
   for (const sportKey of order) {
     // A build that throws is written down where /trends can show it — a

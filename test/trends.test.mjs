@@ -531,3 +531,30 @@ test('a build keeps the goblins and demons of a game through the next build of a
   const after = JSON.parse(store.get('trends:icehockey_nhl'));
   assert.deepEqual(after.rows.map((r) => [r.id, Boolean(r.pickemOnly)]), [['a', false], ['b', true]]);
 });
+
+test('a league owed a rebuild goes first, the one that plays soonest at the head, and keeps its place until it is whole; one whose last build failed takes its ordinary turn', async () => {
+  const { env, store } = makeKvStore();
+  const at = (h) => new Date(NOW + h * 3.6e6).toISOString();
+  const row = (id, eventId, sportKey, h) => ({ id, eventId, sportKey, playerName: id, athleteId: id, statKey: 'points', point: 9.5, side: 'over', commenceMs: NOW + h * 3.6e6, rates: { l20: 0.9 }, periods: { l20: { rate: 0.9, hits: 18, games: 20 } }, quotes: [{ american: -200, decimal: 1.5, bookKey: 'draftkings', book: 'DraftKings' }], american: -200, decimal: 1.5, logKey: `${id}:points` });
+  // Eight NHL games tonight and one NBA game tomorrow, both boards from before this build's version; the NBA was checked longer ago, so it used to go first.
+  const nhl = Array.from({ length: 8 }, (_, i) => ({ ...nbaGame, id: `h${i}`, sport_key: 'icehockey_nhl', commence_time: at(4 + i / 10) }));
+  const nba = [{ ...nbaGame, id: 'n9', commence_time: at(20) }];
+  store.set('trends:icehockey_nhl', JSON.stringify({ sportKey: 'icehockey_nhl', title: 'NHL', builtAt: NOW - 60e3, checkedAt: NOW - 60e3, stampsVersion: STAMPS_VERSION - 1, stamps: Object.fromEntries(nhl.map((g) => [g.id, NOW - 60e3])), pending: 0, rows: nhl.map((g) => row(`r${g.id}`, g.id, 'icehockey_nhl', 4)), logs: {} }));
+  store.set('trends:basketball_nba', JSON.stringify({ sportKey: 'basketball_nba', title: 'NBA', builtAt: NOW - 3600e3, checkedAt: NOW - 3600e3, stampsVersion: STAMPS_VERSION - 1, stamps: { n9: NOW - 3600e3 }, pending: 0, rows: [row('rn9', 'n9', 'basketball_nba', 20)], logs: {} }));
+  const opts = { fetchFullSlate: async () => [...nba, ...nhl], deps: { basketball_nba: deps, icehockey_nhl: deps }, enabled: ['basketball_nba', 'icehockey_nhl'] };
+  const ticks = [];
+  for (let i = 0; i < 4; i++) { const r = await runTrendsBuild(env, ctx, NOW + i * 5 * 60e3, opts); ticks.push(r.skipped ? 'none' : `${r.sportKey}:${r.pending}`); }
+  assert.deepEqual(ticks, ['icehockey_nhl:2', 'icehockey_nhl:0', 'basketball_nba:0', 'none'], 'tonight\'s slate first and finished, then tomorrow\'s, then nothing is owed');
+  assert.equal(JSON.parse(store.get('trends:icehockey_nhl')).stampsVersion, STAMPS_VERSION);
+
+  // A league whose build keeps failing is not held at the front: the other league still gets its turn.
+  const two = makeKvStore();
+  two.store.set('trends:icehockey_nhl', JSON.stringify({ sportKey: 'icehockey_nhl', title: 'NHL', builtAt: NOW - 60e3, checkedAt: NOW - 60e3, stampsVersion: STAMPS_VERSION - 1, stamps: {}, pending: 0, rows: [row('rh0', 'h0', 'icehockey_nhl', 4)], logs: {} }));
+  two.store.set('trends:basketball_nba', JSON.stringify({ sportKey: 'basketball_nba', title: 'NBA', builtAt: NOW - 3600e3, checkedAt: NOW - 3600e3, stampsVersion: STAMPS_VERSION - 1, stamps: {}, pending: 0, rows: [row('rn9', 'n9', 'basketball_nba', 20)], logs: {} }));
+  const broken = { ...deps, fetchOdds: async () => { throw new Error('odds are down'); } };
+  const failing = { fetchFullSlate: async () => [...nba, nhl[0]], deps: { basketball_nba: deps, icehockey_nhl: broken }, enabled: ['basketball_nba', 'icehockey_nhl'] };
+  const first = await runTrendsBuild(two.env, ctx, NOW, failing);
+  assert.deepEqual([first.sportKey, first.reason], ['icehockey_nhl', 'build failed']);
+  const second = await runTrendsBuild(two.env, ctx, NOW + 5 * 60e3, failing);
+  assert.deepEqual([second.skipped, second.sportKey], [false, 'basketball_nba']);
+});
