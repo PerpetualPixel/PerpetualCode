@@ -2,6 +2,7 @@ import { hashPassword, verifyPassword, generateVerificationToken, generateJWT, n
 import { authenticateRequest, jwtSecret, EMAIL_LOGO_HTML, SERVER_ERROR, passwordProblem } from './auth-handlers.js';
 import { overLimit } from './rate-limit.js';
 import { validateUsername } from './username-policy.js';
+import { deleteSsoFor } from './sso.js';
 
 function json(body, { status = 200, headers = {} } = {}) {
   return new Response(JSON.stringify(body), {
@@ -372,6 +373,8 @@ export async function handleDeleteAccount(request, env) {
 
     await env.DB.prepare('DELETE FROM bug_reports WHERE user_id = ?').bind(payload.userId).run();
     await env.DB.prepare('DELETE FROM users WHERE id = ?').bind(payload.userId).run();
+    // Its single sign-ons and what it agreed to go with it (worker/src/sso.js).
+    await deleteSsoFor(env, payload.userId);
     // Per-account bankroll/settings record lives in KV, keyed by userId —
     // see worker/src/settings.js's settingsKey().
     try {

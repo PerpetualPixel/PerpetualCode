@@ -59,10 +59,43 @@ function renderPendingEmailBanner(pendingEmail) {
   el.append(banner);
 }
 
+const SSO_LABELS = { google: 'Google', discord: 'Discord' };
+
+/** The sign-in card: the providers the account signs in with, and for an account with no password, how to get one. */
+function renderSignIn(data) {
+  const providers = (Array.isArray(data.signInWith) ? data.signInWith : []).map((p) => SSO_LABELS[p]).filter(Boolean);
+  const noPassword = data.hasPassword === false;
+  if (!providers.length && !noPassword) return;
+  const how = providers.length ? `You sign in with ${providers.join(' and ')}.` : '';
+  document.getElementById('sso-card-text').textContent = noPassword
+    ? `${how} This account has no password yet. Changing your email, changing your password or deleting the account asks for one, so set one first.`.trim()
+    : `${how} Your password works too.`;
+  const btn = document.getElementById('sso-set-password');
+  btn.classList.toggle('hidden', !noPassword);
+  btn.onclick = async () => {
+    try {
+      btn.disabled = true;
+      const res = await fetch(`${window.API_BASE}/api/auth/forgot-password`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ identifier: data.email }),
+      });
+      const body = await res.json();
+      showMessage('sso-card-message', res.ok ? 'Check your email for a link to set your password.' : body.error, !res.ok);
+    } catch (err) {
+      showMessage('sso-card-message', 'Connection failed: ' + err.message, true);
+    } finally {
+      btn.disabled = false;
+    }
+  };
+  document.getElementById('sso-card').classList.remove('hidden');
+}
+
 function populateForm(data) {
   document.getElementById('username-input').value = data.username || '';
   document.getElementById('email-current').value = data.email;
   renderPendingEmailBanner(data.pendingEmail);
+  renderSignIn(data);
 
   // Only the toggles the page still has (Pixel's Picks email, the weekly
   // report); each names its setting in data-field, so a toggle removed

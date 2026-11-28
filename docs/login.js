@@ -23,7 +23,7 @@ function showMessage(elementId, message, isError = false) {
   el.append(box);
 }
 
-const AUTH_SECTION_IDS = ['login-form', 'register-form', 'verify-form', 'forgot-form', 'reset-form'];
+const AUTH_SECTION_IDS = ['login-form', 'register-form', 'verify-form', 'forgot-form', 'reset-form', 'sso-form'];
 
 // Shows exactly one auth section, hiding the rest — explicit rather
 // than the old pairwise .toggle() (fine back when only login/register
@@ -67,7 +67,7 @@ async function handleRegister(e) {
     const res = await fetch(`${window.API_BASE}/api/auth/register`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ username, email, password, notifyEmail, turnstileToken }),
+      body: JSON.stringify({ username, email, password, notifyEmail, turnstileToken, agree21 }),
     });
 
     const data = await res.json();
@@ -287,8 +287,180 @@ async function handleResetPassword(e) {
   }
 }
 
+/* ------------------------------------------------------------------ */
+/* Single sign-on (worker/src/sso.js)                                  */
+/* ------------------------------------------------------------------ */
+
+/* The visitor is sent to the provider and comes back to this page with a
+   token in the address's fragment. Before they go, a random `state` is kept
+   in this tab's sessionStorage; a return that does not carry it back was not
+   started here and is refused. The worker checks the token itself with the
+   provider. */
+const SSO_KEY = 'pp_sso';
+const SSO_MAX_MS = 10 * 60 * 1000;
+let ssoProviders = [];
+let pendingSsoSignup = null;
+
+const randomHex = (bytes = 16) => Array.from(crypto.getRandomValues(new Uint8Array(bytes)), (b) => b.toString(16).padStart(2, '0')).join('');
+/** Where the provider sends the visitor back to: this page, exactly as it is registered with the provider. */
+const ssoReturnUrl = () => new URL('login.html', `${window.location.origin}${window.location.pathname}`).toString();
+
+/** The buttons of the providers that are set up; with none, nothing shows. */
+async function loadSsoProviders() {
+  try {
+    const res = await fetch(`${window.API_BASE}/api/auth/sso/providers`);
+    if (!res.ok) return;
+    const data = await res.json();
+    ssoProviders = Array.isArray(data.providers) ? data.providers : [];
+  } catch {
+    return; // the password form still works
+  }
+  const on = new Set(ssoProviders.map((p) => p.id));
+  document.querySelectorAll('[data-sso]').forEach((btn) => btn.classList.toggle('hidden', !on.has(btn.dataset.sso)));
+  document.querySelectorAll('[data-sso-block]').forEach((block) => block.classList.toggle('hidden', on.size === 0));
+}
+
+function startSso(providerId) {
+  const provider = ssoProviders.find((p) => p.id === providerId);
+  if (!provider) return;
+  let url;
+  try { url = new URL(provider.authorize); } catch { return; }
+  if (url.protocol !== 'https:') return;
+  const state = randomHex();
+  const nonce = provider.nonce ? randomHex() : '';
+  try {
+    sessionStorage.setItem(SSO_KEY, JSON.stringify({ provider: provider.id, state, nonce, at: Date.now() }));
+  } catch {
+    showMessage('login-message', 'Your browser is blocking the storage this sign-in needs. Turn off private browsing, or sign in with your email.', true);
+    return;
+  }
+  url.searchParams.set('client_id', provider.clientId);
+  url.searchParams.set('redirect_uri', ssoReturnUrl());
+  url.searchParams.set('response_type', provider.responseType);
+  url.searchParams.set('scope', provider.scope);
+  url.searchParams.set('state', state);
+  if (nonce) url.searchParams.set('nonce', nonce);
+  for (const [k, v] of Object.entries(provider.extra || {})) url.searchParams.set(k, String(v));
+  window.location.assign(url.toString());
+}
+
+/** Signed in: the same as a password sign-in from here on. */
+function enterApp(data, messageId) {
+  localStorage.setItem(AUTH_TOKEN_KEY, data.token);
+  localStorage.setItem(AUTH_USER_KEY, JSON.stringify({ id: data.userId, email: data.email, username: data.username }));
+  sessionStorage.setItem('pp_show_welcome', data.username ?? '');
+  showMessage(messageId, 'Logged in! Redirecting...', false);
+  setTimeout(() => { window.location.href = 'app.html'; }, 800);
+}
+
+/**
+ * Back from a provider? Finishes the sign-in and says true; false when this
+ * page load is not one. The token leaves the address bar before anything
+ * else happens.
+ */
+async function finishSso() {
+  const frag = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+  const query = new URLSearchParams(window.location.search);
+  const token = frag.get('id_token') || frag.get('access_token');
+  const state = frag.get('state') || query.get('state');
+  const error = frag.get('error') || (query.get('state') ? query.get('error') : null);
+  if (!token && !(error && state)) return false;
+
+  let saved = null;
+  try {
+    saved = JSON.parse(sessionStorage.getItem(SSO_KEY) || 'null');
+    sessionStorage.removeItem(SSO_KEY);
+  } catch { /* handled as "not started here" below */ }
+  window.history.replaceState({}, document.title, 'login.html');
+
+  if (!saved || !state || saved.state !== state || Date.now() - saved.at > SSO_MAX_MS) {
+    showMessage('login-message', 'That sign-in did not finish. Please try again.', true);
+    return true;
+  }
+  if (error || !token) {
+    showMessage('login-message', error === 'access_denied' ? 'Sign-in was cancelled.' : 'That sign-in did not go through. Please try again.', true);
+    return true;
+  }
+
+  showMessage('login-message', 'Signing you in...', false);
+  try {
+    const res = await fetch(`${window.API_BASE}/api/auth/sso`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ provider: saved.provider, token, nonce: saved.nonce }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      showMessage('login-message', data.error, true);
+    } else if (data.needsProfile) {
+      // A new member: the username, and the same two boxes the sign-up form has.
+      pendingSsoSignup = data.signup;
+      document.getElementById('sso-username').value = data.suggestedUsername || '';
+      document.getElementById('sso-who').textContent = `Signed in with ${data.providerLabel} as ${data.email}`;
+      showMessage('login-message', '', false);
+      toggleForms('sso');
+    } else {
+      enterApp(data, 'login-message');
+    }
+  } catch (err) {
+    showMessage('login-message', 'Connection failed: ' + err.message, true);
+  }
+  return true;
+}
+
+async function handleSsoComplete(e) {
+  e.preventDefault();
+  const username = document.getElementById('sso-username').value.trim();
+  const notifyEmail = document.getElementById('sso-notify-email').checked;
+  const agree = document.getElementById('sso-agree-21').checked;
+  const btn = e.target.querySelector('button[type="submit"]');
+  const originalText = btn.textContent;
+
+  if (!pendingSsoSignup) {
+    toggleForms('login');
+    showMessage('login-message', 'That sign-in ran out of time. Please start again.', true);
+    return;
+  }
+  if (!agree) {
+    showMessage('sso-message', "Please confirm you're 21+ and agree to the Terms & Privacy Policy.", true);
+    return;
+  }
+
+  try {
+    btn.disabled = true;
+    btn.innerHTML = '<span class="spinner"></span> Creating...';
+    const res = await fetch(`${window.API_BASE}/api/auth/sso/complete`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ signup: pendingSsoSignup, username, notifyEmail, agree }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      if (data.restart) {
+        pendingSsoSignup = null;
+        toggleForms('login');
+        showMessage('login-message', data.error, true);
+      } else {
+        showMessage('sso-message', data.error, true);
+      }
+      return;
+    }
+    pendingSsoSignup = null;
+    enterApp(data, 'sso-message');
+  } catch (err) {
+    showMessage('sso-message', 'Connection failed: ' + err.message, true);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = originalText;
+  }
+}
+
 // Check if we're verifying email, or resetting a password, from a URL param
 window.addEventListener('load', async () => {
+  // The single sign-on buttons, and a return from a provider (which is its own kind of page load: nothing below applies to it).
+  loadSsoProviders();
+  if (await finishSso()) return;
+
   const params = new URLSearchParams(window.location.search);
   const token = params.get('token');
   const resetToken = params.get('resetToken');
@@ -374,6 +546,7 @@ const AUTH_SUBMIT_HANDLERS = {
   handleResetPassword,
   handleRegister,
   handleVerify,
+  handleSsoComplete,
 };
 
 document.querySelectorAll('[data-auth-submit]').forEach((form) => {
@@ -384,6 +557,8 @@ document.querySelectorAll('[data-auth-submit]').forEach((form) => {
 document.addEventListener('click', (event) => {
   const nav = event.target.closest('[data-auth-nav]');
   if (nav) toggleForms(nav.dataset.authNav);
+  const sso = event.target.closest('[data-sso]');
+  if (sso) startSso(sso.dataset.sso);
 });
 
 document.getElementById('resend-verification')?.addEventListener('click', handleResendVerification);

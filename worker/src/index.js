@@ -18,6 +18,7 @@ import {
   handleDeleteAccount,
   handleLogoutAll,
 } from './account-handlers.js';
+import { ssoProviders, handleSso, handleSsoComplete } from './sso.js';
 import {
   sendPotdNotifications,
   sendPicksNotifications,
@@ -1118,6 +1119,8 @@ export default {
     const AUTH_LIMITED_PATHS = new Set([
       '/api/auth/register',
       '/api/auth/login',
+      '/api/auth/sso',
+      '/api/auth/sso/complete',
       '/api/auth/forgot-password',
       '/api/auth/reset-password',
       '/api/auth/verify-email',
@@ -1164,6 +1167,20 @@ export default {
 
     if (pathname === '/api/auth/login' && request.method === 'POST') {
       const res = await handleLogin(request, env);
+      return new Response(res.body, { status: res.status, headers: { ...cors, ...Object.fromEntries(res.headers) } });
+    }
+
+    // Single sign-on (worker/src/sso.js): which providers are set up (public values, for the sign-in page's
+    // buttons), a provider's token checked and turned into a session, and a new account's username.
+    if (pathname === '/api/auth/sso/providers' && request.method === 'GET') {
+      return json({ providers: ssoProviders(env) }, { headers: { ...cors, 'Cache-Control': 'public, max-age=300' } });
+    }
+    if (pathname === '/api/auth/sso' && request.method === 'POST') {
+      const res = await handleSso(request, env);
+      return new Response(res.body, { status: res.status, headers: { ...cors, ...Object.fromEntries(res.headers) } });
+    }
+    if (pathname === '/api/auth/sso/complete' && request.method === 'POST') {
+      const res = await handleSsoComplete(request, env);
       return new Response(res.body, { status: res.status, headers: { ...cors, ...Object.fromEntries(res.headers) } });
     }
 

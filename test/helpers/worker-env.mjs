@@ -24,7 +24,12 @@ export function makeDb() {
     async run() { const r = db.prepare(sql).run(...args); return { success: true, meta: { changes: Number(r.changes) } }; },
     async all() { return { results: db.prepare(sql).all(...args) }; },
   });
-  return { prepare: (sql) => statement(sql), raw: db };
+  // D1's batch: the statements in order, all or none.
+  const batch = async (statements) => {
+    db.exec('BEGIN');
+    try { const out = []; for (const s of statements) out.push(await s.run()); db.exec('COMMIT'); return out; } catch (e) { db.exec('ROLLBACK'); throw e; }
+  };
+  return { prepare: (sql) => statement(sql), batch, raw: db };
 }
 
 /** The QuotaManager Durable Object namespace, one in-memory instance per name. */
