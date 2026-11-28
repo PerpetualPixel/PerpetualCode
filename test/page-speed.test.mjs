@@ -46,8 +46,10 @@ test('the head asks for the first board at the address the app reads it from', (
   const early = read('early.js');
   const asked = early.match(/fetch\('([^']+)'/);
   assert.ok(asked, 'docs/early.js should ask for the first board');
-  assert.equal(asked[1], new URL('/trends', CONFIG.WORKER_URL).href, 'docs/early.js and docs/config.js name different workers');
-  // The app's own request carries no league on a first visit, so the two are the same read.
+  // The Trends tab's own request, to the letter: no league on a first visit, and PrizePicks' goblins and demons asked for (pickem=1).
+  const own = new URL('/trends', CONFIG.WORKER_URL); own.searchParams.set('pickem', '1');
+  assert.equal(asked[1], own.href, 'docs/early.js and the app ask for different boards');
+  assert.match(read('app.js'), /url\.searchParams\.set\('pickem', '1'\)/);
   assert.match(read('app.js'), /globalThis\.ppEarly\?\.trends/);
 });
 

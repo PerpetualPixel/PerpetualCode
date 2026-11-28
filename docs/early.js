@@ -4,7 +4,7 @@
   // rather than after it has downloaded and run. docs/app.js loadTrends takes this answer for its first read. The
   // address is docs/config.js's WORKER_URL (test/page-speed.test.mjs holds the two together).
   try {
-    var trends = fetch('https://pixel-pick-odds.mgbouldering.workers.dev/trends', { headers: { Accept: 'application/json' } }).then(function (res) { return res.json(); });
+    var trends = fetch('https://pixel-pick-odds.mgbouldering.workers.dev/trends?pickem=1', { headers: { Accept: 'application/json' } }).then(function (res) { return res.json(); });
     trends.catch(function () { /* the app asks again itself */ });
     window.ppEarly = { trends: trends };
   } catch (error) { /* no fetch: the app asks itself */ }

@@ -467,3 +467,67 @@ test('hitFlags: "to record" a number counts the number itself and anything more,
   assert.deepEqual(hitFlags(rows, 14.5, 'record'), hitFlags(rows, 14.5, 'over'), 'on a half number the two agree');
   assert.deepEqual(hitFlags(rows, 0, 'record'), [1, 1, 1, 1]);
 });
+
+// --- PrizePicks goblins and demons (2026-11-28, the owner: "PrizePicks goblins are not on the website. Can we fix this") ---
+import { pickemKind, PICKEM_WORDS } from '../docs/trends.js';
+
+test('a PrizePicks alternate number is kept on its line as a goblin or a demon, never with a price; a number no sportsbook prices gets a line of its own', async () => {
+  // Over: easier than the standard number is a goblin, harder a demon. Under: the other way round.
+  assert.deepEqual([pickemKind('over', 1.5, 3.5), pickemKind('over', 4.5, 3.5), pickemKind('under', 1.5, 3.5), pickemKind('under', 4.5, 3.5), pickemKind('over', 1.5, undefined)], ['goblin', 'demon', 'demon', 'goblin', 'alt']);
+  assert.deepEqual(Object.keys(PICKEM_WORDS), ['goblin', 'demon', 'alt']);
+
+  const mk = { player_shots_on_goal: { stat: 'shots', label: 'SOG', marketLabel: 'Shots on Goal' }, player_shots_on_goal_alternate: { stat: 'shots', label: 'SOG', marketLabel: 'Shots on Goal' } };
+  const pp = (point, name = 'Over', link = null) => ({ name, description: 'Kyle Connor', point, price: -137, ...(link ? { link } : {}) });
+  const o = { bookmakers: [
+    { key: 'prizepicks', title: 'PrizePicks', markets: [
+      { key: 'player_shots_on_goal', outcomes: [pp(3.5), pp(3.5, 'Under')] },
+      { key: 'player_shots_on_goal_alternate', outcomes: [pp(1.5, 'Over', 'https://app.prizepicks.com/?projections=1-o-1.5'), pp(2.5), pp(3.5), pp(4.5), pp(0.5), pp(1.5, 'Under'),
+        // A player PrizePicks posts no standard number for.
+        { name: 'Over', description: 'Cole Perfetti', point: 0.5, price: -137 }] },
+    ] },
+    { key: 'draftkings', title: 'DraftKings', markets: [{ key: 'player_shots_on_goal_alternate', outcomes: [{ name: 'Over', description: 'Kyle Connor', point: 1.5, price: -900 }, { name: 'Over', description: 'Kyle Connor', point: 4.5, price: 190 }] }] },
+  ] };
+  const lines = extractTrendLines(o, game, mk);
+  const at = (point, name = 'Kyle Connor') => lines.find((l) => l.point === point && l.playerName === name);
+  // The standard number is quoted as it always was, and is neither.
+  assert.deepEqual([at(3.5).over.map((q) => [q.bookKey, q.american]), at(3.5).pickem], [[['prizepicks', -137]], undefined]);
+  // A number a sportsbook prices too: the sportsbook's price stands alone, and the line is tagged.
+  assert.deepEqual(at(1.5).over.map((q) => [q.bookKey, q.american]), [['draftkings', -900]], 'PrizePicks is never given a price on an alternate number');
+  assert.deepEqual(at(1.5).pickem, { over: { bookKey: 'prizepicks', book: 'PrizePicks', kind: 'goblin', link: 'https://app.prizepicks.com/?projections=1-o-1.5' }, under: { bookKey: 'prizepicks', book: 'PrizePicks', kind: 'demon', link: null } });
+  assert.equal(at(4.5).pickem.over.kind, 'demon');
+  // Numbers no sportsbook prices: lines of their own, with no quotes at all.
+  assert.deepEqual([at(2.5).over, at(2.5).under, at(2.5).bookCount, at(2.5).pickem.over.kind], [null, null, 0, 'goblin']);
+  assert.equal(at(0.5).pickem.over.kind, 'goblin');
+  assert.equal(at(0.5, 'Cole Perfetti').pickem.over.kind, 'alt', 'no standard number to measure it against');
+  for (const l of lines) for (const q of [...(l.over ?? []), ...(l.under ?? [])]) assert.ok(q.bookKey !== 'prizepicks' || l.point === 3.5, 'the flat price is on the standard number only');
+
+  // The rows: a priced line carries the tag beside its price; an unpriced one is a row with no price, marked as such.
+  const log = [2, 2, 2, 2, 9, 1, 3, 4].map((value, i) => ({ value, season: 2027, date: NOW - i * 864e5, opponent: 'NJ' }));
+  const priced = trendRowsFor(at(1.5), log);
+  assert.deepEqual(priced.map((r) => [r.side, r.american, r.bookKey, r.pickem?.kind, r.pickemOnly, r.quotes.length]), [['over', -900, 'draftkings', 'goblin', undefined, 1], ['under', null, null, 'demon', true, 0]]);
+  const only = trendRowsFor(at(2.5), log);
+  assert.deepEqual(only.map((r) => [r.side, r.american, r.decimal, r.book, r.pickem.kind, r.pickemOnly, r.rates.l5]), [['over', null, null, null, 'goblin', true, 0.2]]);
+  assert.equal(priced[0].rates.l5, 1, 'and the hit rate is the line\'s own, whoever posts it');
+  assert.equal(trendRowsFor(at(3.5), log)[0].pickem, undefined);
+
+  // Stored: everything that prices a line reads the board without the unpriced rows; the Trends tab asks for them.
+  const store = new Map();
+  const env = { POTD_KV: { get: async (k) => store.get(k) ?? null, put: async (k, v) => { store.set(k, v); } } };
+  store.set('trends:icehockey_nhl', JSON.stringify({ sportKey: 'icehockey_nhl', title: 'NHL', builtAt: 1, rows: [...priced, ...only], logs: {}, stamps: {} }));
+  assert.deepEqual((await getTrends(env, 'icehockey_nhl')).rows.map((r) => r.id), [priced[0].id]);
+  assert.deepEqual((await getTrends(env, 'icehockey_nhl', { pickem: true })).rows.map((r) => r.id), [priced[0].id, priced[1].id, only[0].id]);
+  assert.ok(STAMPS_VERSION >= 9, 'and every stored game is rebuilt to carry them');
+});
+
+test('a build keeps the goblins and demons of a game through the next build of another game', async () => {
+  const store = new Map();
+  const env = { POTD_KV: { get: async (k) => store.get(k) ?? null, put: async (k, v) => { store.set(k, v); } } };
+  const row = (id, eventId, over = {}) => ({ id, eventId, sportKey: 'icehockey_nhl', playerName: id, athleteId: id, statKey: 'shots', point: 1.5, side: 'over', commenceMs: NOW + 3600e3, rates: { l20: 0.9 }, periods: { l20: { rate: 0.9, hits: 18, games: 20 } }, quotes: [{ american: -200, decimal: 1.5, bookKey: 'draftkings', book: 'DraftKings' }], american: -200, decimal: 1.5, logKey: `${id}:shots`, ...over });
+  store.set('trends:icehockey_nhl', JSON.stringify({ sportKey: 'icehockey_nhl', title: 'NHL', builtAt: NOW - 60e3, stampsVersion: STAMPS_VERSION, stamps: { g1: NOW - 60e3 }, pending: 1,
+    rows: [row('a', 'g1'), row('b', 'g1', { pickemOnly: true, pickem: { kind: 'goblin', bookKey: 'prizepicks', book: 'PrizePicks', link: null }, quotes: [], american: null, decimal: null })], logs: { 'a:shots': [{ value: 3, date: 1 }], 'b:shots': [{ value: 2, date: 1 }] } }));
+  // Nothing is due (the one game was just built): the stored board is tidied and written back, the unpriced row with it.
+  const events = [{ id: 'g1', sport_key: 'icehockey_nhl', commence_time: new Date(NOW + 3600e3).toISOString(), home_team: 'New Jersey Devils', away_team: 'Winnipeg Jets' }];
+  await buildLeagueChunk('icehockey_nhl', events, env, ctx, NOW);
+  const after = JSON.parse(store.get('trends:icehockey_nhl'));
+  assert.deepEqual(after.rows.map((r) => [r.id, Boolean(r.pickemOnly)]), [['a', false], ['b', true]]);
+});

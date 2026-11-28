@@ -34,8 +34,38 @@ export const underNeed = (point) => (Number.isInteger(point) ? point - 1 : Math.
 /** A row from an alternate market (the label ends in "(alt)"). */
 export const isAltLine = (row) => /\(alt\)\s*$/i.test(row?.marketLabel ?? '');
 
+/**
+ * What a PrizePicks alternate number is, from the side and the standard
+ * number: a goblin is the easier line (it pays less than a standard pick),
+ * a demon the harder one (it pays more). 'alt' when PrizePicks posts no
+ * standard number for the player to measure it against.
+ */
+export const pickemKind = (side, point, standard) => (!Number.isFinite(standard) ? 'alt' : (side === 'over') === (point < standard) ? 'goblin' : 'demon');
+export const PICKEM_WORDS = {
+  goblin: { label: 'Goblin', note: 'A PrizePicks goblin: an easier line that pays less than a standard pick.' },
+  demon: { label: 'Demon', note: 'A PrizePicks demon: a harder line that pays more than a standard pick.' },
+  alt: { label: 'Alt line', note: 'A PrizePicks goblin or demon: it pays its own multiplier, not a standard pick\'s.' },
+};
+
 export function extractTrendLines(eventOdds, game, markets, { isRegistryBook = () => true, normalizeName = (n) => String(n ?? '').toLowerCase().trim() } = {}) {
   const pool = new Map();
+  const entryFor = (spec, playerName, point) => {
+    const key = `${spec.stat}|${normalizeName(playerName)}|${point}`;
+    if (!pool.has(key)) {
+      pool.set(key, {
+        id: `${game.eventId}:${spec.stat}:${normalizeName(playerName)}:${point}`,
+        eventId: game.eventId, sportKey: game.sportKey, sportTitle: game.sportTitle,
+        commenceMs: game.commenceMs, home: game.home, away: game.away,
+        playerName, statKey: spec.stat, statLabel: spec.label, marketLabel: spec.marketLabel, point,
+        yesNo: Boolean(spec.yesNo), noLog: Boolean(spec.noLog),
+        over: [], under: [], books: new Set(),
+      });
+    }
+    return pool.get(key);
+  };
+  // PrizePicks: each player's standard number, and the alternate numbers around it (goblins and demons).
+  const pickemStandard = new Map();
+  const pickemAlts = [];
   for (const book of eventOdds?.bookmakers ?? []) {
     if (!isRegistryBook(book.key)) continue;
     for (const market of book.markets ?? []) {
@@ -45,8 +75,11 @@ export function extractTrendLines(eventOdds, game, markets, { isRegistryBook = (
       // number, which is right for a standard projection (the Power Play
       // table pays it) and wrong for an alternate one: on PrizePicks an
       // alternate number is a goblin or demon with its own multiplier
-      // the feed does not carry, so those are not quoted at all.
-      if (book.key === 'prizepicks' && /_alternate$/.test(market.key)) continue;
+      // the feed does not carry, so those are never given a price. They
+      // are kept as what they are (2026-11-28, the owner: "PrizePicks
+      // goblins are not on the website. Can we fix this"): the line is
+      // tagged a goblin or a demon, with its hit rate and no price.
+      const pickemAlt = book.key === 'prizepicks' && /_alternate$/.test(market.key);
       for (const outcome of market.outcomes ?? []) {
         let side; let playerName; let point;
         if (spec.yesNo) {
@@ -62,31 +95,31 @@ export function extractTrendLines(eventOdds, game, markets, { isRegistryBook = (
           point = Number(outcome.point);
         }
         const american = Number(outcome.price);
-        if (!playerName || !Number.isFinite(point) || !Number.isFinite(american)) continue;
-        const decimal = american > 0 ? 1 + american / 100 : 1 + 100 / -american;
-        const key = `${spec.stat}|${normalizeName(playerName)}|${point}`;
-        if (!pool.has(key)) {
-          pool.set(key, {
-            id: `${game.eventId}:${spec.stat}:${normalizeName(playerName)}:${point}`,
-            eventId: game.eventId, sportKey: game.sportKey, sportTitle: game.sportTitle,
-            commenceMs: game.commenceMs, home: game.home, away: game.away,
-            playerName, statKey: spec.stat, statLabel: spec.label, marketLabel: spec.marketLabel, point,
-            yesNo: Boolean(spec.yesNo), noLog: Boolean(spec.noLog),
-            over: [], under: [], books: new Set(),
-          });
-        }
-        const entry = pool.get(key);
-        entry.books.add(book.key);
+        if (!playerName || !Number.isFinite(point)) continue;
         // The feed's deep link for this exact line at this book, when the
         // book supports one (The Odds API's includeLinks): opens the book
         // with the line on the slip. Outcome, then market, then the book.
         const link = outcome.link ?? market.link ?? book.link ?? null;
+        if (pickemAlt) { if (!spec.yesNo && !spec.noLog) pickemAlts.push({ spec, playerName, point, side, link }); continue; }
+        if (!Number.isFinite(american)) continue;
+        if (book.key === 'prizepicks' && !spec.yesNo) pickemStandard.set(`${spec.stat}|${normalizeName(playerName)}`, point);
+        const decimal = american > 0 ? 1 + american / 100 : 1 + 100 / -american;
+        const entry = entryFor(spec, playerName, point);
+        entry.books.add(book.key);
         const quote = { american, decimal, book: book.title ?? book.key, bookKey: book.key, link };
         const list = entry[side];
         const i = list.findIndex((q) => q.bookKey === book.key);
         if (i < 0) list.push(quote); else if (decimal > list[i].decimal) list[i] = quote;
       }
     }
+  }
+  // Each alternate number goes onto its line (a line of its own when no sportsbook prices that number), as a goblin
+  // or a demon by where it sits against the player's standard number. The standard number itself is already quoted.
+  for (const a of pickemAlts) {
+    const standard = pickemStandard.get(`${a.spec.stat}|${normalizeName(a.playerName)}`);
+    if (standard === a.point) continue;
+    const entry = entryFor(a.spec, a.playerName, a.point);
+    (entry.pickem ??= {})[a.side] = { bookKey: 'prizepicks', book: 'PrizePicks', kind: pickemKind(a.side, a.point, standard), link: a.link };
   }
   return [...pool.values()].map((e) => ({
     ...e,
@@ -153,14 +186,21 @@ function periodStats(rows, point, side) {
  * SERIES_LENGTH games as bars with hit flags, opponent and final score;
  * every book's price on the side, best first; and the player's team and
  * headshot when the worker found them.
+ *
+ * A side PrizePicks has as a goblin or demon carries `pickem` ({kind,
+ * link}). When no sportsbook prices that number the row has no price at
+ * all (`pickemOnly`, american null, no quotes): the Trends tab shows it by
+ * its kind, and nothing that prices a line is handed it (see the worker's
+ * getTrends).
  */
 export function trendRowsFor(line, rows, { opponent = null } = {}) {
   const recent = rows.slice(0, SERIES_LENGTH);
   const seasons = [...new Set(rows.map((r) => r.season).filter((y) => y > 0))].sort((a, b) => b - a);
   const out = [];
   for (const side of ['over', 'under']) {
-    const quotes = line[side];
-    if (!quotes?.length) continue;
+    const quotes = line[side] ?? [];
+    const pickem = line.pickem?.[side] ?? null;
+    if (!quotes.length && !pickem) continue;
     const flags = hitFlags(rows, line.point, side);
     const periods = {
       l5: periodStats(rows.slice(0, 5), line.point, side),
@@ -170,8 +210,10 @@ export function trendRowsFor(line, rows, { opponent = null } = {}) {
     for (const y of seasons) periods[`s${y}`] = periodStats(rows.filter((r) => r.season === y), line.point, side);
     const h2hRows = opponent ? rows.filter((r) => r.opponent && r.opponent.toUpperCase() === opponent.toUpperCase()) : [];
     periods.h2h = h2hRows.length ? periodStats(h2hRows, line.point, side) : { rate: null, hits: 0, games: 0, avg: null, median: null };
-    const best = quotes[0];
+    const best = quotes[0] ?? null;
     out.push({
+      ...(pickem ? { pickem } : {}),
+      ...(quotes.length ? {} : { pickemOnly: true }),
       id: `${line.id}:${side}`,
       eventId: line.eventId,
       sportKey: line.sportKey,
@@ -191,10 +233,10 @@ export function trendRowsFor(line, rows, { opponent = null } = {}) {
       side,
       yesNo: Boolean(line.yesNo),
       selection: line.yesNo ? `${line.playerName} ${side === 'over' ? '' : 'No '}${line.marketLabel}` : `${line.playerName} ${side === 'over' ? 'Over' : 'Under'} ${line.point} ${line.statLabel}`,
-      american: best.american,
-      decimal: best.decimal,
-      book: best.book,
-      bookKey: best.bookKey,
+      american: best?.american ?? null,
+      decimal: best?.decimal ?? null,
+      book: best?.book ?? null,
+      bookKey: best?.bookKey ?? null,
       quotes,
       bookCount: line.bookCount,
       games: rows.length,

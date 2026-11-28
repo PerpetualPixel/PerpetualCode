@@ -90,7 +90,8 @@ export const RETRY_EMPTY_MINUTES = 30;
  * the refused roster path, had stamped their games as tried for hours.
  */
 // 6 (2026-11-08): the anytime touchdown and first-basket markets joined the feeds, so every stored game is rebuilt to carry them; 7 the same day for rushing plus receiving yards; 8 (2026-11-12) so every NBA row carries the player's minutes for the Slip Check.
-export const STAMPS_VERSION = 8;
+// 9 (2026-11-28): PrizePicks' goblin and demon numbers are kept on the lines (docs/trends.js extractTrendLines), so every stored game is rebuilt to carry them.
+export const STAMPS_VERSION = 9;
 /** How many diagnostic lines a build keeps for /trends to show. */
 const MAX_DIAG = 60;
 /**
@@ -185,19 +186,24 @@ const trendsKey = (sportKey) => `trends:${sportKey}`;
  * `pending` how many games in the lookahead still wait for a tick. Empty
  * when never built.
  */
-export async function getTrends(env, sportKey) {
+export async function getTrends(env, sportKey, { pickem = false } = {}) {
   const spec = TREND_SPORTS[sportKey];
   if (!spec) return null;
   const raw = await env.POTD_KV.get(trendsKey(sportKey));
-  if (raw) return JSON.parse(raw);
-  return { sportKey, title: spec.title, builtAt: null, games: 0, pending: 0, rows: [], stamps: {} };
+  if (!raw) return { sportKey, title: spec.title, builtAt: null, games: 0, pending: 0, rows: [], stamps: {} };
+  const stored = JSON.parse(raw);
+  // A PrizePicks goblin or demon on a number no sportsbook prices has no price at all (docs/trends.js trendRowsFor).
+  // Only a reader that asks for those rows gets them (the Trends tab, and the build that keeps them): everything
+  // that prices a line, the Parlay Builder, Pixel's Picks, the Slip Check, reads the board without them.
+  if (!pickem && Array.isArray(stored.rows) && stored.rows.some((r) => r.pickemOnly)) stored.rows = stored.rows.filter((r) => !r.pickemOnly);
+  return stored;
 }
 
 /** A group's leagues read as one: every row with its own league, the best hit rates first, the logs side by side. */
-export async function getTrendsGroup(env, group) {
+export async function getTrendsGroup(env, group, opts = {}) {
   const spec = TREND_GROUPS[group];
   if (!spec) return null;
-  const parts = await Promise.all(spec.keys.map((k) => getTrends(env, k)));
+  const parts = await Promise.all(spec.keys.map((k) => getTrends(env, k, opts)));
   const merged = sortTrends(parts.flatMap((p) => attachSeries(p.rows ?? [], p.logs ?? {})), { window: 'l20' });
   const { rows, logs } = detachSeries(merged);
   const max = (field) => parts.reduce((m, p) => (p[field] && (!m || p[field] > m) ? p[field] : m), null);
@@ -209,7 +215,7 @@ export async function getTrendsGroup(env, group) {
   };
 }
 /** The stored rows for a key: a group read as one, or the league itself. */
-export const getTrendsFor = (env, key) => (TREND_GROUPS[key] ? getTrendsGroup(env, key) : getTrends(env, key));
+export const getTrendsFor = (env, key, opts = {}) => (TREND_GROUPS[key] ? getTrendsGroup(env, key, opts) : getTrends(env, key, opts));
 
 /** The games a league shows: today's and tomorrow's (ET), not yet over, soonest first, from the slate or the events list. */
 export async function trendGamesFor(sportKey, events, env, ctx, now) {
@@ -350,7 +356,7 @@ export async function buildTrends(sportKey, games, env, ctx, now = Date.now(), d
  * when nothing was due.
  */
 export async function buildLeagueChunk(sportKey, events, env, ctx, now = Date.now(), { deps, limit = MAX_GAMES_PER_TICK } = {}) {
-  const stored = await getTrends(env, sportKey);
+  const stored = await getTrends(env, sportKey, { pickem: true });
   const ttl = (TREND_SPORTS[sportKey]?.ttlMinutes ?? TRENDS_TTL_MINUTES) * 60e3;
   const games = await trendGamesFor(sportKey, events, env, ctx, now);
   const live = new Set(games.map((g) => g.id));
