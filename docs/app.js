@@ -23,7 +23,7 @@ import { CONFIG } from './config.js';
 import { DEMO_EVENTS } from './demo.js';
 import { teamLogoUrl, espnAbbr, soccerTeamId } from './team-logos.js';
 import { leagueIconSvg } from './league-icons.js';
-import { sortTrends, sortQuotes, bestQuote, attachSeries, hitFlags, nflWeek, legScore, parlayDecimal, isAltLine, suggestedUnits, winLikelihood, livePace } from './trends.js';
+import { sortTrends, sortQuotes, bestQuote, attachSeries, hitFlags, nflWeek, legScore, parlayDecimal, isAltLine, suggestedUnits, winLikelihood, livePace, PICKEM_WORDS } from './trends.js';
 import { enhanceSelect } from './custom-select.js';
 import { BUILD_INFO } from './version.js';
 import { safeUrl } from './safe-url.js';
@@ -9228,6 +9228,25 @@ const lineText = (r) => (r.yesNo ? `${r.side === 'over' ? '' : 'No '}${r.marketL
  * book's front door. Opens in a new tab; a tap on it never opens the
  * card's detail sheet.
  */
+/**
+ * A PrizePicks goblin or demon in the price's place (2026-11-28, the owner: "PrizePicks goblins are not on the
+ * website. Can we fix this"). It has no price of its own, it changes what the whole lineup pays, so the pill says
+ * what it is and opens the pick at PrizePicks.
+ */
+function pickemPill(kind, link) {
+  const w = PICKEM_WORDS[kind] ?? PICKEM_WORDS.alt;
+  const href = link ?? SPORTSBOOKS.prizepicks?.url ?? 'https://app.prizepicks.com/';
+  return `<a class="trend-price is-pickem is-${esc(kind)} ${link ? 'is-slip' : ''}" href="${escUrl(href)}" target="_blank" rel="noopener" title="${esc(w.note)}" data-price-link>${bookBadge('prizepicks', 'PrizePicks')}${esc(w.label)}</a>`;
+}
+/** Whether PrizePicks is among the books the Trends tab is showing (every book, when none is chosen). */
+const pickemWanted = () => !trendsState.books.size || trendsState.books.has('prizepicks');
+/** The same, as a small tag under a line that shows a sportsbook's price. */
+function pickemTag(row) {
+  if (!row.pickem || row.pickemShown || !pickemWanted()) return '';
+  const w = PICKEM_WORDS[row.pickem.kind] ?? PICKEM_WORDS.alt;
+  return `<span class="pickem-tag is-${esc(row.pickem.kind)}" title="${esc(w.note)}">PrizePicks ${esc(w.label)}</span>`;
+}
+
 function pricePill(bookKey, bookName, american, link) {
   const id = bookIdFor(bookKey);
   const href = link ?? (id ? SPORTSBOOKS[id]?.url : null);
@@ -9272,6 +9291,8 @@ async function readTrends({ force }) {
     if (!body?.trends) {
       const url = new URL('/trends', CONFIG.WORKER_URL);
       if (trendsState.sport) url.searchParams.set('sport', trendsState.sport);
+      // This tab alone is sent PrizePicks' goblins and demons on numbers no sportsbook prices (worker/src/trends.js getTrends).
+      url.searchParams.set('pickem', '1');
       const res = await fetch(url, { headers: { Accept: 'application/json' } });
       body = await res.json();
     }
@@ -9311,7 +9332,11 @@ const bookChosen = (bookKey) => trendsState.books.has(bookIdFor(bookKey) ?? book
 function trendQuote(row) {
   const quotes = row.quotes ?? [{ american: row.american, decimal: row.decimal, book: row.book, bookKey: row.bookKey, link: row.link ?? null }];
   const pool = trendsState.books.size ? quotes.filter((q) => bookChosen(q.bookKey)) : quotes;
-  return bestQuote(pool);
+  const best = bestQuote(pool.filter((q) => Number.isFinite(q?.american) || Number.isFinite(q?.decimal)));
+  if (best) return best;
+  // None of the chosen books prices this number, and PrizePicks has it as a goblin or demon: the line shows by its kind, with no price.
+  if (row.pickem && pickemWanted()) return { american: null, decimal: null, book: 'PrizePicks', bookKey: 'prizepicks', link: row.pickem.link ?? null, pickem: row.pickem.kind };
+  return null;
 }
 
 /**
@@ -9352,6 +9377,8 @@ function visibleTrendRows() {
     if (trendsState.games.size && !trendsState.games.has(r.eventId)) continue;
     const quote = trendQuote(r);
     if (!quote) continue;
+    // A goblin or demon has no price to hold against an odds range.
+    if ((Number.isFinite(min) || Number.isFinite(max)) && !Number.isFinite(quote.american)) continue;
     if (Number.isFinite(min) && quote.american < min) continue;
     if (Number.isFinite(max) && quote.american > max) continue;
     const rr = withPeriod(r, p);
@@ -9363,7 +9390,7 @@ function visibleTrendRows() {
       if (!h2h || !h2h.games || !(h2h.rate >= trendsState.h2hMin - 1e-9)) continue;
     }
     if (q && !`${r.playerName} ${r.team ?? ''} ${r.home} ${r.away} ${r.marketLabel}`.toLowerCase().includes(q)) continue;
-    kept.push({ ...rr, american: quote.american, decimal: quote.decimal, book: quote.book, bookKey: quote.bookKey, link: quote.link ?? null });
+    kept.push({ ...rr, american: quote.american, decimal: quote.decimal, book: quote.book, bookKey: quote.bookKey, link: quote.link ?? null, pickemShown: quote.pickem ?? null });
   }
   return sortTrends(kept, { window: p, by: trendsState.sort.by, dir: trendsState.sort.dir });
 }
@@ -9427,9 +9454,9 @@ function renderTrendCard(row) {
       <div>
         <p class="trend-player">${esc(row.playerName)}${row.team ? `<small>${esc(row.team)}</small>` : ''}${String(row.sportKey).startsWith('soccer_') ? `<span class="trend-league">${esc(SPORT_SHORT[row.sportKey] ?? row.sportTitle ?? '')}</span>` : ''}</p>
         <p class="trend-line">${esc(lineText(row))}</p>
-        ${injuryTag(row.injury)}
+        ${injuryTag(row.injury)}${pickemTag(row)}
       </div>
-      ${pricePill(row.bookKey, row.book, row.american, row.link)}
+      ${row.pickemShown ? pickemPill(row.pickemShown, row.link) : pricePill(row.bookKey, row.book, row.american, row.link)}
     </div>
     <div class="trend-rate-row">
       <span class="trend-rate ${rateTone(rate)}">${pct(rate)}<small>${esc(periodLabel(trendsState.period))}</small></span>
@@ -9719,8 +9746,11 @@ function renderTrendDetail(row) {
   const lineTop = 100 - Math.min(100, (row.point / max) * 100);
   const hitShare = stats.games ? stats.hits / stats.games : 0;
   const quote = trendQuote(row) ?? bestQuote(row.quotes);
-  // The rest of the books under "more", best price first.
+  // The rest of the books under "more", best price first; PrizePicks' goblin or demon among them when the price shown is a sportsbook's.
   const quotes = sortQuotes(row.quotes ?? []);
+  const others = quotes.filter((q) => q !== quote);
+  if (row.pickem && !quote?.pickem) others.push({ book: 'PrizePicks', bookKey: 'prizepicks', link: row.pickem.link ?? null, pickem: row.pickem.kind });
+  const priceWord = (q) => (q.pickem ? (PICKEM_WORDS[q.pickem] ?? PICKEM_WORDS.alt).label : formatAmerican(q.american));
   const bookMeta = (key) => (bookIdFor(key) ? SPORTSBOOKS[bookIdFor(key)] : null);
   const bookPill = (q) => bookBadge(q.bookKey, q.book, 'book-badge is-large');
   const log = (row.series ?? []).filter((g) => period === 'h2h' || period.startsWith('s') ? periodSeries(row, period).includes(g) : true).slice(0, 20);
@@ -9758,12 +9788,13 @@ function renderTrendDetail(row) {
     </div>
     ${quote ? `<div class="detail-bet">
       <div class="bet-row">
-        <span class="bet-book">${bookPill(quote)}${esc(formatAmerican(quote.american))}</span>
+        <span class="bet-book">${bookPill(quote)}${esc(priceWord(quote))}</span>
         <a class="bet-btn" href="${escUrl(quote.link ?? bookMeta(quote.bookKey)?.url ?? '#')}" target="_blank" rel="noopener" title="${esc(quote.link ? `Open this line on your ${quote.book} slip` : `Open ${quote.book}`)}">${quote.link ? 'Add to slip' : 'Bet'} <span aria-hidden="true">↗</span></a>
-        ${quotes.length > 1 ? `<button type="button" class="bet-more" data-bet-more>${trendsState.betMore ? 'Less' : `+${quotes.length - 1} more`} ${trendsState.betMore ? '▴' : '▾'}</button>` : ''}
+        ${others.length ? `<button type="button" class="bet-more" data-bet-more>${trendsState.betMore ? 'Less' : `+${others.length} more`} ${trendsState.betMore ? '▴' : '▾'}</button>` : ''}
       </div>
+      ${quote.pickem ? `<p class="row-sub pickem-note">${esc((PICKEM_WORDS[quote.pickem] ?? PICKEM_WORDS.alt).note)} PrizePicks shows what it pays when you add it to a lineup.</p>` : ''}
       ${onyxQuick([{ selection: row.selection, game: row.away && row.home ? `${row.away} @ ${row.home}` : '' }], { cls: 'bet-extra' })}
-      ${trendsState.betMore ? `<div class="bet-list">${quotes.filter((q) => q !== quote).map((q) => `<a href="${escUrl(q.link ?? bookMeta(q.bookKey)?.url ?? '#')}" target="_blank" rel="noopener"><span>${bookPill(q)} ${esc(q.book)}</span><b>${esc(formatAmerican(q.american))}</b></a>`).join('')}</div>` : ''}
+      ${trendsState.betMore ? `<div class="bet-list">${others.map((q) => `<a href="${escUrl(q.link ?? bookMeta(q.bookKey)?.url ?? '#')}" target="_blank" rel="noopener"><span>${bookPill(q)} ${esc(q.book)}</span><b>${esc(priceWord(q))}</b></a>`).join('')}</div>` : ''}
     </div>` : ''}`;
 }
 

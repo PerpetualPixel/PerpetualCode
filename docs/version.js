@@ -9,7 +9,7 @@
  * commit. Stays below 1.0 until the app is actually considered a 1.0.
  */
 export const BUILD_INFO = {
-  version: '1.427',
-  commit: '97b177b',
-  builtAt: 'Nov 28, 2026, 10:42:48 AM EST',
+  version: '1.428',
+  commit: 'a9d2bb1',
+  builtAt: 'Nov 28, 2026, 11:03:47 AM EST',
 };

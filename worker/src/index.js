@@ -1880,9 +1880,11 @@ export default {
       try {
         const wanted = new URL(request.url).searchParams.get('sport');
         const keys = wanted && isTrendKey(wanted) ? [wanted] : TREND_TABS;
+        // The Trends tab asks for PrizePicks' goblins and demons on numbers no sportsbook prices (rows with no price); nothing else is sent them.
+        const pickem = new URL(request.url).searchParams.get('pickem') === '1';
         // Each league's stored rows are read once per request: the board and the list of leagues under it share the read.
         const reads = new Map();
-        const read = (k) => { if (!reads.has(k)) reads.set(k, getTrendsFor(env, k)); return reads.get(k); };
+        const read = (k) => { if (!reads.has(k)) reads.set(k, getTrendsFor(env, k, { pickem })); return reads.get(k); };
         const all = await Promise.all(keys.map(read));
         const found = all.find((t) => t.rows.length) ?? all[0];
         // The injury report as of the last half hour, on every row: a
