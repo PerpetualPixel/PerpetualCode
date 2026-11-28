@@ -11,7 +11,7 @@ import {
 } from './auth-email.js';
 import { validateUsername } from './username-policy.js';
 import { overLimit, clearLimit } from './rate-limit.js';
-import { NO_PASSWORD, identitiesOf, recordConsent } from './sso.js';
+import { NO_PASSWORD, identitiesOf, recordConsent, ssoProviders } from './sso.js';
 
 /**
  * What a route says when something broke on this side. The exception's own
@@ -685,7 +685,8 @@ export async function handleMe(request, env) {
       // An account made by single sign-on has no password until "Forgot password?" gives it one (worker/src/sso.js);
       // the settings that ask for the current password say so. And the providers it signs in with.
       hasPassword: user.password_hash !== NO_PASSWORD,
-      signInWith: await identitiesOf(env, user.id),
+      // Asked only while a provider is set up: with single sign-on off, this route reads what it always read.
+      signInWith: ssoProviders(env).length ? await identitiesOf(env, user.id) : [],
       notifications: {
         potdEmail: Boolean(user.notify_potd_email),
         picksEmail: Boolean(user.notify_picks_email),
