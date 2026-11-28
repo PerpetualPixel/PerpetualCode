@@ -21,12 +21,12 @@
      only page that reads the feed; the other pages' connect-src stays the
      worker alone. -->
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: https:; connect-src 'self' https://pixel-pick-odds.mgbouldering.workers.dev https://perpetualpixel.github.io; object-src 'none'; base-uri 'self'; form-action 'self'">
-<script src="frame-guard.js?v=1.428"></script>
+<script src="frame-guard.js?v=1.429"></script>
 <!-- The first board is asked for here, while the rest of the page is still arriving (docs/early.js). -->
 <link rel="preconnect" href="https://pixel-pick-odds.mgbouldering.workers.dev" crossorigin>
-<script src="early.js?v=1.428"></script>
+<script src="early.js?v=1.429"></script>
 <!-- The loader's animation (docs/loader-fx.js): deferred, it draws the loaders already in the page as soon as the page has arrived. -->
-<script src="loader-fx.js?v=1.428" defer></script>
+<script src="loader-fx.js?v=1.429" defer></script>
 <title>Perpetual Picks - App</title>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#05050A">
@@ -42,7 +42,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Syne:wght@600;700;800&family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="styles.css?v=1.428">
+<link rel="stylesheet" href="styles.css?v=1.429">
 <!-- modulepreload:start (written by update-version.js: every file app.js imports, fetched alongside it rather than one after another) -->
 <link rel="modulepreload" href="config.js">
 <link rel="modulepreload" href="demo.js">
@@ -76,7 +76,7 @@
 <link rel="modulepreload" href="take-or-fade.js">
 <!-- modulepreload:end -->
 <!-- Before first paint: a desktop reader who chose "Fit screen" gets the wide shell without a flash of the narrow one. -->
-<script src="wide.js?v=1.428"></script>
+<script src="wide.js?v=1.429"></script>
 </head>
 <body>
 
@@ -220,7 +220,7 @@
       <li><strong>Parlay, red flags:</strong> a new "Leave out red flags" switch. Off, a player with a red flag stays in your results with a flag on the card, and the ticket says how many have one. On, those players are left out and the ticket says how many.</li>
       <li><strong>Pixel's Picks, other sportsbooks:</strong> every ticket now lists every sportsbook under it, open. Where our odds feed has the legs you get an Add button. Where it has only some, or none, a Playbook button copies the whole ticket so Playbook can check that sportsbook itself.</li>
       <li><strong>Live, custom parlay mode:</strong> a switch on the Live tab turns the slips into a board of single live legs at one sportsbook, the furthest ahead of pace first. Tick the ones you want and one button puts them all on that sportsbook's slip.</li>
-      <li><strong>Trends, PrizePicks goblins and demons:</strong> they are on the board now, each with its hit rate. In place of a price the card says Goblin (an easier line that pays less than a standard pick) or Demon (a harder one that pays more); PrizePicks shows the payout when you add it to a lineup. Choose PrizePicks as your sportsbook to see only its lines.</li>
+      <li><strong>Trends, PrizePicks goblins and demons:</strong> they are on the board now, each with its hit rate. In place of a price the card says Goblin (an easier line that pays less than a standard pick) or Demon (a harder one that pays more); PrizePicks shows the payout when you add it to a lineup. Choose PrizePicks as your sportsbook to see only its lines. The Parlay Builder takes them too when PrizePicks is the sportsbook: a lineup with a goblin or demon in it shows no payout of ours, because PrizePicks sets it.</li>
       <li><strong>PrizePicks:</strong> a whole lineup now goes over in one link. Where a ticket, a parlay or a live slip is at PrizePicks, one button adds every pick.</li>
       <li><strong>Hard Rock on a phone:</strong> Add to slip now opens the Hard Rock Bet app with the pick on your slip, and a whole ticket goes over in one link.</li>
       <li><strong>Too good to be true?</strong> Open any Trends line and a new box says whether it is a good or bad take and why: the price against the record, recent form, minutes, injuries, a change of team, a teammate back or out.</li>
@@ -1256,6 +1256,6 @@
   </div>
 </aside>
 
-<script type="module" src="app.js?v=1.428"></script>
+<script type="module" src="app.js?v=1.429"></script>
 </body>
 </html>
