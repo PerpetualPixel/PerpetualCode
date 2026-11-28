@@ -77,6 +77,7 @@ import { CARD_VERSION } from './card-svg.js';
 import { syncBasketballDiscord, syncFootballDiscord, basketballStatus, footballStatus } from './discord-nba.js';
 import { runResultsDigest, digestStatus, DIGEST_HOUR as RESULTS_DIGEST_HOUR } from './discord-results-digest.js';
 import { purgeLiveCards } from './discord-purge.js';
+import { syncPicksDiscord, picksStatus } from './discord-picks.js';
 import { playPage, missingPlayPage } from './play-page.js';
 import { getTennisTrends } from './tennis-trends.js';
 import { sendUfcTicketNotifications, sendUfcChangeNotifications } from './notifications.js';
@@ -583,7 +584,11 @@ export default {
         // stored team records. KV only: no odds call and no model call. After the rest, and never in its way.
         .then(() => runMvpPicksGrading(env, ctx, now))
         .then(() => runMvpPicksDaily(env, ctx, now))
-        .catch((e) => console.error('MVP picks failed:', e)));
+        .catch((e) => console.error('MVP picks failed:', e))
+        // The site's picks to the owner's Discord (worker/src/discord-picks.js): the tickets just drawn go up as gold
+        // cards, the ones just graded get their outcome under them. With no webhook set this is a no-op.
+        .then(() => syncPicksDiscord(env, now))
+        .catch((e) => console.error('Picks Discord sync failed:', String(e?.message ?? e).slice(0, 120))));
       // The UFC card's odds, breakdowns, picks and grading (worker/src/ufc-picks.js):
       // KV and the model, plus an odds read on its own cadence.
       ctx.waitUntil(runUfcTick(env, ctx, now)
@@ -1831,7 +1836,7 @@ export default {
 
     // Whether the Discord alerts are set up and working (worker/src/discord.js): yes or no and when, never the address.
     if (pathname === '/discord/status' && request.method === 'GET') {
-      return json({ ...(await discordStatus(env)), basketball: await basketballStatus(env), football: await footballStatus(env), digest: await digestStatus(env) }, { headers: { ...cors, 'Cache-Control': 'no-store' } });
+      return json({ ...(await discordStatus(env)), basketball: await basketballStatus(env), football: await footballStatus(env), digest: await digestStatus(env), picks: await picksStatus(env) }, { headers: { ...cors, 'Cache-Control': 'no-store' } });
     }
 
     // Owner-only (the settings key): post the results channel's roll-ups now rather than at 6am ET

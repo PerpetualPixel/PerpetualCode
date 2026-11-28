@@ -67,6 +67,9 @@ REQUIRE_AUTH = "false"
 # DISCORD_UPDATES_WEBHOOK (a second channel for one line per tennis result, and
 # the day's results together at 6am ET), DISCORD_NBA_RESULTS_WEBHOOK /
 # DISCORD_NFL_RESULTS_WEBHOOK (the same for the live NBA and NFL plays) and
+# DISCORD_PICKS_WEBHOOK (the picks channel: the site's own picks as gold cards)
+# with DISCORD_BOT_TOKEN (the bot's token, so it can reply to a pick's card with
+# the outcome; see src/discord-picks.js),
 # DISCORD_WINS_WEBHOOK (the wins channel: the day's winners, every sport, as
 # one collage with the morning's roll-ups). NEVER set any of them here as a
 # plain var: this file is public.

@@ -18,6 +18,7 @@ import logoPng from '../../docs/assets/logo-icon-180.png';
 import { cardSvg, slipCardSvg } from './card-svg.js';
 import { resultsCardSvg } from './results-card.js';
 import { winsCollageSvg } from './wins-collage.js';
+import { pickCardSvg } from './pick-card.js';
 
 /** The picture's width in pixels: sharp on a phone, and well under Discord's limits. */
 export const CARD_PIXELS = 1080;
@@ -45,3 +46,5 @@ export const renderSlipPng = (post) => drawPng((logo) => slipCardSvg(post, { log
 export const renderResultsPng = (model) => drawPng((logo) => resultsCardSvg(model, { logo }));
 /** The winners' collage (a day's winning plays, worker/src/wins-collage.js) as PNG bytes. */
 export const renderWinsPng = (model) => drawPng((logo) => winsCollageSvg(model, { logo }), { pixels: COLLAGE_PIXELS });
+/** The Pixel's Pick card (worker/src/pick-card.js) as PNG bytes. */
+export const renderPickPng = (bet) => drawPng((logo) => pickCardSvg(bet, { logo }));
