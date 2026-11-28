@@ -23,7 +23,7 @@ import { CONFIG } from './config.js';
 import { DEMO_EVENTS } from './demo.js';
 import { teamLogoUrl, espnAbbr, soccerTeamId } from './team-logos.js';
 import { leagueIconSvg } from './league-icons.js';
-import { sortTrends, sortQuotes, bestQuote, attachSeries, hitFlags, nflWeek, legScore, parlayDecimal, isAltLine, suggestedUnits, winLikelihood, livePace, PICKEM_WORDS } from './trends.js';
+import { sortTrends, sortQuotes, bestQuote, attachSeries, hitFlags, nflWeek, legScore, parlayDecimal, isAltLine, suggestedUnits, winLikelihood, livePace, PICKEM_WORDS, pickemOf } from './trends.js';
 import { enhanceSelect } from './custom-select.js';
 import { BUILD_INFO } from './version.js';
 import { safeUrl } from './safe-url.js';
@@ -9243,8 +9243,9 @@ const pickemWanted = () => !trendsState.books.size || trendsState.books.has('pri
 /** The same, as a small tag under a line that shows a sportsbook's price. */
 function pickemTag(row) {
   if (!row.pickem || row.pickemShown || !pickemWanted()) return '';
-  const w = PICKEM_WORDS[row.pickem.kind] ?? PICKEM_WORDS.alt;
-  return `<span class="pickem-tag is-${esc(row.pickem.kind)}" title="${esc(w.note)}">PrizePicks ${esc(w.label)}</span>`;
+  const kind = pickemOf(row).kind;
+  const w = PICKEM_WORDS[kind] ?? PICKEM_WORDS.alt;
+  return `<span class="pickem-tag is-${esc(kind)}" title="${esc(w.note)}">PrizePicks ${esc(w.label)}</span>`;
 }
 
 function pricePill(bookKey, bookName, american, link) {
@@ -9335,7 +9336,7 @@ function trendQuote(row) {
   const best = bestQuote(pool.filter((q) => Number.isFinite(q?.american) || Number.isFinite(q?.decimal)));
   if (best) return best;
   // None of the chosen books prices this number, and PrizePicks has it as a goblin or demon: the line shows by its kind, with no price.
-  if (row.pickem && pickemWanted()) return { american: null, decimal: null, book: 'PrizePicks', bookKey: 'prizepicks', link: row.pickem.link ?? null, pickem: row.pickem.kind };
+  if (row.pickem && pickemWanted()) return { american: null, decimal: null, book: 'PrizePicks', bookKey: 'prizepicks', link: row.pickem.link ?? null, pickem: pickemOf(row).kind };
   return null;
 }
 
@@ -9749,7 +9750,7 @@ function renderTrendDetail(row) {
   // The rest of the books under "more", best price first; PrizePicks' goblin or demon among them when the price shown is a sportsbook's.
   const quotes = sortQuotes(row.quotes ?? []);
   const others = quotes.filter((q) => q !== quote);
-  if (row.pickem && !quote?.pickem) others.push({ book: 'PrizePicks', bookKey: 'prizepicks', link: row.pickem.link ?? null, pickem: row.pickem.kind });
+  if (row.pickem && !quote?.pickem) others.push({ book: 'PrizePicks', bookKey: 'prizepicks', link: row.pickem.link ?? null, pickem: pickemOf(row).kind });
   const priceWord = (q) => (q.pickem ? (PICKEM_WORDS[q.pickem] ?? PICKEM_WORDS.alt).label : formatAmerican(q.american));
   const bookMeta = (key) => (bookIdFor(key) ? SPORTSBOOKS[bookIdFor(key)] : null);
   const bookPill = (q) => bookBadge(q.bookKey, q.book, 'book-badge is-large');
@@ -11018,7 +11019,7 @@ const parlayRows = () => [...parlayState.sports].flatMap((k) => parlayState.rows
 // table, so the leg says what it is and a lineup that holds one shows no payout (2026-11-28, the owner, of a lineup
 // built on 5 of 5: "only 1 SoG card came up. There's definitely more"). Until then these numbers were left out.
 const parlayQuote = (row) => {
-  if (parlayState.book === 'prizepicks' && row.pickem) return { american: null, decimal: null, link: row.pickem.link ?? null, book: 'PrizePicks', bookKey: 'prizepicks', pickem: row.pickem.kind };
+  if (parlayState.book === 'prizepicks' && row.pickem) return { american: null, decimal: null, link: row.pickem.link ?? null, book: 'PrizePicks', bookKey: 'prizepicks', pickem: pickemOf(row).kind };
   if (parlayState.book === 'prizepicks' && isAltLine(row)) return null;
   const at = (row.quotes ?? []).find((q) => parlayBookId(q.bookKey) === parlayState.book) ?? null;
   if (at || !row.ufc) return at;

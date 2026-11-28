@@ -41,6 +41,26 @@ export const isAltLine = (row) => /\(alt\)\s*$/i.test(row?.marketLabel ?? '');
  * standard number for the player to measure it against.
  */
 export const pickemKind = (side, point, standard) => (!Number.isFinite(standard) ? 'alt' : (side === 'over') === (point < standard) ? 'goblin' : 'demon');
+/**
+ * With no standard number to go by (PrizePicks posts many players as goblins and demons alone), the sportsbooks'
+ * price on the same side says which it is: well odds-on is the easier line, a goblin; well odds-against the harder
+ * one, a demon. A standard pick sits near even money, so a price in between says nothing ('alt').
+ */
+export const PICKEM_GOBLIN_AT = -150;
+export const PICKEM_DEMON_AT = 110;
+export const pickemKindByPrice = (american) => (!Number.isFinite(american) ? 'alt' : american <= PICKEM_GOBLIN_AT ? 'goblin' : american >= PICKEM_DEMON_AT ? 'demon' : 'alt');
+/**
+ * A row's goblin or demon as it is shown: what the build stored, or, where that is 'alt', what the best sportsbook
+ * price on the row says. Null when PrizePicks has no alternate number on the row.
+ */
+export function pickemOf(row) {
+  const p = row?.pickem;
+  if (!p) return null;
+  if (p.kind !== 'alt') return p;
+  const best = sortQuotes((row.quotes ?? []).filter((q) => q?.bookKey !== 'prizepicks'))[0] ?? null;
+  const kind = pickemKindByPrice(best?.american);
+  return kind === 'alt' ? p : { ...p, kind };
+}
 export const PICKEM_WORDS = {
   goblin: { label: 'Goblin', note: 'A PrizePicks goblin: an easier line that pays less than a standard pick.' },
   demon: { label: 'Demon', note: 'A PrizePicks demon: a harder line that pays more than a standard pick.' },
@@ -115,12 +135,29 @@ export function extractTrendLines(eventOdds, game, markets, { isRegistryBook = (
   }
   // Each alternate number goes onto its line (a line of its own when no sportsbook prices that number), as a goblin
   // or a demon by where it sits against the player's standard number. The standard number itself is already quoted.
+  const tagged = [];
   for (const a of pickemAlts) {
-    const standard = pickemStandard.get(`${a.spec.stat}|${normalizeName(a.playerName)}`);
+    const who = `${a.spec.stat}|${normalizeName(a.playerName)}`;
+    const standard = pickemStandard.get(who);
     if (standard === a.point) continue;
     const entry = entryFor(a.spec, a.playerName, a.point);
-    (entry.pickem ??= {})[a.side] = { bookKey: 'prizepicks', book: 'PrizePicks', kind: pickemKind(a.side, a.point, standard), link: a.link };
+    // No standard number posted for the player: the sportsbooks' best price on this side says which it is.
+    const best = entry[a.side].reduce((m, q) => (!m || q.decimal > m.decimal ? q : m), null);
+    const kind = Number.isFinite(standard) ? pickemKind(a.side, a.point, standard) : pickemKindByPrice(best?.american);
+    const tag = { bookKey: 'prizepicks', book: 'PrizePicks', kind, link: a.link };
+    (entry.pickem ??= {})[a.side] = tag;
+    tagged.push({ who: `${who}|${a.side}`, side: a.side, point: a.point, tag });
   }
+  // What is still unknown is read off the player's other numbers: an over on a lower number than one of his goblins
+  // is a goblin too, on a higher number than one of his demons a demon too (an under, the other way round).
+  for (const t of tagged) {
+    if (t.tag.kind !== 'alt') continue;
+    const mates = tagged.filter((m) => m.who === t.who && m.tag.kind !== 'alt');
+    const easier = (m) => (t.side === 'over' ? t.point <= m.point : t.point >= m.point);
+    if (mates.some((m) => m.tag.kind === 'goblin' && easier(m))) t.guess = 'goblin';
+    else if (mates.some((m) => m.tag.kind === 'demon' && !easier(m) && m.point !== t.point)) t.guess = 'demon';
+  }
+  for (const t of tagged) if (t.guess) t.tag.kind = t.guess;
   return [...pool.values()].map((e) => ({
     ...e,
     over: e.over.length ? e.over.sort((a, b) => b.decimal - a.decimal).slice(0, MAX_QUOTES) : null,
