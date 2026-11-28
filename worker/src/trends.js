@@ -429,7 +429,18 @@ export async function trendsCreditHold(env, now = Date.now()) {
   return null;
 }
 
-export async function runTrendsBuild(env, ctx, now = Date.now(), { fetchFullSlate = async () => [], deps, enabled = TREND_ENABLED_SPORTS } = {}) {
+/** The most chunks one tick builds while leagues are owed a rebuild (the first, and this many less one after it). */
+export const MAX_OWED_CHUNKS_PER_TICK = 3;
+/** How long a tick may have run and still start another chunk. */
+const OWED_CHAIN_MS = 20e3;
+/**
+ * Whether a chunk was a cheap one: every team's players came from the runner's ESPN bundle (espn-bundle.js's
+ * bundleLine, "espn bundle: 4 of 4 teams"), so the build made no ESPN request of its own. Only then does a tick go
+ * on to a second chunk: a chunk that reads ESPN itself is hundreds of requests and has the tick to itself.
+ */
+export const chunkWasCheap = (payload) => (payload?.diag ?? []).some((line) => { const m = /^espn bundle: (\d+) of (\d+) teams/.exec(String(line)); return Boolean(m) && m[1] === m[2] && Number(m[2]) > 0; });
+
+export async function runTrendsBuild(env, ctx, now = Date.now(), { fetchFullSlate = async () => [], deps, enabled = TREND_ENABLED_SPORTS, chain = chunkWasCheap } = {}) {
   const hold = await trendsCreditHold(env, now);
   if (hold) return { skipped: true, reason: hold };
   // The league checked longest ago goes first, so three leagues share the
@@ -445,13 +456,37 @@ export async function runTrendsBuild(env, ctx, now = Date.now(), { fetchFullSlat
   const checked = (s) => s.checkedAt ?? s.builtAt ?? 0;
   const order = stored.sort((a, b) => Number(owed(b)) - Number(owed(a)) || (owed(a) && soonest(a) !== soonest(b) ? soonest(a) - soonest(b) : 0) || checked(a) - checked(b)).map((s) => s.sportKey);
   const events = await fetchFullSlate();
+  const owedKeys = new Set(stored.filter(owed).map((s) => s.sportKey));
+  const started = Date.now();
   for (const sportKey of order) {
     // A build that throws is written down where /trends can show it — a
     // silent failure looks exactly like a league with no games, and the
     // worker's logs are not something the tab can read.
     try {
       const payload = await buildLeagueChunk(sportKey, events, env, ctx, now, { deps: deps?.[sportKey] });
-      if (payload) return { skipped: false, sportKey, games: payload.games, pending: payload.pending, rows: payload.rows.length };
+      if (payload) {
+        const out = { skipped: false, sportKey, games: payload.games, pending: payload.pending, rows: payload.rows.length };
+        // While leagues are owed a rebuild and this chunk was a cheap one, the tick goes on: the rest of this league,
+        // then the next owed league, a few chunks at most and never past its time. A rebuild of every board was
+        // otherwise six games a quarter of an hour across eight leagues (2026-11-28: the NHL, wanted at noon for a
+        // 4 PM slate, was hours down the queue). A chunk that fails here is left for the next tick, and says nothing.
+        const more = [];
+        let last = payload; let lastKey = sportKey;
+        const queue = [sportKey, ...order.filter((k) => k !== sportKey && owedKeys.has(k))];
+        while (owedKeys.has(sportKey) && more.length < MAX_OWED_CHUNKS_PER_TICK - 1 && chain(last) && Date.now() - started < OWED_CHAIN_MS) {
+          // The league just built while it has games left, else the next owed league in line.
+          const key = (last.pending ?? 0) > 0 ? lastKey : queue[queue.indexOf(lastKey) + 1];
+          if (!key) break;
+          let next = null;
+          try { next = await buildLeagueChunk(key, events, env, ctx, now, { deps: deps?.[key] }); } catch (e) { console.error(`Trends extra chunk failed for ${key}:`, String(e?.message ?? e).slice(0, 160)); break; }
+          lastKey = key;
+          // Nothing due in that league: on to the one after it (a payload that says so, so the loop moves along the line).
+          if (!next) { last = { pending: 0, diag: last.diag }; if (queue.indexOf(key) === queue.length - 1) break; continue; }
+          more.push({ sportKey: key, pending: next.pending, rows: next.rows.length });
+          last = next;
+        }
+        return more.length ? { ...out, more } : out;
+      }
     } catch (e) {
       const s = await getTrends(env, sportKey);
       const lastError = `${new Date(now).toISOString()}: ${String(e?.stack ?? e).slice(0, 400)}`;
