@@ -281,8 +281,28 @@ export function gameScript(tick, league = 'nfl') {
   return { leader: lead > 0 ? teams[0][0] : teams[1][0], trailer: lead > 0 ? teams[1][0] : teams[0][0], margin: Math.abs(lead) };
 }
 
-/** Rough weather: wind of 15 mph or more, or a coin-flip chance of rain, fades the passing game. */
-export const roughWeather = (w) => Boolean(w) && ((Number(String(w.windSpeed ?? '').match(/\d+/)?.[0]) || 0) >= 15 || (Number(w.precipChance) || 0) >= 50);
+/**
+ * Rough weather fades the passing game: wind of 15 mph or more (the top of a range, "10 to 20 mph" is 20), a
+ * coin-flip chance of rain, or a forecast that says snow, sleet, freezing rain or thunder. Never under a roof that
+ * can close: it is closed in weather like that.
+ *
+ * (2026-11-29, the owner: "I'm sure that NFL lives are taking into account of weather". The rule was here and the
+ * Live tab showed its tag, but the tick that builds the slips was never handed the weather, so no slip was ever
+ * built with it. It is now: liveWeather below, read by worker/src/live-probe.js.)
+ */
+const windOf = (w) => Math.max(0, ...(String(w?.windSpeed ?? '').match(/\d+/g) ?? []).map(Number));
+const WET_WORDS = /snow|sleet|freezing|blizzard|thunder|wintry|heavy rain/i;
+export const roughWeather = (w) => Boolean(w) && w.roof !== 'retractable' && (windOf(w) >= 15 || (Number(w.precipChance) || 0) >= 50 || WET_WORDS.test(String(w.shortForecast ?? '')));
+/**
+ * The conditions an NFL game is being played in, for its plays: the forecast for the hour it is now (the hour of
+ * kick-off before then), at the home team's stadium. Null for another league, a dome, or no forecast. The forecast
+ * is the weather service's, free and kept an hour (worker/src/weather.js).
+ */
+export async function liveWeather(g, league, ctx, now = Date.now()) {
+  if (league !== 'nfl' || !ctx) return null;
+  const kickoff = Date.parse(g?.date);
+  return fetchWeather({ sportKey: 'americanfootball_nfl', homeTeam: liveGameTeams(g?.name)[1] ?? null, commenceMs: Math.max(Number.isFinite(kickoff) ? kickoff : now, now) }, ctx).catch(() => null);
+}
 
 /**
  * A player's projected final for one stat: his pace to the whistle, then
@@ -1006,7 +1026,8 @@ export async function getLiveBoard(env, now = Date.now(), { ctx = null, legsBook
     const payload = probeId ? JSON.parse((await env.POTD_KV.get(liveLatestKey(probeId)).catch(() => null)) ?? 'null') : null;
     const snap = probe?.snapshots?.at(-1) ?? null;
     const teams = liveGameTeams(g.name);
-    const weather = league === 'nfl' && ctx ? await fetchWeather({ sportKey: 'americanfootball_nfl', homeTeam: teams[1] ?? null, commenceMs: Date.parse(g.date) }, ctx).catch(() => null) : null;
+    // The hour it is now, not the hour of kick-off: the forecast drops the hours gone by, so a game an hour old read no weather at all.
+    const weather = await liveWeather(g, league, ctx, now);
     const candidates = payload && tick ? liveCandidates(payload, tick, league, { weather }) : [];
     // Hockey: the game lines (moneyline, puck line, total) read against the score and the clock (worker/src/live-game.js).
     const homeName = probe?.home ?? teams[1] ?? null; const awayName = probe?.away ?? teams[0] ?? null;

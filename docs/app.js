@@ -12634,7 +12634,7 @@ function renderLiveGame(g) {
   const score = t?.score ? Object.entries(t.score).map(([k, v]) => `${esc(k)} ${esc(String(v))}`).join(' · ') : '';
   const books = g.probe?.books?.filter((b) => b.markets.length) ?? [];
   const script = g.script?.leader ? `<span class="live-tag">${esc(g.script.leader)} up ${esc(String(g.script.margin))}: ${nhl || soccer ? 'the side behind shoots more' : 'run game favoured, passing faded'}</span>` : '';
-  const weather = g.weather ? `<span class="live-tag ${g.weather.rough ? 'is-rough' : ''}">${esc(g.weather.rough ? 'Rough weather: passing faded' : 'Weather fine')}${g.weather.windSpeed ? ` · wind ${esc(String(g.weather.windSpeed))}` : ''}${g.weather.precipChance != null ? ` · rain ${esc(String(g.weather.precipChance))}%` : ''}</span>` : '';
+  const weather = g.weather ? `<span class="live-tag ${g.weather.rough ? 'is-rough' : ''}">${esc(g.weather.rough ? 'Rough weather: passing faded' : g.weather.roof === 'retractable' ? 'Roof can close' : 'Weather fine')}${g.weather.windSpeed ? ` · wind ${esc(String(g.weather.windSpeed))}` : ''}${g.weather.precipChance != null ? ` · rain ${esc(String(g.weather.precipChance))}%` : ''}</span>` : '';
   // One card a bet: the same players at several books are one slip with a book to pick (docs/live-slips.js).
   const mineSlips = liveSlipsFor(g);
   const slips = groupLiveSlips(mineSlips);
