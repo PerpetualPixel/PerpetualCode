@@ -1,0 +1,198 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { makeEnv } from './helpers/worker-env.mjs';
+import {
+  parseResult, parseResults, setsOf, surfaceOf, isIndoor, rateMatches, ratingFromPoints, ratingOn, shareFromRatings, packRatings, findPlayer, nextJob, callUrl, addDays,
+  runResearchTick, researchStatus, forgetResearchTables, storeMatches, getResearchRatings, CALL_FORMS, RESEARCH_STATE_KEY, RESEARCH_DAILY, RESEARCH_FRESH_MS,
+} from '../worker/src/tennis-research.js';
+
+const NOW = Date.parse('2026-11-29T15:00:00Z');
+/** A result the way the source may send one: the first player is the winner, the tournament's details under `tournament`. */
+const sent = (id, day, p1, p2, score, t = {}) => ({
+  id, date: `${day}T00:00:00.000Z`, roundId: t.round ?? 5, player1Id: p1[0], player2Id: p2[0], tournamentId: t.id ?? 900, result: score,
+  player1: { id: p1[0], name: p1[1], countryAcr: p1[2] ?? 'ESP' }, player2: { id: p2[0], name: p2[1], countryAcr: p2[2] ?? 'FRA' },
+  tournament: { id: t.id ?? 900, name: t.name ?? 'M15 Madrid', courtId: t.court ?? 2, rankId: t.tier ?? 0, countryAcr: t.country ?? 'ESP', court: { id: t.court ?? 2, name: t.courtName ?? 'Clay' } },
+});
+
+test('a score reads as its sets, a tiebreak\'s points left out', () => {
+  assert.deepEqual(setsOf('6-4 3-6 7-6(5)'), [[6, 4], [3, 6], [7, 6]]);
+  assert.deepEqual(setsOf('6-4,6-7,4-6'), [[6, 4], [6, 7], [4, 6]]);
+  assert.deepEqual(setsOf(''), []);
+});
+
+test('a court is counted under its surface, by id or by name', () => {
+  assert.deepEqual([1, 2, 3, 4, 5, 6, 9, null].map((c) => surfaceOf(c)), ['hard', 'clay', 'hard', 'hard', 'grass', 'hard', null, null]);
+  assert.equal(surfaceOf(null, 'I.hard'), 'hard');
+  assert.equal(surfaceOf(null, 'Clay'), 'clay');
+  assert.deepEqual([isIndoor(3), isIndoor(1), isIndoor(null, 'I.hard')], [true, false, true]);
+});
+
+test('a completed match is read whichever names the source uses; the winner is its word, else the sets, else the first player', () => {
+  const m = parseResult(sent(77, '2026-11-27', [1, 'Ana Uno'], [2, 'Bea Dos'], '6-4 3-6 6-2', { court: 3, courtName: 'I.hard', tier: 1, name: 'W35 Lousada', country: 'POR', round: 7 }), 'wta');
+  assert.deepEqual({ id: m.id, day: m.day, w: [m.wId, m.wName, m.wC], l: [m.lId, m.lName], score: m.score, court: m.court, tier: m.tier, tname: m.tname, country: m.country, round: m.round, kind: m.kind },
+    { id: 'wta:77', day: '2026-11-27', w: [1, 'Ana Uno', 'ESP'], l: [2, 'Bea Dos'], score: '6-4 3-6 6-2', court: 3, tier: 1, tname: 'W35 Lousada', country: 'POR', round: 7, kind: null });
+  // The source says the second player won: the score is turned to the winner's.
+  const said = parseResult({ ...sent(78, '2026-11-27', [1, 'Ana Uno'], [2, 'Bea Dos'], '4-6 6-7(3)'), match_winner: 2 }, 'wta');
+  assert.deepEqual([said.wId, said.lId, said.score, said.said], [2, 1, '6-4 7-6', true]);
+  // No word on the winner: the sets say it.
+  const bySets = parseResult(sent(79, '2026-11-27', [1, 'Ana Uno'], [2, 'Bea Dos'], '3-6 2-6'), 'wta');
+  assert.deepEqual([bySets.wId, bySets.score], [2, '6-3 6-2']);
+  // A retirement level on sets: the first player, as the source lists a completed match.
+  const ret = parseResult({ ...sent(80, '2026-11-27', [1, 'Ana Uno'], [2, 'Bea Dos'], '6-4 2-6 1-0'), result_type: 'Retired' }, 'wta');
+  assert.deepEqual([ret.wId, ret.kind], [1, 'ret']);
+  // The live list's shape: the ids only in the match key, the names flat.
+  const flat = parseResult({ id: 5, participant1: 'Ana Uno', participant2: 'Bea Dos', league: 'W15 Antalya', score: '6-1,6-1', matchKey: '11-12-340-9', dateOnly: '2026-11-26' }, 'wta');
+  assert.deepEqual([flat.wId, flat.lId, flat.tid, flat.round, flat.tname, flat.day], [11, 12, 340, 9, 'W15 Antalya', '2026-11-26']);
+});
+
+test('what is not a singles match played is left out', () => {
+  assert.equal(parseResult(sent(1, '2026-11-27', [1, 'Ana Uno/Cee Tres'], [2, 'Bea Dos/Dee Cuatro'], '6-4 6-4'), 'wta'), null, 'doubles');
+  assert.equal(parseResult({ ...sent(2, '2026-11-27', [1, 'Ana Uno'], [2, 'Bea Dos'], 'w/o') }, 'wta'), null, 'a walkover');
+  assert.equal(parseResult({ ...sent(3, '2026-11-27', [1, 'Ana Uno'], [2, 'Bea Dos'], '') }, 'wta'), null, 'not played yet');
+  assert.equal(parseResult({ player1: { name: 'Ana Uno' }, player2: { name: 'Bea Dos' }, result: '6-1 6-1', date: '2026-11-27' }, 'wta'), null, 'no ids');
+  const page = parseResults({ data: [sent(1, '2026-11-27', [1, 'A One'], [2, 'B Two'], '6-4 6-4'), sent(2, '2026-11-27', [3, 'A/B'], [4, 'C/D'], '6-4 6-4')], hasNextPage: true }, 'atp');
+  assert.deepEqual([page.rows.length, page.raw, page.doubles, page.more], [1, 2, 1, true]);
+});
+
+const row = (day, w, l, extra = {}) => ({ tour: 'atp', day, tier: 0, court: 2, court_name: 'Clay', w_id: w, w_name: `Player ${w}`, w_c: 'ESP', l_id: l, l_name: `Player ${l}`, l_c: 'FRA', kind: null, ...extra });
+
+test('a rating starts from the ranking and moves with each result, further for a player little is known of', () => {
+  assert.equal(Math.round(ratingFromPoints(100)), 1500);
+  assert.ok(ratingFromPoints(600) > 1700 && ratingFromPoints(0) < 1200);
+  const ranks = { atp: { 'player 1': [300, 180] } };
+  const before = ratingFromPoints(180);
+  const players = rateMatches([row('2026-11-01', 2, 1), row('2026-11-02', 2, 1), row('2026-11-20', 1, 3)], ranks, { now: NOW });
+  const p1 = players.get('atp:1'); const p2 = players.get('atp:2'); const p3 = players.get('atp:3');
+  assert.ok(p1.ranked && !p2.ranked);
+  assert.equal(p1.n, 3); assert.equal(p1.last, '2026-11-20');
+  assert.ok(p1.r < before, 'two losses to an unranked player cost more than a win over another gives back');
+  assert.ok(p2.r > 1150 + 100, 'an unranked player who beats a ranked one twice moves a long way');
+  assert.ok(p3.r < 1150);
+  // Thirty days back from the 29th is the 30th of October: every match here is inside it, so the rating then is the start.
+  assert.equal(p1.r30, before);
+  // A retirement moves both less than a match played out.
+  const full = rateMatches([row('2026-11-01', 5, 6)], null, { now: NOW }); const ret = rateMatches([row('2026-11-01', 5, 6, { kind: 'ret' })], null, { now: NOW });
+  assert.ok(ret.get('atp:5').r - 1150 < full.get('atp:5').r - 1150 && ret.get('atp:5').r > 1150);
+});
+
+test('a surface has a rating of its own, and the read on that surface leans toward it by how much is on file there', () => {
+  // Player 1 wins on clay and loses on hard, the same opponents.
+  const rows = [];
+  for (let d = 1; d <= 9; d++) { rows.push(row(`2026-10-${String(d).padStart(2, '0')}`, 1, 10 + d)); rows.push(row(`2026-10-${String(d + 10).padStart(2, '0')}`, 20 + d, 1, { court: 1, court_name: 'Hard' })); }
+  const p = rateMatches(rows, null, { now: NOW }).get('atp:1');
+  assert.deepEqual([p.s.clay[1], p.s.hard[1]], [9, 9]);
+  assert.ok(ratingOn(p, 'clay') > p.r && ratingOn(p, 'hard') < p.r);
+  assert.equal(ratingOn(p, 'grass'), p.r, 'nothing on file on grass: the overall rating');
+  assert.ok(shareFromRatings(ratingOn(p, 'clay'), 1200) > shareFromRatings(ratingOn(p, 'hard'), 1200));
+});
+
+test('a sportsbook\'s name finds its player: the same name, else the one player with the surname and initial', () => {
+  const players = rateMatches([row('2026-11-01', 1, 2, { w_name: 'Sergi Pérez Contri', l_name: 'Alejandro Garcia' }), row('2026-11-02', 3, 4, { tour: 'wta', w_name: 'Alejandra Garcia', l_name: 'Adelina Lachinova' })], null, { now: NOW });
+  const ratings = packRatings(players, NOW);
+  assert.equal(findPlayer(ratings, 'atp', 'Sergi Perez Contri').id, 1, 'accents and case');
+  assert.equal(findPlayer(ratings, 'atp', 'A. Garcia').id, 2);
+  assert.equal(findPlayer(ratings, 'wta', 'Alejandra Garcia').id, 3, 'the other tour\'s Garcia is another player');
+  assert.equal(findPlayer(ratings, 'atp', 'Nobody Here'), null);
+  const p = findPlayer(ratings, 'atp', 'Alejandro Garcia');
+  assert.deepEqual([p.n, p.last, p.tour, p.s.clay[1]], [1, '2026-11-01', 'atp', 1]);
+});
+
+test('the next span: the last two days when due, then a week back at a time, the tour less far back first', () => {
+  assert.deepEqual(nextJob({}, NOW, 30), { kind: 'fresh', tour: 'atp', from: '2026-11-28', to: '2026-11-29', page: 1 });
+  assert.deepEqual(nextJob({ fresh: { atp: NOW - 3600e3 } }, NOW, 30), { kind: 'fresh', tour: 'wta', from: '2026-11-28', to: '2026-11-29', page: 1 });
+  const fresh = { atp: NOW - 3600e3, wta: NOW - 3600e3 };
+  assert.deepEqual(nextJob({ fresh }, NOW, 30), { kind: 'back', tour: 'atp', from: '2026-11-21', to: '2026-11-27', page: 1 });
+  assert.deepEqual(nextJob({ fresh, back: { atp: '2026-11-21' } }, NOW, 30), { kind: 'back', tour: 'wta', from: '2026-11-21', to: '2026-11-27', page: 1 });
+  assert.deepEqual(nextJob({ fresh, back: { atp: '2026-11-03', wta: '2026-11-01' } }, NOW, 30).from, '2026-10-30', 'not past the window');
+  assert.equal(nextJob({ fresh, back: { atp: '2026-10-29', wta: '2026-10-29' } }, NOW, 30), null);
+  assert.equal(nextJob({ fresh: { atp: NOW - RESEARCH_FRESH_MS - 1, wta: NOW } }, NOW, 30).kind, 'fresh');
+  assert.equal(addDays('2026-03-01', -1), '2026-02-28');
+  assert.match(callUrl({ tour: 'wta', from: '2026-11-21', to: '2026-11-27', page: 2 }, CALL_FORMS[0]), /\/tennis\/v2\/wta\/results\/2026-11-21\/2026-11-27\?pageSize=500&pageNo=2&include=.*&filter=PlayerGroup%3Asingles$/);
+  assert.match(callUrl({ tour: 'atp', from: '2026-11-21', to: '2026-11-27', cur: '2026-11-25', page: 1 }, CALL_FORMS[4]), /\/atp\/results\/2026-11-25\?pageSize=500&pageNo=1$/);
+});
+
+/** A source that answers a span with its matches, a page at a time. */
+function source({ refuse = () => false, pages = () => [[]] } = {}) {
+  const calls = [];
+  return { calls, fetchPage: async (url, job, form) => { calls.push({ url, job: { ...job }, form }); if (refuse(form, job)) return { status: refuse(form, job), body: null }; const all = pages(job, form); const data = all[job.page - 1] ?? []; return { status: 200, body: { data, hasNextPage: job.page < all.length } }; } };
+}
+
+test('a tick makes one call, writes its matches, and makes the ratings when a span is done', async () => {
+  forgetResearchTables();
+  const env = makeEnv();
+  const src = source({ pages: (job) => (job.kind === 'fresh' && job.tour === 'atp' ? [[sent(1, '2026-11-28', [1, 'Uno Alfa'], [2, 'Dos Beta'], '6-4 6-4'), sent(2, '2026-11-28', [9, 'A/B'], [8, 'C/D'], '6-1 6-1')], [sent(3, '2026-11-29', [1, 'Uno Alfa'], [3, 'Tres Gama'], '7-5 6-3')]] : [[sent(10 + job.page, job.to, [5, 'Cinco Delta'], [6, 'Seis Eco'], '6-2 6-2')]]) });
+  const first = await runResearchTick(env, NOW, { deps: { fetchPage: src.fetchPage, noRest: true } });
+  assert.deepEqual([first.skipped, first.tour, first.kind, first.page, first.rows, first.raw, first.done], [false, 'atp', 'fresh', 1, 1, 2, false]);
+  const second = await runResearchTick(env, NOW + 60e3, { deps: { fetchPage: src.fetchPage, noRest: true } });
+  assert.deepEqual([second.page, second.rows, second.done, second.rated], [2, 1, true, { players: 3, matches: 2 }]);
+  const ratings = await getResearchRatings(env);
+  assert.equal(findPlayer(ratings, 'atp', 'Uno Alfa').n, 2);
+  // The women's last two days next, then the first week back.
+  const third = await runResearchTick(env, NOW + 120e3, { deps: { fetchPage: src.fetchPage, noRest: true } });
+  assert.deepEqual([third.tour, third.kind, third.done], ['wta', 'fresh', true]);
+  const fourth = await runResearchTick(env, NOW + 180e3, { deps: { fetchPage: src.fetchPage, noRest: true } });
+  assert.deepEqual([fourth.tour, fourth.kind, fourth.from, fourth.to], ['atp', 'back', '2026-11-21', '2026-11-27']);
+  const status = await researchStatus(env, NOW + 180e3);
+  assert.equal(status.budget.used, 4);
+  assert.equal(status.back.atp, '2026-11-21', 'the span\'s first day is the next one\'s last');
+  assert.deepEqual(status.onFile.map((t) => [t.tour, t.matches, t.with_court]), [['atp', 3, 3], ['wta', 1, 1]]);
+  assert.equal(status.shape.first.length, 2);
+  assert.equal(status.ratings.players, 7);
+  // A match read twice is on file once.
+  await storeMatches(env, [{ id: 'atp:1', tour: 'atp', day: '2026-11-28', wId: 1, wName: 'Uno Alfa', lId: 2, lName: 'Dos Beta', score: '6-4 6-4' }]);
+  assert.equal((await env.DB.prepare('SELECT COUNT(*) AS n FROM tennis_matches').first()).n, 4);
+});
+
+test('the forms of the call are tried in turn: a refusal or an empty answer moves to the next, and the one that sends matches is kept', async () => {
+  forgetResearchTables();
+  const env = makeEnv();
+  // The source refuses a span of days, and sends nothing when asked for singles alone.
+  const src = source({ refuse: (form) => (form.span ? 404 : false), pages: (job, form) => (form.filter ? [[]] : [[sent(1, job.cur, [1, 'Uno Alfa'], [2, 'Dos Beta'], '6-4 6-4')]]) });
+  const tick = (i) => runResearchTick(env, NOW + i * 60e3, { deps: { fetchPage: src.fetchPage, noRest: true } });
+  assert.match((await tick(0)).reason, /HTTP 404/);
+  assert.match((await tick(1)).reason, /HTTP 404/);
+  assert.match((await tick(2)).reason, /empty/);
+  const got = await tick(3);
+  assert.deepEqual([got.skipped, got.rows, got.done], [false, 1, false], 'a day at a time: the span\'s other day is still to read');
+  assert.deepEqual(src.calls.map((c) => [c.form.span, c.form.filter]), [[true, true], [true, false], [false, true], [false, false]]);
+  assert.match(src.calls[3].url, /\/results\/2026-11-29\?/);
+  const done = await tick(4);
+  assert.match(src.calls[4].url, /\/results\/2026-11-28\?/);
+  assert.equal(done.done, true);
+  const status = await researchStatus(env, NOW);
+  assert.deepEqual([status.formOk, status.form, status.tried], [true, CALL_FORMS[3], ['0: HTTP 404', '1: HTTP 404', '2: empty']]);
+  // In this form a week back is read a day at a time, and the next week starts the day before it.
+  for (let i = 5; i < 5 + 2 + 14; i++) await tick(i);
+  assert.equal((await researchStatus(env, NOW)).back.atp, '2026-11-20');
+});
+
+test('rows the reader cannot read stop it; the day\'s calls are a cap; a failed read waits', async () => {
+  forgetResearchTables();
+  const env = makeEnv();
+  const odd = Array.from({ length: 30 }, (_, i) => ({ id: i, home: { title: 'X' }, away: { title: 'Y' }, outcome: '2:0' }));
+  const stopped = await runResearchTick(env, NOW, { deps: { fetchPage: async () => ({ status: 200, body: { data: odd } }), noRest: true } });
+  assert.match(stopped.reason, /could not read/);
+  assert.match((await runResearchTick(env, NOW + 60e3, { deps: { fetchPage: async () => { throw new Error('no call is made'); }, noRest: true } })).reason, /stopped/);
+  const status = await researchStatus(env, NOW);
+  assert.equal(status.halted, 'rows came that the reader could not read');
+  assert.equal(status.shape.rows, 30);
+
+  forgetResearchTables();
+  const env2 = makeEnv({ TENNIS_RESEARCH_DAILY: '3' });
+  const src = source({ pages: (job) => [[sent(job.tour === 'atp' ? 1 : 2, job.to, [1, 'Uno Alfa'], [2, 'Dos Beta'], '6-4 6-4')]] });
+  for (let i = 0; i < 5; i++) await runResearchTick(env2, NOW + i * 60e3, { deps: { fetchPage: src.fetchPage, noRest: true } });
+  assert.equal(src.calls.length, 3);
+  assert.match((await runResearchTick(env2, NOW + 6 * 60e3, { deps: { fetchPage: src.fetchPage, noRest: true } })).reason, /spent/);
+  // The next day (Eastern) the count starts again.
+  assert.equal((await runResearchTick(env2, NOW + 24 * 3600e3, { deps: { fetchPage: src.fetchPage, noRest: true } })).skipped, false);
+  assert.equal(RESEARCH_DAILY, 20);
+
+  forgetResearchTables();
+  const env3 = makeEnv();
+  let n = 0;
+  const flaky = async () => { n += 1; return n === 1 ? { status: 500, body: null } : { status: 200, body: { data: [sent(1, '2026-11-28', [1, 'Uno Alfa'], [2, 'Dos Beta'], '6-4 6-4')] } }; };
+  assert.match((await runResearchTick(env3, NOW, { deps: { fetchPage: flaky, noRest: true } })).reason, /HTTP 500/);
+  assert.match((await runResearchTick(env3, NOW + 60e3, { deps: { fetchPage: flaky, noRest: true } })).reason, /waiting/);
+  assert.equal((await runResearchTick(env3, NOW + 16 * 60e3, { deps: { fetchPage: flaky, noRest: true } })).skipped, false);
+  assert.equal(JSON.parse(env3.POTD_KV.store.get(RESEARCH_STATE_KEY)).form, 0, 'a failed read is not a refused form');
+});
