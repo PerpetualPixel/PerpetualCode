@@ -31,6 +31,7 @@ import { overNeed, underNeed, attachSeries, legScore, hitFlags, isAltLine, winLi
 import { bookIdFor, SPORTSBOOKS, americanToDecimal } from '../../docs/engine.js';
 import { ticketAtBooks } from '../../docs/book-ways.js';
 import { espnAbbr } from '../../docs/team-logos.js';
+import { UPSTREAM } from './odds.js';
 
 /** A line needs this many logged games at 100% before it is a pick: ten 100%s is a pattern, three is a start. */
 export const PICK_MIN_GAMES = 10;
@@ -105,6 +106,62 @@ export function wideLookOpen(rows, dateKey, now) {
   return first - now <= PICK_WIDE_LEAD_HOURS * 3.6e6;
 }
 
+/**
+ * Current form (2026-11-29, the owner's reference profile for a Pixel's Pick: "low-sweat, high-floor parlay legs
+ * around +100 for bankroll building ... strong 20-game hit rates (65% to 85%+) paired with near-100% current-season
+ * consistency ... weight current-season tactical usage over prior-season outliers"). His two examples: a back at 50+
+ * rushing yards, 17 of his last 20 and 10 of 10 this season, lowest 61; a wing-back at 1+ shots, 13 of 20 and 11 of
+ * 11 this season, the misses all from the season before in another division and another role.
+ *
+ * A perfect last 20 asks a player to have been this player for two seasons. So a line also qualifies when he has
+ * landed it in every game of this season (PICK_FORM_MIN_GAMES of them at least) and in PICK_FORM_L20 of his last 20,
+ * with this opponent no problem (the wider look's test). The games before this season count for half as much as this
+ * season's (PICK_FORM_STALE) when the record is set against a price, and the price has to leave PICK_FORM_EDGE of
+ * room on that record. The player has to be playing now: his latest game inside PICK_FORM_ACTIVE_DAYS. Among them the
+ * one with the most floor leads: the season's worst game furthest clear of the number (`cushion`).
+ *
+ * These are researched like any line and stand beside the perfect ones in the day's first look, a ticket made with
+ * one marked "form", not "perfect".
+ */
+export const PICK_FORM_MIN_GAMES = 8;
+export const PICK_FORM_L20 = 0.65;
+export const PICK_FORM_STALE = 0.5;
+export const PICK_FORM_EDGE = 0.03;
+export const PICK_FORM_ACTIVE_DAYS = 45;
+/** A ticket is aimed at this band: even money to +110. Inside it no price is better than another. */
+export const PARLAY_BAND = [100, 110];
+
+/**
+ * A row's current season as the form test reads it: {year, hits, games, rate, avg, low, cushion}, or null when the
+ * row does not pass (see PICK_FORM_MIN_GAMES). `low` is the season's worst game for the line's side (the fewest for
+ * an over, the most for an under) and `cushion` how far that stands clear of the number, as a share of the number.
+ */
+export function currentForm(r, now = Date.now()) {
+  if (!r || r.noLog || Number.isFinite(r.prob) || r.injury?.level === 'out') return null;
+  const l20 = r.periods?.l20; const h2h = r.periods?.h2h;
+  const year = r.seasons?.[0]; const s = year ? r.periods?.[`s${year}`] : null;
+  if (!l20 || l20.games < PICK_MIN_GAMES || !(l20.rate >= PICK_FORM_L20)) return null;
+  if (!s || s.games < PICK_FORM_MIN_GAMES || s.rate !== 1) return null;
+  if (h2h?.games >= 2 && h2h.rate < PICK_STRONG_H2H) return null;
+  const season = (r.series ?? []).filter((g) => g.season === year);
+  // Playing now: a season that ended months ago is not current form. A row with no dated games cannot be told, and is let through.
+  const when = (g) => (typeof g?.date === 'number' ? g.date : Date.parse(g?.date ?? ''));
+  const latest = Math.max(...(r.series ?? []).map(when).filter(Number.isFinite), -Infinity);
+  if (Number.isFinite(latest) && now - latest > PICK_FORM_ACTIVE_DAYS * 864e5) return null;
+  const values = season.map((g) => Number(g.value)).filter(Number.isFinite);
+  const under = r.side === 'under';
+  const low = values.length ? (under ? Math.max(...values) : Math.min(...values)) : null;
+  const need = Number(r.point);
+  const cushion = low == null || !Number.isFinite(need) ? null : Math.round(((under ? need - low : low - need) / Math.max(1, Math.abs(need))) * 100) / 100;
+  return { year, hits: s.hits, games: s.games, rate: s.rate, avg: s.avg ?? null, low, cushion };
+}
+/** How far the form record stands above a price: this season's games in full, the games before it in the last 20 at PICK_FORM_STALE. */
+export function formEdge(l20, form, american) {
+  const now = Math.min(form.games, l20.games); const before = l20.games - now;
+  const beforeHits = Math.max(0, l20.hits - now);
+  return winLikelihood({ hits: now + PICK_FORM_STALE * beforeHits, games: now + PICK_FORM_STALE * before, american }) - impliedOf(american);
+}
+
 /** The stored record's shape; an older day is drawn again. */
 export const RECORD_VERSION = 6;
 /**
@@ -161,7 +218,10 @@ export const inRange = (american, [lo, hi]) => american >= lo && american <= hi;
  * priced at one of the listed books. Each group carries every qualifying
  * number for the player (the bet builder picks the one that makes the
  * price), best paying first, and `best` is the line the research reads.
- * Groups are ranked by sample, then season rate, then price.
+ * Groups are ranked by sample, then season rate, then price. A line that
+ * is not perfect over the last 20 still qualifies on current form (see
+ * PICK_FORM_MIN_GAMES): every game this season, most of the last 20. Its
+ * groups follow the perfect ones, the one with the most floor first.
  *
  * `strong` is the wider look's test instead (see PICK_STRONG_RATE): 90% of
  * the last 20 and of the last 10, the opponent not a problem, and only the
@@ -174,7 +234,7 @@ export function qualifyingRows(rows, dateKey, now, { strong = false } = {}) {
     if (!r || r.commenceMs <= now || etParts(r.commenceMs).date !== dateKey) continue;
     const l20 = r.periods?.l20;
     const h2h = r.periods?.h2h;
-    let quotes;
+    let quotes; let tier = null; let form = null;
     if (strong) {
       // A chance row (first basket) has no log to speak of, and a player listed out is no leg.
       if (r.noLog || Number.isFinite(r.prob) || r.injury?.level === 'out') continue;
@@ -182,13 +242,17 @@ export function qualifyingRows(rows, dateKey, now, { strong = false } = {}) {
       if (!((r.periods?.l10?.rate ?? 0) >= PICK_STRONG_RATE)) continue;
       if (h2h?.games >= 2 && h2h.rate < PICK_STRONG_H2H) continue;
       quotes = pickQuotes(r).filter((q) => q.bookId === PRIZEPICKS || (inRange(q.american, LEG_RANGE) && strongEdge(l20, q.american) >= PICK_STRONG_EDGE));
-    } else {
-      if (!l20 || l20.rate !== 1 || l20.games < PICK_MIN_GAMES) continue;
-      if (h2h?.games > 0 && h2h.rate !== 1) continue;
+    } else if (l20 && l20.rate === 1 && l20.games >= PICK_MIN_GAMES && !(h2h?.games > 0 && h2h.rate !== 1)) {
       quotes = pickQuotes(r);
+      tier = 'perfect';
+    } else {
+      form = currentForm(r, now);
+      if (!form) continue;
+      quotes = pickQuotes(r).filter((q) => q.bookId === PRIZEPICKS || (inRange(q.american, LEG_RANGE) && formEdge(l20, form, q.american) >= PICK_FORM_EDGE));
+      tier = 'form';
     }
     if (!quotes.length) continue;
-    const line = { ...r, quotes, american: quotes[0].american, decimal: quotes[0].decimal ?? americanToDecimal(quotes[0].american), book: pickBookName(quotes[0].bookId), bookId: quotes[0].bookId, bookKey: quotes[0].bookKey, link: quotes[0].link ?? null };
+    const line = { ...r, ...(tier ? { tier } : {}), ...(form ? { form } : {}), quotes, american: quotes[0].american, decimal: quotes[0].decimal ?? americanToDecimal(quotes[0].american), book: pickBookName(quotes[0].bookId), bookId: quotes[0].bookId, bookKey: quotes[0].bookKey, link: quotes[0].link ?? null };
     const k = `${fold(r.playerName)}|${r.statKey}|${r.side}`;
     if (!groups.has(k)) groups.set(k, { key: k, playerName: r.playerName, statKey: r.statKey, side: r.side, sportKey: r.sportKey, eventId: r.eventId, lines: [] });
     groups.get(k).lines.push(line);
@@ -197,7 +261,14 @@ export function qualifyingRows(rows, dateKey, now, { strong = false } = {}) {
   const out = [...groups.values()];
   for (const g of out) { g.lines.sort((a, b) => b.american - a.american); g.best = g.lines[0]; }
   if (strong) return out.sort((a, b) => (b.best.periods.l20.rate - a.best.periods.l20.rate) || (b.best.periods.l20.games - a.best.periods.l20.games) || (seasonRate(b.best) - seasonRate(a.best)) || (b.best.american - a.best.american));
-  return out.sort((a, b) => (b.best.periods.l20.games - a.best.periods.l20.games) || (seasonRate(b.best) - seasonRate(a.best)) || (b.best.american - a.best.american));
+  // A group with a perfect number is a perfect group; one with form numbers alone follows them, the most floor first.
+  for (const g of out) g.tier = g.lines.some((l) => l.tier === 'perfect') ? 'perfect' : 'form';
+  const floor = (g) => Math.max(...g.lines.map((l) => l.form?.cushion ?? -Infinity));
+  const games = (g) => Math.max(...g.lines.map((l) => l.form?.games ?? 0));
+  return out.sort((a, b) => (Number(b.tier === 'perfect') - Number(a.tier === 'perfect'))
+    || (a.tier === 'perfect'
+      ? (b.best.periods.l20.games - a.best.periods.l20.games) || (seasonRate(b.best) - seasonRate(a.best)) || (b.best.american - a.best.american)
+      : (floor(b) - floor(a)) || (games(b) - games(a)) || (b.best.periods.l20.rate - a.best.periods.l20.rate) || (b.best.american - a.best.american)));
 }
 
 /**
@@ -211,6 +282,7 @@ export function qualifyingRows(rows, dateKey, now, { strong = false } = {}) {
  * STRAIGHT_RANGE. With no parlay, straights for the top groups. A group
  * with no line at a usable price is left alone.
  */
+const offBand = (american) => (american < PARLAY_BAND[0] ? PARLAY_BAND[0] - american : american > PARLAY_BAND[1] ? american - PARLAY_BAND[1] : 0);
 export function buildBets(groups, { maxBets = PICK_MAX_BETS } = {}) {
   const ranked = (groups ?? []).map((g, rank) => ({ ...g, rank }));
   const legOptions = (g, bookId, range) => g.lines.flatMap((line) => line.quotes
@@ -227,7 +299,8 @@ export function buildBets(groups, { maxBets = PICK_MAX_BETS } = {}) {
       if (!inRange(american, PARLAY_RANGE)) return;
       const games = new Set(legs.map((l) => l.group.eventId)).size;
       const leagues = new Set(legs.map((l) => l.group.sportKey)).size;
-      const score = Math.abs(american - PARLAY_TARGET) + (legs.length - games) * 15 + (legs.length - 2) * 10 + (leagues - 1) * 10 + legs.reduce((s, l) => s + l.group.rank, 0) * 2;
+      // Aimed at even money to +110 (PARLAY_BAND), two legs: a third is taken only when two cannot get near it.
+      const score = offBand(american) + (legs.length - games) * 15 + (legs.length - 2) * 25 + (leagues - 1) * 10 + legs.reduce((s, l) => s + l.group.rank, 0) * 2;
       if (!best || score < best.score) best = { legs, decimal, american, score };
     };
     // A PrizePicks lineup: two or three projections, different players
@@ -338,6 +411,88 @@ async function bundledInjuries(env, row) {
   return sides;
 }
 
+/**
+ * The profile's risk checks (2026-11-29, the owner: "mandatory pre-pick risk checks ... injury and lineup status:
+ * the target player and key supporting personnel ... possession and volume suppression: away underdogs facing heavy
+ * home favorites ... defensive scheme and negative game script: steep road underdog spreads that could ... abandon
+ * the run in the second half").
+ *
+ * Volume is what a side loses when it is pinned back or playing from behind: a wing-back's shots away to a heavy
+ * favourite, a back's carries when his team trails by three scores. So an over on one of the stats below, for a
+ * player whose team is away and whose opponent is the favourite by SCRIPT_PASS or more, is a pass; by SCRIPT_NOTE or
+ * more (either venue for soccer, on the road for the NFL) it goes up with the warning on the card. The chances are
+ * ESPN's projection where it has one (the NFL, the NBA), else the books' moneyline with the cut out (matchWinProb).
+ */
+export const SCRIPT_STATS = { soccer: ['shots', 'shotsOnTarget', 'goals', 'assists'], americanfootball_nfl: ['rushYds', 'rushAttempts', 'rushRecYds'] };
+export const SCRIPT_PASS = { soccer: 0.72, americanfootball_nfl: 0.75 };
+export const SCRIPT_NOTE = { soccer: 0.6, americanfootball_nfl: 0.62 };
+const leagueOf = (sportKey) => (String(sportKey ?? '').startsWith('soccer_') ? 'soccer' : sportKey);
+/**
+ * The game-script risk on a line: {level: 'pass'|'note', text}, or null. `theirs` is the opponent's chance to win
+ * (0 to 1), `away` whether the player's team is the visitor (null when the row does not say).
+ */
+export function scriptRisk(row, { theirs = null, away = null } = {}) {
+  const league = leagueOf(row?.sportKey);
+  if (row?.side !== 'over' || !SCRIPT_STATS[league]?.includes(row.statKey) || !Number.isFinite(theirs)) return null;
+  const pct = `${Math.round(theirs * 100)}%`;
+  const soccer = league === 'soccer';
+  const why = soccer ? 'a side pinned back gets few touches in the final third' : 'a team playing from behind stops running the ball';
+  if (away === true && theirs >= SCRIPT_PASS[league]) return { level: 'pass', text: `away to a ${pct} favourite: ${why}` };
+  if (theirs >= SCRIPT_NOTE[league] && (soccer || away === true)) return { level: 'note', text: `${away === true ? 'Away to' : 'Up against'} a ${pct} favourite: ${why}, so this number needs the game to stay close.` };
+  return null;
+}
+/** The points a team has allowed a game over its last five, from the context's results ("W 27-20"); null without three of them. */
+export function allowedLastFive(lastFive) {
+  const allowed = [];
+  for (const g of lastFive ?? []) {
+    const m = /(\d+)\s*-\s*(\d+)/.exec(String(g?.score ?? ''));
+    if (!m) continue;
+    const a = Number(m[1]); const b = Number(m[2]);
+    allowed.push(/^w/i.test(String(g.result ?? '')) ? Math.min(a, b) : /^l/i.test(String(g.result ?? '')) ? Math.max(a, b) : a);
+  }
+  return allowed.length >= 3 ? Math.round((allowed.reduce((s, v) => s + v, 0) / allowed.length) * 10) / 10 : null;
+}
+/** A side's last five results in words ("W 27-13, L 17-20"); the list is objects, and read "[object Object]" in the matchup read's facts until 2026-11-29. */
+const fiveText = (lastFive) => (Array.isArray(lastFive) && lastFive.length ? lastFive.map((g) => [g?.result, g?.score].filter(Boolean).join(' ')).filter(Boolean).join(', ') : typeof lastFive === 'string' && lastFive ? lastFive : 'unknown');
+/** An NFL defence allowing this few points a game over its last five is said on the card. */
+export const STINGY_NFL_POINTS = 17;
+
+const H2H_KEY = (sportKey) => `trendpicks:h2h:${sportKey}`;
+const H2H_TTL_MS = 8 * 3600e3;
+/**
+ * Each side's chance to win a match from the books' moneyline with the cut out: {home, away, draw}, or null. For the
+ * leagues ESPN gives no projection for (soccer). One moneyline-only call for the league (one credit), kept eight
+ * hours, so a day's research costs a league three credits at most; a failed read is kept too, and asks again later.
+ */
+export async function matchWinProb(env, row, { now = Date.now(), fetcher = fetch } = {}) {
+  let board = null;
+  try { const raw = await env.POTD_KV.get(H2H_KEY(row.sportKey)); board = raw ? JSON.parse(raw) : null; } catch { board = null; }
+  if (!board || now - (board.at ?? 0) > H2H_TTL_MS) {
+    const events = {};
+    const apiKey = (env.ODDS_API_KEY ?? '').trim();
+    if (apiKey) {
+      try {
+        const res = await fetcher(`${UPSTREAM}/sports/${row.sportKey}/odds?apiKey=${apiKey}&regions=us&markets=h2h&oddsFormat=american`);
+        const list = res.ok ? await res.json() : [];
+        for (const e of Array.isArray(list) ? list : []) {
+          const sum = { home: 0, away: 0, draw: 0 }; let n = 0;
+          for (const b of e.bookmakers ?? []) {
+            const outs = (b.markets ?? []).find((m) => m.key === 'h2h')?.outcomes ?? [];
+            const p = (name) => { const o = outs.find((x) => x.name === name); return o && Number.isFinite(o.price) && o.price !== 0 ? impliedOf(o.price) : null; };
+            const h = p(e.home_team); const a = p(e.away_team); const d = p('Draw') ?? 0;
+            if (h == null || a == null) continue;
+            const t = h + a + d; sum.home += h / t; sum.away += a / t; sum.draw += d / t; n += 1;
+          }
+          if (n) events[e.id] = { home: Math.round((sum.home / n) * 1000) / 1000, away: Math.round((sum.away / n) * 1000) / 1000, draw: Math.round((sum.draw / n) * 1000) / 1000 };
+        }
+      } catch { /* the check is skipped, never the pick */ }
+    }
+    board = { at: now, events };
+    await env.POTD_KV.put(H2H_KEY(row.sportKey), JSON.stringify(board), { expirationTtl: 86400 }).catch(() => {});
+  }
+  return board.events?.[row.eventId] ?? null;
+}
+
 /** Status words that say the player may not play, or may not play his usual minutes. */
 const OUT_STATUS = /\b(out|doubtful|questionable|suspended|injured reserve|ir)\b/i;
 const DAY_TO_DAY = /\b(day-to-day|day to day|probable|game time decision|gtd)\b/i;
@@ -356,10 +511,16 @@ const DAY_TO_DAY = /\b(day-to-day|day to day|probable|game time decision|gtd)\b/
  *   blowout   ESPN's win projection past PICK_BLOWOUT_PROJECTION either
  *             way — pass; past PICK_NOTE_PROJECTION — a note.
  *   lineup    a teammate on the report as out — a note (the usage shifts).
+ *   script    the player's team away to a heavy favourite, on a stat
+ *             that needs volume (a wing-back's shots, a back's rushing
+ *             yards): a pass, or a note when it is less steep (scriptRisk).
+ *   defence   an NFL opponent allowing STINGY_NFL_POINTS or fewer a game
+ *             over its last five: a note.
  *   matchup   the model, given every fact above, the log and the
- *             opponent: a defender or scheme that hinders the line, or a
- *             lineup change it knows of, is a pass; otherwise its line
- *             becomes the note.
+ *             opponent: a defender or scheme that hinders the line, a
+ *             missing teammate the line leans on (a back's linemen, a
+ *             receiver's quarterback), or a lineup change it knows of,
+ *             is a pass; otherwise its line becomes the note.
  */
 export async function researchPick(row, env, ctx, { now = Date.now(), deps = {} } = {}) {
   const flags = [];
@@ -420,14 +581,37 @@ export async function researchPick(row, env, ctx, { now = Date.now(), deps = {} 
     else if (top >= PICK_NOTE_PROJECTION) { flags.push(`blowout watch: ${Math.round(top)}%`); notes.push(`ESPN projects a ${Math.round(top)}% favourite; a blowout would cut fourth-quarter minutes.`); }
   }
 
+  // The game script: the opponent's chance to win, and which side is at home. ESPN's projection where it has one; for soccer the books' moneyline.
+  const awayAbbr = String(espnAbbr(row.sportKey, row.away) ?? '').toUpperCase();
+  const mineAbbr = String(row.team ?? '').toUpperCase();
+  const away = mineAbbr && homeAbbr && awayAbbr ? (mineAbbr === awayAbbr ? true : mineAbbr === homeAbbr ? false : null) : null;
+  let theirWin = null;
+  if (context?.projection && away !== null) { const p = Number(away ? context.projection.home : context.projection.away); theirWin = Number.isFinite(p) && p > 0 ? p / 100 : null; }
+  else if (away !== null && leagueOf(row.sportKey) === 'soccer' && SCRIPT_STATS.soccer.includes(row.statKey)) {
+    const odds = await (deps.winProb ? deps.winProb(row) : matchWinProb(env, row, { now }).catch(() => null));
+    theirWin = odds ? (away ? odds.home : odds.away) : null;
+  }
+  const script = scriptRisk(row, { theirs: theirWin, away });
+  if (script?.level === 'pass') pass(script.text);
+  else if (script) { flags.push(`game script: ${Math.round(theirWin * 100)}% favourite${away ? ', away' : ''}`); notes.push(script.text); }
+  // A defence that gives little away: said on the card, and to the matchup read.
+  const allowed = row.sportKey === 'americanfootball_nfl' ? allowedLastFive(theirs?.lastFive) : null;
+  if (allowed != null && allowed <= STINGY_NFL_POINTS && row.side === 'over') { flags.push(`stingy defence: ${allowed} points a game allowed, last five`); notes.push(`${theirs.name ?? row.opponent} have allowed ${allowed} points a game over their last five.`); }
+
   if (verdict === 'post') {
+    const form = row.form ?? null;
+    const mineOut = (mine?.injuries ?? []).filter((inj) => fold(inj.name ?? inj.athlete ?? inj.player) !== player && OUT_STATUS.test(String(inj.status ?? inj.type ?? '')));
     const facts = [
       `Line: ${row.selection} at ${row.american} (${row.book}).`,
+      form ? `This season: landed ${form.hits} of ${form.games}${form.low != null ? `; his ${row.side === 'under' ? 'most' : 'fewest'} in a game ${form.low}` : ''}. The line qualified on this season, not on a perfect last 20.` : null,
+      away !== null ? `He is ${away ? 'away' : 'at home'}${theirWin != null ? `; the opponent is given ${Math.round(theirWin * 100)}% to win` : ''}.` : null,
+      allowed != null ? `${theirs?.name ?? row.opponent} have allowed ${allowed} points a game over their last five.` : null,
+      mineOut.length ? `Out or doubtful for his own team: ${mineOut.slice(0, 6).map((i) => `${i.name ?? i.athlete ?? i.player} (${i.status ?? i.type ?? ''})`).join('; ')}.` : null,
       `Last 20 games: landed ${row.periods.l20.hits} of ${row.periods.l20.games}; average ${row.periods.l20.avg}, median ${row.periods.l20.median}.`,
       row.periods.h2h?.games ? `Against ${row.opponent}: landed ${row.periods.h2h.hits} of ${row.periods.h2h.games}.` : `No games against ${row.opponent} in the log.`,
       minutesLine ? `Minutes: ${minutesLine}.` : null,
-      mine ? `${mine.name}: ${mine.overallRecord ?? 'record unknown'}, last five ${mine.lastFive ?? 'unknown'}.` : null,
-      theirs ? `${theirs.name}: ${theirs.overallRecord ?? 'record unknown'}, last five ${theirs.lastFive ?? 'unknown'}.` : null,
+      mine ? `${mine.name}: ${mine.overallRecord ?? 'record unknown'}, last five ${fiveText(mine.lastFive)}.` : null,
+      theirs ? `${theirs.name}: ${theirs.overallRecord ?? 'record unknown'}, last five ${fiveText(theirs.lastFive)}.` : null,
       theirs?.injuries?.length ? `${theirs.name} injury report: ${theirs.injuries.slice(0, 5).map((i) => `${i.name ?? i.athlete ?? i.player} (${i.status ?? i.type ?? ''})`).join('; ')}.` : null,
       flags.length ? `Flags so far: ${flags.join('; ')}.` : null,
     ].filter(Boolean).join('\n');
@@ -435,7 +619,7 @@ export async function researchPick(row, env, ctx, { now = Date.now(), deps = {} 
 
 ${facts}
 
-Checklist: Is anything here likely to hinder the line today: a defender or scheme the opponent uses on this player, a changed role, a back-to-back, or a lineup change you can infer from the facts? If a fact above makes the line unsafe, answer pass. Otherwise answer post, and write one plain sentence a bettor should read before betting it, or "none" if there is nothing worth saying.
+Checklist, each one weighed: (1) Injury and lineup: is the player fit, and is anyone his line leans on out (a running back's offensive linemen, a receiver's quarterback, the teammates who give a wing-back his flank)? (2) Volume: could the opponent starve this stat, as a heavy home favourite does to an away side's attackers, or a team playing from behind does to its own running game? (3) Scheme and game script: a defender or scheme the opponent uses on this player, a defence that gives little away, a changed role, a back-to-back. Where the line qualified on this season, judge the player by his role this season, not by older games in another role. If a fact above makes the line unsafe, answer pass. Otherwise answer post, and write one plain sentence a bettor should read before betting it, or "none" if there is nothing worth saying.
 
 Reply with JSON only: {"verdict":"post"|"pass","reason":"<one sentence>","note":"<one sentence or none>"}`;
     const text = await (deps.model ? deps.model(prompt) : callModel(prompt, env));
@@ -514,6 +698,9 @@ export function legRecord(leg, research, now) {
     quotes: (row.quotes ?? []).slice(0, 8),
     rates: row.rates,
     periods: { l5: row.periods.l5, l10: row.periods.l10, l20: row.periods.l20, h2h: row.periods.h2h },
+    // The test the line passed, and for a form line this season's record and its worst game.
+    ...(row.tier ? { tier: row.tier } : {}),
+    ...(row.form ? { form: row.form } : {}),
     series: (row.series ?? []).slice(0, 20),
     note: research.note,
     flags: research.flags,
@@ -603,7 +790,7 @@ function showcaseShortOf(row) {
   const p = row.periods ?? {};
   const out = [];
   if ((p.l20?.games ?? 0) < PICK_MIN_GAMES) out.push(`only ${p.l20?.games ?? 0} games in the log; the test needs ${PICK_MIN_GAMES}`);
-  else if (p.l20?.rate !== 1) out.push(`landed ${p.l20?.hits ?? 0} of the last ${p.l20?.games ?? 20}; the test is every one`);
+  else if (p.l20?.rate !== 1) out.push(`landed ${p.l20?.hits ?? 0} of the last ${p.l20?.games ?? 20}; the test is every one, or every game this season`);
   if (p.h2h?.games > 0 && p.h2h.rate !== 1) out.push(`${p.h2h.hits} of ${p.h2h.games} against ${row.opponent ?? 'this opponent'}; the test is every one`);
   if (!out.length) out.push('it qualified, but the research or the price kept it off a ticket');
   return out;
@@ -616,8 +803,10 @@ function betRecord(bet, index, dateKey, research, now, rows = []) {
   // The same legs at every other book that prices them (2026-11-25: a reader without this book): the same number
   // where the book has it, else the nearest easier number on the board, a leg the book lacks dropped and named.
   const books = ticketAtBooks(legs, rows, { exclude: bookId });
-  // Perfect: every leg has landed in every one of the last 20. Strong: the wider look put it up (see PICK_STRONG_RATE).
-  const tier = legs.every((l) => l.periods?.l20?.rate === 1) ? 'perfect' : 'strong';
+  // Perfect: every leg has landed in every one of the last 20. Form: every other leg has landed in every game this season (see
+  // PICK_FORM_MIN_GAMES). Strong: the wider look put it up (see PICK_STRONG_RATE).
+  const perfectLeg = (l) => l.periods?.l20?.rate === 1;
+  const tier = legs.every(perfectLeg) ? 'perfect' : legs.every((l) => perfectLeg(l) || l.tier === 'form') ? 'form' : 'strong';
   // A ticket across leagues is filed under its first leg's league and says which leagues it holds.
   const leagues = [...new Set(legs.map((l) => l.sportTitle ?? l.sportKey))];
   return {
