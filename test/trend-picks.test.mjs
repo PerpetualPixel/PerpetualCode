@@ -698,7 +698,7 @@ test('a ticket is aimed at even money to +110, two legs before three', () => {
 test('the risk checks: away to a heavy favourite on a stat that needs volume is a pass, a lesser one a note; a stingy defence is said', async () => {
   const shots = { sportKey: 'soccer_italy_serie_a', statKey: 'shots', side: 'over' };
   assert.deepEqual(scriptRisk(shots, { theirs: 0.811, away: true }).level, 'pass', 'the owner\'s example: away at an 81% home favourite');
-  assert.match(scriptRisk(shots, { theirs: 0.811, away: true }).text, /^away to a 81% favourite: a side pinned back/);
+  assert.match(scriptRisk(shots, { theirs: 0.811, away: true }).text, /^away to an 81% favourite: a side pinned back/);
   assert.equal(scriptRisk(shots, { theirs: 0.65, away: true }).level, 'note');
   assert.equal(scriptRisk(shots, { theirs: 0.65, away: false }).level, 'note', 'at home against a strong side still loses the ball');
   assert.equal(scriptRisk(shots, { theirs: 0.811, away: false }).level, 'note', 'a pass only on the road');
@@ -757,7 +757,7 @@ test('soccer has no projection, so the books\' moneyline with the cut out is rea
   let modelCalls = 0;
   const r = await researchPick(wing, env, ctx, { now: NOW, deps: { minutes: async () => [], lineup: async () => [], context: async () => null, injuries: async () => [], winProb: async () => p, model: async () => { modelCalls += 1; return '{"verdict":"post","reason":"ok","note":"none"}'; } } });
   assert.equal(r.verdict, 'pass');
-  assert.ok(r.flags.some((f) => /^pass: away to a \d+% favourite: a side pinned back gets few touches/.test(f)));
+  assert.ok(r.flags.some((f) => /^pass: away to an? \d+% favourite: a side pinned back gets few touches/.test(f)));
   assert.equal(modelCalls, 0);
 });
 

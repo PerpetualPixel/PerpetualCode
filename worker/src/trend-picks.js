@@ -426,6 +426,8 @@ async function bundledInjuries(env, row) {
 export const SCRIPT_STATS = { soccer: ['shots', 'shotsOnTarget', 'goals', 'assists'], americanfootball_nfl: ['rushYds', 'rushAttempts', 'rushRecYds'] };
 export const SCRIPT_PASS = { soccer: 0.72, americanfootball_nfl: 0.75 };
 export const SCRIPT_NOTE = { soccer: 0.6, americanfootball_nfl: 0.62 };
+/** "a 72%" and "an 81%": the article a number takes when it is read aloud (eight, eleven, eighteen, eighty). */
+const aPct = (n) => `${/^(8|11|18)/.test(String(Math.round(n))) ? 'an' : 'a'} ${Math.round(n)}%`;
 const leagueOf = (sportKey) => (String(sportKey ?? '').startsWith('soccer_') ? 'soccer' : sportKey);
 /**
  * The game-script risk on a line: {level: 'pass'|'note', text}, or null. `theirs` is the opponent's chance to win
@@ -434,11 +436,11 @@ const leagueOf = (sportKey) => (String(sportKey ?? '').startsWith('soccer_') ? '
 export function scriptRisk(row, { theirs = null, away = null } = {}) {
   const league = leagueOf(row?.sportKey);
   if (row?.side !== 'over' || !SCRIPT_STATS[league]?.includes(row.statKey) || !Number.isFinite(theirs)) return null;
-  const pct = `${Math.round(theirs * 100)}%`;
+  const pct = aPct(theirs * 100);
   const soccer = league === 'soccer';
   const why = soccer ? 'a side pinned back gets few touches in the final third' : 'a team playing from behind stops running the ball';
-  if (away === true && theirs >= SCRIPT_PASS[league]) return { level: 'pass', text: `away to a ${pct} favourite: ${why}` };
-  if (theirs >= SCRIPT_NOTE[league] && (soccer || away === true)) return { level: 'note', text: `${away === true ? 'Away to' : 'Up against'} a ${pct} favourite: ${why}, so this number needs the game to stay close.` };
+  if (away === true && theirs >= SCRIPT_PASS[league]) return { level: 'pass', text: `away to ${pct} favourite: ${why}` };
+  if (theirs >= SCRIPT_NOTE[league] && (soccer || away === true)) return { level: 'note', text: `${away === true ? 'Away to' : 'Up against'} ${pct} favourite: ${why}, so this number needs the game to stay close.` };
   return null;
 }
 /** The points a team has allowed a game over its last five, from the context's results ("W 27-20"); null without three of them. */
@@ -577,8 +579,8 @@ export async function researchPick(row, env, ctx, { now = Date.now(), deps = {} 
   if (context?.projection) {
     const h = Number(context.projection.home); const a = Number(context.projection.away);
     const top = Math.max(h || 0, a || 0);
-    if (top >= PICK_BLOWOUT_PROJECTION) pass(`ESPN projects a ${Math.round(top)}% favourite, a likely blowout`);
-    else if (top >= PICK_NOTE_PROJECTION) { flags.push(`blowout watch: ${Math.round(top)}%`); notes.push(`ESPN projects a ${Math.round(top)}% favourite; a blowout would cut fourth-quarter minutes.`); }
+    if (top >= PICK_BLOWOUT_PROJECTION) pass(`ESPN projects ${aPct(top)} favourite, a likely blowout`);
+    else if (top >= PICK_NOTE_PROJECTION) { flags.push(`blowout watch: ${Math.round(top)}%`); notes.push(`ESPN projects ${aPct(top)} favourite; a blowout would cut fourth-quarter minutes.`); }
   }
 
   // The game script: the opponent's chance to win, and which side is at home. ESPN's projection where it has one; for soccer the books' moneyline.
