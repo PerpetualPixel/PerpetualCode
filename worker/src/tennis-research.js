@@ -47,6 +47,7 @@ import { edgeCall, LOWER_RULE, LOWER_READS_KEY, TENNIS_LOWER_KEY } from './tenni
 export const RESEARCH_STATE_KEY = 'tennis:research:state';
 export const RESEARCH_RATINGS_KEY = 'tennis:research:ratings';
 export const RESEARCH_BACKTEST_KEY = 'tennis:research:backtest';
+export const RESEARCH_FIXTURES_KEY = 'tennis:research:fixtures';
 const HOST = 'tennis-api-atp-wta-itf.p.rapidapi.com';
 /** The free plan's share of the source's 50 calls a day: the live scores take 10, the grading a handful, the rankings a few on a Monday. */
 export const RESEARCH_DAILY = 20;
@@ -158,6 +159,40 @@ export function parseResult(r, tour) {
     wOdd: o1 != null && o2 != null ? (first ? o1 : o2) : null, lOdd: o1 != null && o2 != null ? (first ? o2 : o1) : null,
     said: said != null, first,
   };
+}
+
+/**
+ * A match still to be played, for the one thing a result cannot say of
+ * it: which tournament the two players meet in (its court, its country,
+ * its level). {tour, day, id1, id2, tid, tname, court, courtName,
+ * country, tier}, or null for a doubles pair or a row without two ids.
+ * The first live board read a match at this week's Challenger as last
+ * week's ITF event, where both players had been: a name and a guess are
+ * not the draw.
+ */
+export function parseFixture(r, tour) {
+  if (!r || typeof r !== 'object') return null;
+  const key = String(r.matchKey ?? '').split('-').map(Number);
+  const keyed = key.length === 4 && key.every(Number.isFinite) ? key : null;
+  const n1 = textOf(r.player1, r.player1Name, r.participant1) ?? ''; const n2 = textOf(r.player2, r.player2Name, r.participant2) ?? '';
+  const id1 = numOf(r.player1Id, r.player1?.id, keyed?.[0]); const id2 = numOf(r.player2Id, r.player2?.id, keyed?.[1]);
+  if (id1 == null || id2 == null || id1 === id2 || n1.includes('/') || n2.includes('/')) return null;
+  const iso = textOf(r.date, r.matchDate, r.dateOnly);
+  const t = r.tournament && typeof r.tournament === 'object' ? r.tournament : {};
+  const tid = numOf(r.tournamentId, t.id, keyed?.[2]);
+  if (tid == null) return null;
+  return { tour, day: /^\d{4}-\d{2}-\d{2}/.test(String(iso ?? '')) ? String(iso).slice(0, 10) : null, id1, id2, tid, tname: textOf(t.name, r.tournamentName, r.league), court: numOf(t.courtId, t.court?.id), courtName: textOf(t.court), country: textOf(t.countryAcr, t.country?.acronym), tier: numOf(t.rankId, t.rank?.id) };
+}
+/** The name a fixture is kept under: the tour and the two players' ids, the lower first. */
+export const fixtureKey = (tour, id1, id2) => `${tour}:${Math.min(id1, id2)}:${Math.max(id1, id2)}`;
+/**
+ * When a day's fixtures are read: once from 18:00 UTC the day before (the
+ * order of play is out by then), and once from 05:00 UTC on the day.
+ * Returns the [day, slot] pairs that are open at `now`.
+ */
+export function fixtureSlots(now) {
+  const today = dayStr(now); const hour = new Date(now).getUTCHours();
+  return [...(hour >= 5 ? [[today, 'day']] : []), ...(hour >= 18 ? [[addDays(today, 1), 'eve']] : [])];
 }
 
 /** A page of the source's results: {rows, raw, more, seen: {doubles, unread}}. */
@@ -475,10 +510,11 @@ export function summariseBacktest(samples) {
 
 /* ---------------------------------------------------------------- the reader */
 
-/** The next span to read: the last two days when they are due again, else the next week back of the tour that is less far back; null when all is on file. */
+/** The next read: the last two days' results when they are due again, then a day's fixtures when its slot is open and unread, else the next week back of the tour that is less far back; null when all is on file. */
 export function nextJob(state, now, days) {
   const today = dayStr(now);
   for (const tour of TOURS) if (!(now - (state.fresh?.[tour] ?? 0) < RESEARCH_FRESH_MS)) return { kind: 'fresh', tour, from: addDays(today, -1), to: today, page: 1 };
+  for (const [day, slot] of fixtureSlots(now)) for (const tour of TOURS) if (!state.fx?.[`${tour}:${day}:${slot}`]) return { kind: 'fixtures', tour, day, slot, page: 1 };
   const floor = addDays(today, -days);
   const open = TOURS.map((tour) => ({ tour, to: state.back?.[tour] ?? addDays(today, -2) })).filter((x) => x.to >= floor).sort((x, y) => (x.to < y.to ? 1 : x.to > y.to ? -1 : 0));
   if (!open.length) return null;
@@ -522,6 +558,7 @@ export async function runResearchTick(env, now = Date.now(), { deps = {} } = {})
   if (calls >= daily) return rest(now + 10 * 60e3, 'the day\'s calls are spent');
   const key = (env.RAPIDAPI_TENNIS_KEY ?? '').trim();
   if (!key && !deps.fetchPage) return rest(now + 30 * 60e3, 'no key');
+  if (job.kind === 'fixtures') return fixturesStep(env, state, job, { now, day, calls, key, deps, rest });
   const form = CALL_FORMS[state.form] ?? CALL_FORMS[0];
   if (!form.span && !job.cur) job.cur = job.to;
   const url = callUrl(job, form);
@@ -583,6 +620,51 @@ export async function runResearchTick(env, now = Date.now(), { deps = {} } = {})
   return { skipped: false, tour: job.tour, kind: job.kind, from: job.from, to: job.to, page: job.page, rows: page.rows.length, raw: page.raw, done, rated, calls: state.calls, error: state.error ?? null };
 }
 
+/**
+ * One read of a day's fixtures for a tour: which tournament each pair of
+ * players meets in, kept by the pair (KV tennis:research:fixtures) for the
+ * reads of the board's matches. A read that fails is not asked again: the
+ * slot is spent, and the read of a match falls back to the event's name.
+ */
+async function fixturesStep(env, state, job, { now, day, calls, key, deps, rest }) {
+  const url = `https://${HOST}/tennis/v2/${job.tour}/fixtures/${job.day}?pageSize=${RESEARCH_PAGE}&pageNo=${job.page}&include=${encodeURIComponent(INCLUDE)}&filter=${encodeURIComponent('PlayerGroup:singles')}`;
+  let body = null; let status = 0; let error = null;
+  try {
+    if (deps.fetchPage) ({ status, body } = await deps.fetchPage(url, job, null));
+    else { const res = await fetch(url, { headers: { 'x-rapidapi-host': HOST, 'x-rapidapi-key': key, Accept: 'application/json' } }); status = res.status; if (res.ok) body = await res.json(); }
+    if (!body) error = `HTTP ${status}`;
+  } catch (e) { error = String(e?.message ?? e).slice(0, 120); }
+  state.day = day; state.calls = calls + 1; state.at = now;
+  state.counts = { ...state.counts, calls: (state.counts?.calls ?? 0) + 1, fixtureCalls: (state.counts?.fixtureCalls ?? 0) + 1 };
+  const slot = `${job.tour}:${job.day}:${job.slot}`;
+  const raw = body ? rowsOf(body) : [];
+  const rows = raw.map((r) => parseFixture(r, job.tour)).filter(Boolean);
+  if (body && (!state.fxShape || (raw.length >= 5 && !rows.length))) state.fxShape = { url: url.replace(/^https:\/\/[^/]+/, ''), rows: raw.length, parsed: rows.length, first: raw.slice(0, 2).map((r) => JSON.stringify(r).slice(0, 1500)) };
+  if (rows.length) {
+    const kept = (await readJson(env, RESEARCH_FIXTURES_KEY)) ?? { rows: {} };
+    const floor = addDays(dayStr(now), -1);
+    const out = Object.fromEntries(Object.entries(kept.rows ?? {}).filter(([, f]) => !(f[6] < floor)));
+    for (const f of rows) out[fixtureKey(f.tour, f.id1, f.id2)] = [f.tid, f.tname, f.court, f.courtName, f.country, f.tier, f.day ?? job.day];
+    await env.POTD_KV.put(RESEARCH_FIXTURES_KEY, JSON.stringify({ at: now, rows: out }), { expirationTtl: 4 * 86400 });
+    state.fixturesAt = now;
+  }
+  const more = body ? (typeof body.hasNextPage === 'boolean' ? body.hasNextPage : raw.length >= RESEARCH_PAGE) : false;
+  if (more && job.page < 4) state.job = { ...job, page: job.page + 1 };
+  else {
+    state.job = null;
+    const floor = addDays(dayStr(now), -2);
+    state.fx = { ...Object.fromEntries(Object.entries(state.fx ?? {}).filter(([k]) => k.split(':')[1] >= floor)), [slot]: now };
+    if (error) state.fxError = `${slot}: ${error}`;
+  }
+  await env.POTD_KV.put(RESEARCH_STATE_KEY, JSON.stringify(state), { expirationTtl: STATE_TTL });
+  rest(now + 50e3, 'fixtures read');
+  return { skipped: false, tour: job.tour, kind: 'fixtures', day: job.day, page: job.page, rows: rows.length, raw: raw.length, done: !state.job, calls: state.calls, error };
+}
+/** The fixtures on file: {at, rows: {`tour:lowId:highId`: [tid, name, court, court name, country, tier, day]}}, or null. */
+export const getResearchFixtures = (env) => readJson(env, RESEARCH_FIXTURES_KEY);
+/** A fixture row as the event a read takes. */
+const eventOfFixture = (tour, f) => (f ? { tour, tid: f[0], tname: f[1], court: f[2], court_name: f[3], country: f[4], tier: f[5] } : null);
+
 /** Where the research stands, for checking: the reader's state, what is on file by tour, and the ratings' size. */
 export async function researchStatus(env, now = Date.now()) {
   const [state, ratings] = await Promise.all([readJson(env, RESEARCH_STATE_KEY), readJson(env, RESEARCH_RATINGS_KEY)]);
@@ -592,6 +674,7 @@ export async function researchStatus(env, now = Date.now()) {
   return {
     at: state?.at ?? null, budget: { daily, days, used: state?.day === etDay(now) ? state.calls ?? 0 : 0 }, form: state ? CALL_FORMS[state.form] : null, formOk: state?.formOk ?? false, tried: state?.tried ?? [],
     job: state?.job ?? null, fresh: state?.fresh ?? {}, back: state?.back ?? {}, halted: state?.halted ?? null, error: state?.error ?? null, counts: state?.counts ?? null,
+    fixtures: { at: state?.fixturesAt ?? null, slots: Object.keys(state?.fx ?? {}), error: state?.fxError ?? null, shape: state?.fxShape ?? null },
     onFile, ratings: ratings ? { at: ratings.at, players: Object.keys(ratings.players ?? {}).length, matches: ratings.matches ?? null, from: ratings.from ?? null, to: ratings.to ?? null } : null, shape: state?.shape ?? null,
   };
 }
@@ -646,6 +729,8 @@ export function dossier(player, history, ctx) {
   const past = history.filter((m) => m.day <= day);
   const tag = (m) => ({ n: m.opp, rk: rankOfName(m.opp)?.rank ?? null, day: m.day, sc: m.score });
   const strength = (m) => ratingOfId(m.oppId) ?? 0;
+  // An opponent is named once however often they met, and a player the source has no name for is not named.
+  const named = (rows, n) => { const seen = new Set(); const out = []; for (const m of rows) { if (!m.opp || /^unknown\b/i.test(m.opp) || seen.has(m.oppId)) continue; seen.add(m.oppId); out.push(tag(m)); if (out.length >= n) break; } return out; };
   const here = event?.tid != null ? past.filter((m) => m.tid === event.tid && m.day >= since(9)) : [];
   const last3 = past.filter((m) => m.day >= since(3));
   const latest = past[0] ?? null;
@@ -661,8 +746,8 @@ export function dossier(player, history, ctx) {
     last10: rec(past.slice(0, 10)), l5: past.slice(0, 5).map((m) => (m.won ? 'W' : 'L')).join(''),
     month: rec(past.filter((m) => m.day >= since(30))),
     sv: surface ? rec(past.filter((m) => m.surface === surface)) : null,
-    beat: past.filter((m) => m.won && m.day >= since(45)).sort((x, y) => strength(y) - strength(x)).slice(0, 3).map(tag),
-    lost: past.filter((m) => !m.won).slice(0, 2).map(tag),
+    beat: named(past.filter((m) => m.won && m.day >= since(45)).sort((x, y) => strength(y) - strength(x)), 3),
+    lost: named(past.filter((m) => !m.won), 2),
     here: here.length ? { w: here.filter((m) => m.won).length, n: here.length, dropped: here.reduce((n, m) => n + m.dropped, 0) } : null,
     week: past.filter((m) => m.day >= since(7)).length, off,
     level: event?.tier != null ? past.slice(0, 20).filter((m) => (m.tier ?? 0) >= event.tier).length : null,
@@ -721,7 +806,8 @@ export async function buildResearchReads(env, log, now = Date.now(), { force = f
   if (!ratings?.players) return { read: 0, kept: 0, reason: 'no ratings yet' };
   await ensureResearchTables(env);
   const ranks = await getLowerRanks(env).catch(() => null);
-  const events = (await env.DB.prepare('SELECT tour, tid, tname, MAX(court) AS court, MAX(court_name) AS court_name, MAX(country) AS country, MAX(tier) AS tier FROM tennis_matches WHERE day >= ? AND tid IS NOT NULL GROUP BY tour, tid, tname').bind(dayStr(now - 9 * 864e5)).all()).results ?? [];
+  const events = (await env.DB.prepare('SELECT tour, tid, tname, MAX(court) AS court, MAX(court_name) AS court_name, MAX(country) AS country, MAX(tier) AS tier, MAX(day) AS last FROM tennis_matches WHERE day >= ? AND tid IS NOT NULL GROUP BY tour, tid, tname').bind(dayStr(now - 9 * 864e5)).all()).results ?? [];
+  const fixtures = (await getResearchFixtures(env))?.rows ?? {};
   const history = env.DB.prepare(`SELECT id, day, tid, tname, tier, court, court_name, round, w_id, w_name, w_c, l_id, l_name, l_c, score, kind FROM tennis_matches WHERE tour = ? AND (w_id = ? OR l_id = ?) ORDER BY day DESC LIMIT ${HISTORY_ROWS}`);
   for (let i = 0; i < due.length; i += 20) {
     const chunk = due.slice(i, i + 20).map((m) => { const tour = m.tour ?? lowerTour(m.comp); return { m, tour, a: findPlayer(ratings, tour, m.a), b: findPlayer(ratings, tour, m.b) }; });
@@ -730,10 +816,11 @@ export async function buildResearchReads(env, log, now = Date.now(), { force = f
     const rowsFor = new Map(asks.map(({ p }, k) => [p.key, got[k]?.results ?? []]));
     for (const x of chunk) {
       const rowsA = x.a ? rowsFor.get(x.a.key) : []; const rowsB = x.b ? rowsFor.get(x.b.key) : [];
-      // The event: the one both played in this week; else the one the book's name for it fits.
-      const lately = (rows) => new Set((rows ?? []).filter((r) => r.day >= dayStr(now - 9 * 864e5) && r.tid != null).map((r) => r.tid));
+      // The event: the one the source's own fixture puts the two players in; else the one the book's name for it fits; else the one
+      // both have played in within the last three days (an event still going on, not last week's).
+      const lately = (rows) => new Set((rows ?? []).filter((r) => r.day >= dayStr(now - 3 * 864e5) && r.tid != null).map((r) => r.tid));
       const la = lately(rowsA); const shared = [...lately(rowsB)].filter((t) => la.has(t));
-      const event = (shared.length === 1 ? events.find((e) => e.tour === x.tour && e.tid === shared[0]) : null) ?? eventFor(x.m.comp, x.tour, events);
+      const event = (x.a && x.b ? eventOfFixture(x.tour, fixtures[fixtureKey(x.tour, x.a.id, x.b.id)]) : null) ?? eventFor(x.m.comp, x.tour, events) ?? (shared.length === 1 ? events.find((e) => e.tour === x.tour && e.tid === shared[0]) ?? null : null);
       reads[x.m.id] = matchRead(x.m, {
         playerA: x.a, playerB: x.b, rowsA, rowsB, event, now,
         rankOfName: (name) => rankOf(ranks?.[x.tour] ?? null, name),

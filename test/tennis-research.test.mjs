@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { makeEnv } from './helpers/worker-env.mjs';
 import {
-  parseResult, parseResults, setsOf, surfaceOf, isIndoor, rateMatches, ratingFromPoints, ratingOn, shareFromRatings, packRatings, findPlayer, nextJob, callUrl, addDays,
+  parseResult, parseResults, parseFixture, fixtureSlots, fixtureKey, getResearchFixtures, setsOf, surfaceOf, isIndoor, rateMatches, ratingFromPoints, ratingOn, shareFromRatings, packRatings, findPlayer, nextJob, callUrl, addDays,
   runResearchTick, researchStatus, forgetResearchTables, storeMatches, getResearchRatings, CALL_FORMS, RESEARCH_STATE_KEY, RESEARCH_DAILY, RESEARCH_FRESH_MS,
 } from '../worker/src/tennis-research.js';
 
@@ -105,10 +105,17 @@ test('the next span: the last two days when due, then a week back at a time, the
   assert.deepEqual(nextJob({}, NOW, 30), { kind: 'fresh', tour: 'atp', from: '2026-11-28', to: '2026-11-29', page: 1 });
   assert.deepEqual(nextJob({ fresh: { atp: NOW - 3600e3 } }, NOW, 30), { kind: 'fresh', tour: 'wta', from: '2026-11-28', to: '2026-11-29', page: 1 });
   const fresh = { atp: NOW - 3600e3, wta: NOW - 3600e3 };
-  assert.deepEqual(nextJob({ fresh }, NOW, 30), { kind: 'back', tour: 'atp', from: '2026-11-21', to: '2026-11-27', page: 1 });
-  assert.deepEqual(nextJob({ fresh, back: { atp: '2026-11-21' } }, NOW, 30), { kind: 'back', tour: 'wta', from: '2026-11-21', to: '2026-11-27', page: 1 });
-  assert.deepEqual(nextJob({ fresh, back: { atp: '2026-11-03', wta: '2026-11-01' } }, NOW, 30).from, '2026-10-30', 'not past the window');
-  assert.equal(nextJob({ fresh, back: { atp: '2026-10-29', wta: '2026-10-29' } }, NOW, 30), null);
+  // Then the day's fixtures, each tour once: which tournament each pair of players meets in.
+  assert.deepEqual(nextJob({ fresh }, NOW, 30), { kind: 'fixtures', tour: 'atp', day: '2026-11-29', slot: 'day', page: 1 });
+  assert.deepEqual(nextJob({ fresh, fx: { 'atp:2026-11-29:day': 1 } }, NOW, 30).tour, 'wta');
+  const fx = { 'atp:2026-11-29:day': 1, 'wta:2026-11-29:day': 1 };
+  // From 18:00 UTC tomorrow's are read too; before 05:00 none are.
+  assert.deepEqual(fixtureSlots(Date.parse('2026-11-29T18:30:00Z')), [['2026-11-29', 'day'], ['2026-11-30', 'eve']]);
+  assert.deepEqual(fixtureSlots(Date.parse('2026-11-29T03:00:00Z')), []);
+  assert.deepEqual(nextJob({ fresh, fx }, NOW, 30), { kind: 'back', tour: 'atp', from: '2026-11-21', to: '2026-11-27', page: 1 });
+  assert.deepEqual(nextJob({ fresh, fx, back: { atp: '2026-11-21' } }, NOW, 30), { kind: 'back', tour: 'wta', from: '2026-11-21', to: '2026-11-27', page: 1 });
+  assert.deepEqual(nextJob({ fresh, fx, back: { atp: '2026-11-03', wta: '2026-11-01' } }, NOW, 30).from, '2026-10-30', 'not past the window');
+  assert.equal(nextJob({ fresh, fx, back: { atp: '2026-10-29', wta: '2026-10-29' } }, NOW, 30), null);
   assert.equal(nextJob({ fresh: { atp: NOW - RESEARCH_FRESH_MS - 1, wta: NOW } }, NOW, 30).kind, 'fresh');
   assert.equal(addDays('2026-03-01', -1), '2026-02-28');
   assert.match(callUrl({ tour: 'wta', from: '2026-11-21', to: '2026-11-27', page: 2 }, CALL_FORMS[0]), /\/tennis\/v2\/wta\/results\/2026-11-21\/2026-11-27\?pageSize=500&pageNo=2&include=.*&filter=PlayerGroup%3Asingles$/);
@@ -124,7 +131,8 @@ function source({ refuse = () => false, pages = () => [[]] } = {}) {
 test('a tick makes one call, writes its matches, and makes the ratings when a span is done', async () => {
   forgetResearchTables();
   const env = makeEnv();
-  const src = source({ pages: (job) => (job.kind === 'fresh' && job.tour === 'atp' ? [[sent(1, '2026-11-28', [1, 'Uno Alfa'], [2, 'Dos Beta'], '6-4 6-4'), sent(2, '2026-11-28', [9, 'A/B'], [8, 'C/D'], '6-1 6-1')], [sent(3, '2026-11-29', [1, 'Uno Alfa'], [3, 'Tres Gama'], '7-5 6-3')]] : [[sent(10 + job.page, job.to, [5, 'Cinco Delta'], [6, 'Seis Eco'], '6-2 6-2')]]) });
+  const fixture = { id: 'f1', date: '2026-11-29T10:00:00.000Z', roundId: 6, player1Id: 7, player2Id: 3, tournamentId: 950, player1: { id: 7, name: 'Siete Zeta' }, player2: { id: 3, name: 'Tres Gama' }, tournament: { id: 950, name: 'Soma Bay Challenger', courtId: 1, rankId: 1, countryAcr: 'EGY', court: { id: 1, name: 'Hard' } }, matchKey: '7-3-950-6' };
+  const src = source({ pages: (job) => (job.kind === 'fixtures' ? (job.tour === 'atp' ? [[fixture, { ...fixture, id: 'f2', player1: { id: 8, name: 'A/B' }, player1Id: 8 }]] : [[]]) : job.kind === 'fresh' && job.tour === 'atp' ? [[sent(1, '2026-11-28', [1, 'Uno Alfa'], [2, 'Dos Beta'], '6-4 6-4'), sent(2, '2026-11-28', [9, 'A/B'], [8, 'C/D'], '6-1 6-1')], [sent(3, '2026-11-29', [1, 'Uno Alfa'], [3, 'Tres Gama'], '7-5 6-3')]] : [[sent(10 + job.page, job.to, [5, 'Cinco Delta'], [6, 'Seis Eco'], '6-2 6-2')]]) });
   const first = await runResearchTick(env, NOW, { deps: { fetchPage: src.fetchPage, noRest: true } });
   assert.deepEqual([first.skipped, first.tour, first.kind, first.page, first.rows, first.raw, first.done], [false, 'atp', 'fresh', 1, 1, 2, false]);
   const second = await runResearchTick(env, NOW + 60e3, { deps: { fetchPage: src.fetchPage, noRest: true } });
@@ -134,10 +142,19 @@ test('a tick makes one call, writes its matches, and makes the ratings when a sp
   // The women's last two days next, then the first week back.
   const third = await runResearchTick(env, NOW + 120e3, { deps: { fetchPage: src.fetchPage, noRest: true } });
   assert.deepEqual([third.tour, third.kind, third.done], ['wta', 'fresh', true]);
+  // The day's fixtures, each tour: kept by the pair of players, a doubles pair left out, an empty answer no trouble.
+  const fa = await runResearchTick(env, NOW + 150e3, { deps: { fetchPage: src.fetchPage, noRest: true } });
+  assert.deepEqual([fa.kind, fa.tour, fa.day, fa.rows, fa.raw, fa.done], ['fixtures', 'atp', '2026-11-29', 1, 2, true]);
+  assert.match(src.calls.at(-1).url, /\/tennis\/v2\/atp\/fixtures\/2026-11-29\?pageSize=500&pageNo=1&include=.*&filter=PlayerGroup%3Asingles$/);
+  const fw = await runResearchTick(env, NOW + 160e3, { deps: { fetchPage: src.fetchPage, noRest: true } });
+  assert.deepEqual([fw.kind, fw.tour, fw.rows], ['fixtures', 'wta', 0]);
+  assert.deepEqual((await getResearchFixtures(env)).rows, { [fixtureKey('atp', 7, 3)]: [950, 'Soma Bay Challenger', 1, 'Hard', 'EGY', 1, '2026-11-29'] });
+  assert.equal(parseFixture({ player1Id: 1, player2Id: 2 }, 'atp'), null, 'no tournament: nothing to keep');
   const fourth = await runResearchTick(env, NOW + 180e3, { deps: { fetchPage: src.fetchPage, noRest: true } });
   assert.deepEqual([fourth.tour, fourth.kind, fourth.from, fourth.to], ['atp', 'back', '2026-11-21', '2026-11-27']);
   const status = await researchStatus(env, NOW + 180e3);
-  assert.equal(status.budget.used, 4);
+  assert.equal(status.budget.used, 6);
+  assert.deepEqual(status.fixtures.slots, ['atp:2026-11-29:day', 'wta:2026-11-29:day']);
   assert.equal(status.back.atp, '2026-11-21', 'the span\'s first day is the next one\'s last');
   assert.deepEqual(status.onFile.map((t) => [t.tour, t.matches, t.with_court, t.with_odds]), [['atp', 3, 3, 0], ['wta', 1, 1, 0]]);
   assert.equal(status.shape.first.length, 2);
@@ -294,6 +311,9 @@ test('a player\'s side of a match: the form, the surface, who they beat, the wee
   assert.deepEqual(d.lost.map((x) => x.n), ['Opp Fourteen']);
   assert.deepEqual(d.here, { w: 3, n: 3, dropped: 2 });
   assert.deepEqual([d.week, d.off, d.home, d.flags], [3, 1, true, ['load']], 'three matches and eight sets in three days');
+  // An opponent beaten twice is named once, and a player the source has no name for is not named.
+  const twice = historyOf(1, [dbRow(21, '2026-11-28', me, [11, 'Opp Eleven']), dbRow(22, '2026-11-25', me, [11, 'Opp Eleven']), dbRow(23, '2026-11-24', me, [30, 'Unknown Player']), dbRow(24, '2026-11-23', me, [12, 'Opp Twelve'])]);
+  assert.deepEqual(dossier(player, twice, { day: '2026-11-29', surface: 'clay' }).beat.map((x) => x.n), ['Opp Eleven', 'Opp Twelve']);
   // Out for six weeks; and a retirement in the last match.
   assert.deepEqual(dossier(player, h.slice(4), { day: '2026-11-29', surface: 'clay' }).flags, ['rust']);
   const ret = historyOf(1, [dbRow(9, '2026-11-25', [14, 'Opp Fourteen'], me, { kind: 'ret', score: '6-3 2-0' })]);
@@ -338,6 +358,14 @@ test('the board\'s matches are read from the database: once, again when the rati
   await rebuildRatings(env, NOW - 60e3, 180);
   await env.POTD_KV.put(STATE, JSON.stringify({ v: 2, ratedAt: NOW - 60e3 }));
   assert.deepEqual(await buildResearchReads(env, log, NOW), { read: 2, kept: 2 });
+  // The source's own fixture for the two players says which tournament it is, whatever the book calls it and wherever both have just been.
+  const { RESEARCH_FIXTURES_KEY: FX } = await import('../worker/src/tennis-research.js');
+  await env.POTD_KV.put(FX, JSON.stringify({ at: NOW, rows: { [fixtureKey('atp', 1, 2)]: [960, 'Hersonissos 4 Challenger', 3, 'I.hard', 'GRE', 1, '2026-11-29'] } }));
+  await buildResearchReads(env, log, NOW, { force: true });
+  const fixed = (await getResearchReads(env)).reads.m1;
+  assert.deepEqual([fixed.event, fixed.surface, fixed.indoor, fixed.a.home], [{ name: 'Hersonissos 4 Challenger', country: 'GRE', tier: 1 }, 'hard', true, false]);
+  await env.POTD_KV.delete(FX);
+  await buildResearchReads(env, log, NOW, { force: true });
   const { reads } = await getResearchReads(env);
   assert.deepEqual(Object.keys(reads).sort(), ['m1', 'm2'], 'a match with a result is not read');
   assert.deepEqual([reads.m1.depth, reads.m1.surface, reads.m1.event.name, reads.m1.a.last10, reads.m1.b.last10, reads.m1.a.here, reads.m1.a.home], ['full', 'clay', 'M15 Madrid', [9, 0], [3, 6], { w: 2, n: 2, dropped: 0 }, true]);

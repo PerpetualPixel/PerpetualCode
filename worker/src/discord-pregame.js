@@ -19,6 +19,11 @@
  *   - Each call is graded from the tennis results. A settled call posts its result to the tennis results channel
  *     (DISCORD_UPDATES_WEBHOOK) and is cleared there with the day's roll-up (worker/src/discord-purge.js).
  *   - Nothing posts while DISCORD_PREGAME_WEBHOOK is unset; grading still runs for what was posted.
+ *   - The Challenger and ITF leans are calls here too (2026-11-29, the owner: "find the edge on each match and post
+ *     those leans ... there might be a missed price, and that's what I want this to find and post"): tomorrow's
+ *     matches the research found an edge or a missed price on (worker/src/tennis-lower.js), each a moneyline at
+ *     FanDuel for half a unit, under the same rules (no straight at -200 or worse). Its Why carries the research:
+ *     the edge, the form, who the player beat, the week so far. It is graded from the draw, as the board grades it.
  *
  * The webhook URL is a credential: read from the environment, never logged, never returned by a route.
  */
@@ -28,6 +33,7 @@ import { markForDayClear } from './discord-purge.js';
 import { etParts } from './potd.js';
 import { priceTogether } from './tennis-leans.js';
 import { TENNIS_CARD_KEY, tennisPicksKey, gradePlay } from './tennis-picks.js';
+import { TENNIS_LOWER_KEY, getTennisLower } from './tennis-lower.js';
 import { suggestedUnits } from '../../docs/trends.js';
 import { americanToDecimal } from '../../docs/engine.js';
 
@@ -50,6 +56,12 @@ export const MATCHES_PER_CALL = 4;
 export const MAX_CALLS = 6;
 export const MAX_UNITS = 5;
 const STRAIGHT_MAX_UNITS = 1.5;
+/** A lean below the tours is half a unit: the board's own most for one. */
+export const LOWER_UNITS = 0.5;
+/** A leg on a match below the tours is named for the board's match: its result is read from the board's log, not the tours' card. */
+export const lowerLegId = (id) => `lower:${id}`;
+/** The research's lines a call's narrative carries, in this order, by how each begins. */
+const LOWER_WHY = [/^The edge: |^A missed price: /, /^Form: /, null, /^This week: /, /^Head to head/];
 const PIECE_MARKETS = ['ml', 'set_spread', 'set1_ml', 'set2_ml', 'games_spread'];
 const LEDGER_TTL = 30 * 86400;
 const SITE = 'https://perpetualpicks.com';
@@ -62,6 +74,7 @@ const unitsOf = (u) => `${Math.round(u * 100) / 100}u`;
 const round2 = (n) => Math.round(n * 100) / 100;
 const trim = (s, n) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, n);
 const md = (s) => String(s ?? '').replace(/([\\*_~`|>[\]()])/g, '\\$1').slice(0, 200);
+const mdLong = (s) => String(s ?? '').replace(/([\\*_~`|>[\]()])/g, '\\$1').slice(0, 300);
 const room = (o) => o.edge * o.prob;
 const impliedOf = (a) => (a > 0 ? 100 / (a + 100) : -a / (-a + 100));
 const etHour = (ms) => Number(new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', hour: 'numeric', hour12: false }).format(ms)) % 24;
@@ -102,8 +115,34 @@ const optionsOf = (lean) => {
 const slim = (l, extra = {}) => ({
   matchId: l.match.matchId, match: l.match, market: l.market, side: l.side, point: l.point ?? null, sideWord: l.sideWord ?? null,
   short: l.short, label: l.label ?? null, prob: l.prob, american: extra.american ?? l.american, book: extra.book ?? l.book ?? null,
-  link: linkOk(extra.link ?? l.link) ? (extra.link ?? l.link) : null, why: (l.why ?? []).slice(0, 1).map((w) => trim(w, 180)),
+  link: linkOk(extra.link ?? l.link) ? (extra.link ?? l.link) : null, why: (l.why ?? []).slice(0, l.deep ? 5 : 1).map((w) => trim(w, l.deep ? 260 : 180)),
+  ...(l.deep ? { deep: true, find: l.find ?? null } : {}),
 });
+
+/**
+ * The board's leans below the tours for `tomorrow` as this channel's calls: {straights, pieces}. `board` is the
+ * Tennis tab's lower board (worker/src/tennis-lower.js lowerBoard). A lean at a price longer than -200 is a straight
+ * for LOWER_UNITS; a shorter one is a parlay piece. The narrative is the research's own lines: what was found, the
+ * form, who the leaned player beat, the week so far, the head to head.
+ */
+export function lowerCalls(board, { tomorrow } = {}) {
+  const straights = []; const pieces = [];
+  for (const m of board?.matches ?? []) {
+    const c = m.call;
+    if (c?.kind !== 'lean' || c.basis !== 'research' || !Number.isFinite(c.american) || !Number.isFinite(m.start) || etParts(m.start).date !== tomorrow) continue;
+    const mine = new RegExp(`^${c.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}( \\(#\\d+\\))?: `);
+    const why = LOWER_WHY.map((re) => (c.why ?? []).find((w) => (re ? re.test(w) : mine.test(w)))).filter(Boolean);
+    const link = linkOk(c.link) ? c.link : null;
+    const leg = {
+      match: { matchId: lowerLegId(m.id), tour: m.tour, event: m.comp ?? null, round: null, commenceMs: m.start, a: m.a, b: m.b },
+      market: 'ml', side: c.side, point: null, sideWord: null, short: `${c.name} ML`, label: null, prob: c.share, edge: c.edge, american: c.american, book: 'FanDuel', bookId: 'fanduel', link,
+      quotes: [{ bookId: 'fanduel', book: 'FanDuel', american: c.american, link }], why, deep: true, find: c.find ?? null,
+    };
+    if (c.american > STRAIGHT_MIN) straights.push({ kind: 'straight', legs: [slim(leg)], prob: c.share, units: LOWER_UNITS, american: c.american, book: 'FanDuel', link });
+    else pieces.push({ matchId: leg.match.matchId, prob: c.share, leg });
+  }
+  return { straights, pieces };
+}
 
 /** One lean's call: a straight the price allows (the most room), or else a parlay piece (the likeliest side). Null when no side is worth a call. */
 export function callOf(lean) {
@@ -141,9 +180,10 @@ function parlaysOf(pieces) {
 
 /**
  * The night's slate from the day's leans: tomorrow's full reads, one call each, the calls most likely to land first,
- * one call for every four matches (one to six) and five units in all.
+ * one call for every four matches (one to six) and five units in all. `lower` is the board below the tours: its
+ * researched leans for tomorrow are calls beside the tours' (lowerCalls), and its matches count toward the slate's size.
  */
-export function pregameSlate(leans, { tomorrow, matchesTomorrow = 0 } = {}) {
+export function pregameSlate(leans, { tomorrow, matchesTomorrow = 0, lower = null } = {}) {
   const cands = (leans ?? []).filter((l) => !l.thin && l.side && Number.isFinite(l.commenceMs) && etParts(l.commenceMs).date === tomorrow);
   const straights = []; const pieces = [];
   for (const lean of cands) {
@@ -152,8 +192,10 @@ export function pregameSlate(leans, { tomorrow, matchesTomorrow = 0 } = {}) {
     if (c.kind === 'straight') straights.push(c);
     else pieces.push({ matchId: lean.matchId, prob: c.prob, leg: c.leg });
   }
-  const all = [...straights, ...parlaysOf(pieces)].sort((x, y) => y.prob - x.prob);
-  const count = clampCalls(matchesTomorrow || cands.length);
+  const below = lowerCalls(lower, { tomorrow });
+  const lowerMatches = (lower?.matches ?? []).filter((m) => Number.isFinite(m.start) && etParts(m.start).date === tomorrow).length;
+  const all = [...straights, ...below.straights, ...parlaysOf([...pieces, ...below.pieces])].sort((x, y) => y.prob - x.prob);
+  const count = clampCalls((matchesTomorrow || cands.length) + lowerMatches);
   const calls = []; let units = 0;
   for (const c of all) {
     if (calls.length >= count) break;
@@ -161,7 +203,7 @@ export function pregameSlate(leans, { tomorrow, matchesTomorrow = 0 } = {}) {
     calls.push({ ...c, n: calls.length + 1 });
     units += c.units;
   }
-  return { date: tomorrow, matches: matchesTomorrow, calls, units: round2(units) };
+  return { date: tomorrow, matches: matchesTomorrow + lowerMatches, calls, units: round2(units) };
 }
 
 function straightBlock(c) {
@@ -169,10 +211,12 @@ function straightBlock(c) {
   return [
     `**${c.n}. ${md(l.short)} · ${fmt(l.american)} at ${md(l.book)} · ${unitsOf(c.units)}**`,
     `• **Who:** ${md(m.a)} vs ${md(m.b)}${m.event ? ` · ${md(m.event)}` : ''}`,
-    `• **What:** ${marketWords(l)}`,
+    `• **What:** ${marketWords(l)}${l.find === 'price' ? ' · a missed price' : ''}`,
     `• **When:** ${tipWords(m.commenceMs)}`,
     `• **Where:** ${md(l.book)}${l.link ? ` · [Bet it](${l.link})` : ''}`,
     `• **Why:** ${pct(l.prob)} by the read vs ${pct(impliedOf(l.american))} asked${l.why[0] ? ` · ${md(l.why[0])}` : ''}`,
+    // A researched lean's narrative: the form, who the player beat, the week so far, each its own bullet.
+    ...(l.deep ? l.why.slice(1).map((w) => `• ${mdLong(w)}`) : []),
   ];
 }
 
@@ -212,7 +256,9 @@ export function gradeEntry(call, results) {
   const legs = call.legs.map((l) => {
     if (l.result) return l;
     const r = results.get(l.matchId);
-    const g = r ? gradePlay({ market: l.market, side: l.side, point: l.point, sideWord: l.sideWord, a: l.match.a, b: l.match.b, units: 1, american: l.american }, r) : null;
+    // A match below the tours has no score on the card: its winner is the board's (read from the draw), and a match the draw never settled is void.
+    const g = !r ? null : r.lower ? (r.winner ? { result: r.winner === l.side ? 'win' : 'loss', actual: `${r.winner === 'a' ? l.match.a : l.match.b} won` } : { result: 'void', actual: 'no result read' })
+      : gradePlay({ market: l.market, side: l.side, point: l.point, sideWord: l.sideWord, a: l.match.a, b: l.match.b, units: 1, american: l.american }, r);
     return g ? { ...l, result: g.result, actual: g.actual } : l;
   });
   let result = null;
@@ -268,7 +314,9 @@ export async function runPregame(env, now = Date.now(), { deps = {} } = {}) {
     const record = deps.record !== undefined ? deps.record : await readJson(env, tennisPicksKey(etParts(now).date));
     const card = deps.card !== undefined ? deps.card : await readJson(env, TENNIS_CARD_KEY);
     const matchesTomorrow = (card?.slate ?? []).filter((m) => !m.qualifying && Number.isFinite(Date.parse(m.date)) && etParts(Date.parse(m.date)).date === tomorrow).length;
-    const slate = pregameSlate(record?.leans ?? [], { tomorrow, matchesTomorrow });
+    // The board below the tours, with the research's calls: never stops the night's post.
+    const lower = deps.lower !== undefined ? deps.lower : await getTennisLower(env, now).catch(() => null);
+    const slate = pregameSlate(record?.leans ?? [], { tomorrow, matchesTomorrow, lower });
     if (slate.calls.length) {
       // Marked before it is sent: a run that dies mid-send does not send it twice.
       ledger.posted[tomorrow] = { state: 'sending', at: now };
@@ -289,6 +337,9 @@ export async function runPregame(env, now = Date.now(), { deps = {} } = {}) {
   // The grading: every posted slate's calls against the completed matches; a settled call's result goes to the results channel once.
   const card = deps.card !== undefined ? deps.card : await readJson(env, TENNIS_CARD_KEY);
   const results = new Map([...(card?.results ?? []), ...(card?.slate ?? []).filter((s) => s.completed)].map((r) => [`${r.tour}:${r.id}`, r]));
+  // The matches below the tours the board has settled (worker/src/tennis-lower.js: the player listed in the next round went through).
+  const lowerLog = ledger.dates.length ? (deps.lowerLog !== undefined ? deps.lowerLog : await readJson(env, TENNIS_LOWER_KEY)) : null;
+  for (const m of Object.values(lowerLog?.matches ?? {})) if (m.result) results.set(lowerLegId(m.id), { lower: true, winner: m.result === 'a' || m.result === 'b' ? m.result : null });
   for (const date of ledger.dates) {
     const rec = await readJson(env, PREGAME_SLATE_KEY(date));
     if (!rec?.calls) continue;

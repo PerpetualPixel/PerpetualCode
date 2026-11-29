@@ -171,3 +171,70 @@ test('the status says whether the channel and the results channel are set, never
 test('dayLabel reads the date in ET', () => {
   assert.equal(dayLabel(TOMORROW), 'Sunday, November 29');
 });
+
+// --- the researched leans below the tours ---
+import { lowerCalls, lowerLegId, LOWER_UNITS } from '../worker/src/discord-pregame.js';
+import { mergeLower, lowerBoard, TENNIS_LOWER_KEY } from '../worker/src/tennis-lower.js';
+
+const side = (name, over = {}) => ({ id: 1, name, c: 'ESP', rank: null, r: 1400, base: 1400, trend: 0, n: 12, last10: [7, 3], l5: 'WWLWW', month: [5, 2], sv: [6, 2], beat: [{ n: 'Good Win', rk: 250, day: '2026-11-20', sc: '6-3 6-4' }], lost: [{ n: 'Bad Loss', rk: null, day: '2026-11-10', sc: '6-4 6-4' }], here: { w: 2, n: 2, dropped: 0 }, week: 2, off: 1, level: 8, home: false, flags: [], ...over });
+const research = (a, b, pModel) => ({ v: 1, at: NINE_PM, depth: 'full', surface: 'clay', indoor: false, event: { name: 'M15 Monastir', country: 'TUN', tier: 0 }, a: side(a), b: side(b, { rank: 410, last10: [4, 6], l5: 'LWLLW', here: null, off: 3 }), h2h: null, adjust: [], pModel });
+const listed = (id, a, b, ml, start = TIP) => ({ id, comp: 'ITF M15 Monastir TUN', compId: 'c', a, b, start, inPlay: false, ml: { a: ml[0], b: ml[1], market: `m${id}`, selA: `${id}a`, selB: `${id}b` } });
+/** The board below the tours at 9 PM: an edge, a missed price, two short edges, a pick'em, a match the day after, a match with no read. */
+function lowerSet() {
+  const reads = { 1: research('A One', 'B Two', 0.75), 2: research('C Three', 'D Four', 0.5), 3: research('E Five', 'F Six', 0.93), 4: research('G Seven', 'H Eight', 0.93), 5: research('I Nine', 'J Ten', 0.52), 6: research('K Eleven', 'L Twelve', 0.75) };
+  const page = [listed('1', 'A One', 'B Two', [-150, 120]), listed('2', 'C Three', 'D Four', [240, -320]), listed('3', 'E Five', 'F Six', [-400, 280]), listed('4', 'G Seven', 'H Eight', [-400, 280]), listed('5', 'I Nine', 'J Ten', [-115, -115]), listed('6', 'K Eleven', 'L Twelve', [-150, 120], TIP + 24 * 3600e3), listed('7', 'No Read', 'At All', [-190, 145])];
+  const log = mergeLower(null, page, NINE_PM, null, reads);
+  return { log, reads, board: lowerBoard(log, NINE_PM, null, reads) };
+}
+
+test('the researched leans below the tours are calls: an edge or a missed price for half a unit, the short ones parlay pieces, never a pick\'em or a match with no read', () => {
+  const { board } = lowerSet();
+  const { straights, pieces } = lowerCalls(board, { tomorrow: TOMORROW });
+  assert.deepEqual(straights.map((c) => [c.legs[0].short, c.american, c.units, c.legs[0].find, c.legs[0].matchId]), [['A One ML', -150, LOWER_UNITS, 'edge', 'lower:1'], ['C Three ML', 240, LOWER_UNITS, 'price', 'lower:2']]);
+  assert.deepEqual(pieces.map((p) => [p.leg.short, p.leg.american]), [['E Five ML', -400], ['G Seven ML', -400]]);
+  const why = straights[0].legs[0].why;
+  assert.match(why[0], /^The edge: A One is 75% on the facts/);
+  assert.match(why[1], /^Form: A One 7-3 in the last 10/);
+  assert.match(why[2], /^A One: beat Good Win \(#250\)/);
+  assert.match(why[3], /^This week: A One 2 wins here/);
+  assert.match(straights[0].legs[0].link, /marketId=m1&selectionId=1a/);
+  // In the slate: with the tours' calls, most likely first; the two short ones together pay too little (-400 twice is -178), so they are no call.
+  const slate = pregameSlate([lean()], { tomorrow: TOMORROW, matchesTomorrow: 4, lower: board });
+  assert.deepEqual(slate.calls.map((c) => c.legs[0].short), ['Taylor Fritz ML', 'A One ML', 'C Three ML']);
+  assert.equal(slate.matches, 10, 'the board\'s six matches tomorrow count toward the slate\'s size');
+  assert.ok(slate.calls.every((c) => c.kind !== 'straight' || c.american > STRAIGHT_MIN));
+  const text = pregameMessage(slate, { role: ROLE }).payload.embeds[0].description;
+  assert.match(text, /\*\*2\. A One ML · −150 at FanDuel · 0\.5u\*\*/);
+  assert.match(text, /• \*\*Who:\*\* A One vs B Two · ITF M15 Monastir TUN/);
+  assert.match(text, /• \*\*Why:\*\* 66% by the read vs 60% asked · The edge: A One is 75% on the facts, and the price has 57%/);
+  assert.match(text, /• Form: A One 7-3 in the last 10/);
+  assert.match(text, /• A One: beat Good Win \\\(#250\\\) in the last six weeks/);
+  assert.match(text, /• \*\*What:\*\* Moneyline · a missed price/);
+  assert.ok(!/workers\.dev/.test(text));
+  // With no board, or a board with nothing researched, the slate is the tours' alone.
+  assert.equal(pregameSlate([lean()], { tomorrow: TOMORROW, matchesTomorrow: 4 }).calls.length, 1);
+  assert.deepEqual(lowerCalls(null, { tomorrow: TOMORROW }), { straights: [], pieces: [] });
+});
+
+test('a call below the tours is graded from the board\'s own result, and one the draw never settles is void', async () => {
+  const { board, log } = lowerSet();
+  const slate = pregameSlate([], { tomorrow: TOMORROW, lower: board });
+  const call = slate.calls.find((c) => c.legs[0].short === 'A One ML');
+  assert.equal(gradeEntry(call, new Map()).result, null);
+  const won = gradeEntry(call, new Map([[lowerLegId('1'), { lower: true, winner: 'a' }]]));
+  assert.deepEqual([won.result, won.net, won.legs[0].actual], ['win', 0.33, 'A One won']);
+  assert.deepEqual([gradeEntry(call, new Map([[lowerLegId('1'), { lower: true, winner: 'b' }]])).result, gradeEntry(call, new Map([[lowerLegId('1'), { lower: true, winner: null }]])).result], ['loss', 'void']);
+
+  // The night's run: the board's leans go up with no tour lean at all, and the result follows the board's log.
+  const { env, store } = makeEnv({ DISCORD_PREGAME_WEBHOOK: HOOK, DISCORD_UPDATES_WEBHOOK: UPD, DISCORD_LIVE_ROLE_ID: ROLE });
+  const d = fakeDiscord();
+  const first = await runPregame(env, NINE_PM, { deps: { fetch: d.fetch, record: { leans: [] }, card: { slate: [], results: [] }, lower: board, lowerLog: log } });
+  assert.equal(first.posted, 2);
+  assert.match(d.calls[0].body.embeds[0].description, /A One ML/);
+  const settled = { matches: { ...log.matches, 1: { ...log.matches['1'], result: 'a' }, 2: { ...log.matches['2'], result: 'unknown' } } };
+  store.set(TENNIS_LOWER_KEY, JSON.stringify(settled));
+  const later = await runPregame(env, NINE_PM + 20 * 3600e3, { deps: { fetch: d.fetch, record: { leans: [] }, card: { slate: [], results: [] } } });
+  assert.deepEqual([later.graded, later.resultsPosted], [2, 2]);
+  const titles = d.calls.slice(1).map((c) => c.body.embeds[0].title);
+  assert.ok(titles.some((t) => /WON/.test(t)) && titles.some((t) => /VOID/.test(t)));
+});
