@@ -28,12 +28,19 @@
  *     FanDuel for half a unit, under the same rules (no straight at -200 or worse). Its Why carries the research:
  *     the edge, the form, who the player beat, the week so far. It is graded from the draw, as the board grades it.
  *
- *   - The card (2026-11-29, the owner, on the first one: "you took me quite literal with the who, what, when, where,
- *     why. Condense the information ... easier to read ... I don't see any analysis about the play styles ... tighten
- *     it up and put some pertinent information in there"): each call is a three-line head (the play, the match, when
- *     and where to bet it) and a few short labelled lines under it (Edge, Styles or Matchup, Form, This week, Best
- *     wins, Watch, Line), made from the read's own facts (tourNotes, lowerNotes). The play styles are the tours'
- *     read (worker/src/tennis-form.js); the research below the tours has results only, so no style is claimed there.
+ *   - The card is the owner's template (2026-11-29, after the first card: "you took me quite literal with the who,
+ *     what, when, where, why. Condense the information ... I don't see any analysis about the play styles", then the
+ *     template itself):
+ *         🎾 [Player A] vs. [Player B] | [Surface]
+ *         📊 Lines: ML [Price] | Spread: [Line] | Total: [O/U]
+ *         • Edge: [1-sentence surface/style mismatch + key hold/break delta]
+ *         • Angle: [1-sentence exploit]
+ *         ✅ Play: [Primary Pick + Odds]
+ *         🔒 Parlay Leg: [Low-Sweat Prop/Set ML + Odds]
+ *     Each sentence is made from the read's own facts (tourBrief, lowerBrief), and says only what is on file: the
+ *     styles and the projected holds are the tours' read (worker/src/tennis-form.js, the serve model); the research
+ *     below the tours has results, rankings and ratings, so its Edge is those and it claims no style. A line with
+ *     nothing behind it (no spread on the board, no second piece on the match) is left out, never filled in.
  *
  * The webhook URL is a credential: read from the environment, never logged, never returned by a route.
  */
@@ -70,6 +77,8 @@ export const MATCHES_PER_CALL = 4;
 export const MAX_CALLS = 6;
 export const MAX_UNITS = 5;
 const STRAIGHT_MAX_UNITS = 1.5;
+/** A straight's second piece, shown as the match's parlay leg, lands at least this often by the read. */
+export const ALT_MIN_PROB = 0.7;
 /** A lean below the tours is half a unit: the board's own most for one. */
 export const LOWER_UNITS = 0.5;
 /** A leg on a match below the tours is named for the board's match: its result is read from the board's log, not the tours' card. */
@@ -121,78 +130,90 @@ const esc = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const shorten = (s, names) => names.reduce((x, n) => (n ? x.split(n).join(shortName(n)) : x), String(s));
 const tidy = (s) => String(s).replace(/ in the last (\d+)\b/g, ' L$1').replace(/ \((?:[WL] ?)+, latest first\)/g, '').replace(/ games a match/g, ' games/match').replace(/ here\b/g, '').replace(/\s+/g, ' ').trim();
 
+const cap = (s) => (s ? s[0].toUpperCase() + s.slice(1) : s);
+const titled = (s) => String(s ?? '').replace(/\b[a-z]/g, (c) => c.toUpperCase());
+const spreadWords = (p) => (p > 0 ? `+${p}` : String(p).replace('-', '−'));
+/** "A, B and C" */
+/** A style as the game it is: "big-serve game" for the read's "big server". */
+const GAME = { 'big server': 'big-serve game', returner: 'return game', 'complete player': 'all-court game', baseliner: 'baseline game' };
+const listed = (xs) => (xs.length < 3 ? xs.join(' and ') : `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}`);
+
 /**
- * A tour lean's short lines, from the read's own (worker/src/tennis-picks.js writes them): the edge, the two styles on
- * the surface, the form, and what the matchup read moved on. [[label, text], ...], the most telling first.
+ * A tour lean in the template's words, from the read's own lines (worker/src/tennis-picks.js writes them) and the
+ * lean's numbers: {surface, lines, edge, angle}. Edge is the style on the surface and the projected holds; Angle is
+ * the form, a flag on the opponent, the surface Elo. A fact not on file is left out of its sentence.
  */
-export function tourNotes(lean, o) {
-  const names = [lean.a, lean.b];
+export function tourBrief(lean, o) {
+  const me = lean.side === 'a' ? lean.a : lean.b; const opp = lean.side === 'a' ? lean.b : lean.a;
+  const sm = shortName(me); const so = shortName(opp);
   const why = lean.why ?? [];
-  const notes = [];
-  const mine = (p) => (lean.side === 'a' ? p : 1 - p);
-  const alone = o.market === 'ml' && Number.isFinite(lean.pModel) ? ` · the model alone ${pct(mine(lean.pModel))}` : '';
-  notes.push(['Edge', `${pct(o.prob)} to land vs ${pct(impliedOf(o.american))} priced${alone}`]);
-  const style = why.find((w) => /^Style on /.test(w));
-  const s = style?.match(/^Style on ([^:]+): (.+?) an? ([^,;]+), (.+?) an? ([^,;]+?)(?:; surface Elo gives (.+?) (\d+%))?$/);
-  if (s) notes.push(['Styles', `${shortName(s[2])} ${s[3]} vs ${shortName(s[4])} ${s[5]} · ${s[1]}${s[6] ? ` · surface Elo ${shortName(s[6])} ${s[7]}` : ''}`]);
-  const form = why.find((w) => /^Form: /.test(w));
-  if (form) notes.push(['Form', tidy(shorten(form.slice(6), names)).replace(/: /g, ' ').replace(/; /g, ' · ')]);
-  // What the matchup read moved on: the lines between the style and the price.
-  const from = why.findIndex((w) => /^Style on |^No serve numbers/.test(w));
-  const to = why.findIndex((w) => / has it at .* which asks for /.test(w));
-  const moved = from >= 0 && to > from ? why.slice(from + 1, to) : [];
-  const flagged = (lean.opponentFlags ?? []).length ? [`${lean.opponent} flagged for ${lean.opponentFlags.join(' and ')}`] : [];
-  if (moved.length || flagged.length) notes.push(['Matchup', [...moved.slice(0, 2), ...flagged].map((w) => tidy(shorten(w, names))).join(' · ')]);
-  return notes;
+  const style = why.find((w) => /^Style on /.test(w))?.match(/^Style on ([^:]+): (.+?) an? ([^,;]+), (.+?) an? ([^,;]+?)(?:; surface Elo gives (.+?) (\d+)%)?$/);
+  const surface = lean.surface ?? style?.[1] ?? null;
+  const L = lean.lines ?? {};
+  const lines = [Number.isFinite(L.ml) ? `ML ${fmt(L.ml)}` : null, L.spread ? `Spread: ${spreadWords(L.spread.point)} (${fmt(L.spread.american)})` : null, Number.isFinite(L.total) ? `Total: ${L.total}` : null].filter(Boolean).join(' | ');
+
+  // Edge: whose game the surface suits, and the two projected hold rates.
+  const mine = style ? (style[2] === me ? style[3] : style[5]) : null; const theirs = style ? (style[2] === me ? style[5] : style[3]) : null;
+  const fits = why.some((w) => w.startsWith(`${me}'s game (`) && / fits /.test(w));
+  const court = surface === 'hard' ? 'a hard court' : surface;
+  const parts = [];
+  if (mine && theirs) parts.push(fits ? `${sm}'s ${GAME[mine] ?? `${mine} game`} fits ${court} better than ${so}'s ${GAME[theirs] ?? `${theirs} game`}` : `${cap(surface)}: ${sm} (${mine}) against ${so} (${theirs})`);
+  const hold = lean.hold ? { me: lean.hold[lean.side], opp: lean.hold[lean.side === 'a' ? 'b' : 'a'] } : null;
+  if (hold && Number.isFinite(hold.me) && Number.isFinite(hold.opp)) parts.push(`${sm} projects to hold ${(hold.me * 100).toFixed(1)}% of service games to ${so}'s ${(hold.opp * 100).toFixed(1)}%`);
+  const edge = parts.length ? `${parts.join(parts.length > 1 && fits ? ', and ' : '; ')}.` : `The read makes ${o.short} ${pct(o.prob)} to land against a price asking ${pct(impliedOf(o.american))}.`;
+
+  // Angle: the two players' form, a flag on the opponent, the surface Elo.
+  const formOf = (name) => why.find((w) => /^Form: /.test(w))?.slice(6).split('; ').find((s) => s.startsWith(`${name}: `))?.match(/: (\d+-\d+) in the last (\d+)(?:, ([+-][\d.]+) games a match)?/);
+  const fm = formOf(me); const fo = formOf(opp);
+  const said = [];
+  if (fm) said.push(`${sm} is ${fm[1]} in the last ${fm[2]}${fm[3] ? ` (${fm[3].replace('-', '−')} games a match)` : ''}`);
+  if (fo || (lean.opponentFlags ?? []).length) said.push(`${so} is ${[fo ? `${fo[1]}${fo[3] ? ` (${fo[3].replace('-', '−')})` : ''}` : null, (lean.opponentFlags ?? []).length ? `flagged for ${lean.opponentFlags.join(' and ')}` : null].filter(Boolean).join(' and ')}`);
+  const elo = style?.[6] ? `surface Elo makes it ${shortName(style[6])} ${style[7]}%` : null;
+  const angle = [said.join('; '), elo].filter(Boolean).join('; ');
+  return { surface, lines, edge, angle: angle ? `${cap(angle)}.` : `${pct(o.prob)} by the read, ${pct(impliedOf(o.american))} asked by the price.` };
 }
 
 /**
- * A researched lean's short lines, from the board's call and its research lines (worker/src/tennis-lower.js
- * researchWhy): the edge, the matchup (rankings, ratings on the surface, who is at home), the form, the week, who the
- * player beat, the head to head, what to watch, and where the price has gone. `m` is the board's match.
+ * A researched lean in the template's words, from the board's call and its research lines (worker/src/tennis-lower.js
+ * researchWhy): Edge is the ratings on the surface, the rankings, who is at home, and what the research makes it
+ * against the price; Angle is the form, the week at the event, the best win, the head to head, a load on the opponent.
+ * No style is claimed: the research below the tours is results only. `m` is the board's match.
  */
-export function lowerNotes(m, c) {
-  const names = [m.a, m.b];
+export function lowerBrief(m, c) {
   const me = c.name; const opp = c.side === 'a' ? m.b : m.a;
+  const sm = shortName(me); const so = shortName(opp);
   const why = c.why ?? [];
   const line = (re) => why.find((w) => re.test(w)) ?? null;
-  const notes = [];
-  notes.push(['Edge', `${pct(c.share)} to win vs ${pct(impliedOf(c.american))} priced${Number.isFinite(c.model) ? ` · the research alone ${pct(c.model)}` : ''}${c.find === 'price' ? ' · a missed price' : ''}`]);
-
   const surface = line(/^Where: /)?.match(/, ((?:indoor )?(?:hard|clay|grass))$/)?.[1] ?? null;
-  const rk = (side) => (c.ranks?.[side]?.rank ? `#${c.ranks[side].rank}` : 'unranked');
-  const other = c.side === 'a' ? 'b' : 'a';
-  const matchup = [];
-  if (c.ranks?.a?.rank || c.ranks?.b?.rank) matchup.push(`${rk(c.side)} vs ${rk(other)}`);
-  const rated = line(/^Ratings from results/)?.match(new RegExp(`: ${esc(m.a)} (\\d+), ${esc(m.b)} (\\d+)`));
-  if (rated) matchup.push(`${surface ? `${surface} ` : ''}rating ${c.side === 'a' ? rated[1] : rated[2]} v ${c.side === 'a' ? rated[2] : rated[1]}`);
-  else if (surface) matchup.push(surface);
-  if (why.some((w) => w.startsWith(`${me} is playing at home`))) matchup.push('at home');
-  if (why.some((w) => w.startsWith(`${opp} is playing at home`))) matchup.push(`${shortName(opp)} at home`);
-  if (matchup.length) notes.push(['Matchup', matchup.join(' · ')]);
-
-  const form = line(/^Form: /);
-  if (form) notes.push(['Form', tidy(shorten(form.slice(6), names)).replace(/ L\d+ there/g, '').replace(/, (\d+-\d+) on /g, ', $1 ').replace(/; /g, ' · ')]);
-  const week = line(/^This week: /);
-  if (week) notes.push(['This week', tidy(shorten(week.slice(11), names)).replace(/; /g, ' · ')]);
-  const beat = line(new RegExp(`^${esc(me)}( \\(#\\d+\\))?: beat `))?.match(/: beat (.+?) in the last six weeks/)?.[1];
-  if (beat) notes.push(['Best wins', beat.split(', ').slice(0, 3).map((x) => { const r = x.match(/^(.+?)( \(#\d+\))?$/); return `${shortName(r[1])}${r[2] ?? ''}`; }).join(', ')]);
-  const h2h = line(/^Head to head on file: /)?.match(new RegExp(`: ${esc(m.a)} (\\d+), ${esc(m.b)} (\\d+)`));
-  if (h2h) notes.push(['H2H', `${c.side === 'a' ? h2h[1] : h2h[2]}-${c.side === 'a' ? h2h[2] : h2h[1]} on file`]);
-
-  // What to watch: a load, a layoff or a retirement on either player, a step up in level, a rating climbing fast across the net.
-  const watch = [];
-  for (const w of why) {
-    const x = w.match(/^(.+?) (has not played in \d+ days|has played \d+ match(?:es)? in the last week|retired from the last match|has (?:one|no) match at this level)/);
-    if (x && names.includes(x[1])) watch.push(`${shortName(x[1])} ${x[2].replace('has played ', '').replace(' in the last week', ' in a week').replace('has not played in ', 'off ').replace(/has (one|no) match at this level/, 'new to this level')}`);
-  }
-  const trend = line(/^Ratings from results/)?.match(new RegExp(`${esc(opp)} up (\\d+) in a month`));
-  if (trend) watch.push(`${shortName(opp)} rating up ${trend[1]} in a month`);
-  if (watch.length) notes.push(['Watch', watch.slice(0, 3).join(' · ')]);
-
   const opened = m.open?.[c.side];
-  if (Number.isFinite(opened) && opened !== c.american) notes.push(['Line', `opened ${fmt(opened)}, now ${fmt(c.american)}`]);
-  return notes;
+  const lines = `ML ${fmt(c.american)}${Number.isFinite(opened) && opened !== c.american ? ` (opened ${fmt(opened)})` : ''}`;
+
+  const other = c.side === 'a' ? 'b' : 'a';
+  const facts = [];
+  const rated = line(/^Ratings from results/)?.match(new RegExp(`: ${esc(m.a)} (\\d+), ${esc(m.b)} (\\d+)`));
+  if (rated) facts.push(`${surface ? `${surface.replace('indoor ', '')} ` : ''}rating ${c.side === 'a' ? rated[1] : rated[2]} to ${c.side === 'a' ? rated[2] : rated[1]}`);
+  const rk = (side) => c.ranks?.[side]?.rank ?? null;
+  if (rk(c.side) && rk(other)) facts.push(`ranked #${rk(c.side)} to #${rk(other)}`);
+  else if (rk(c.side)) facts.push(`ranked #${rk(c.side)}, ${so} unranked`);
+  if (why.some((w) => w.startsWith(`${me} is playing at home`))) facts.push('at home');
+  const edge = c.find === 'price'
+    ? `A missed price: ${facts.length ? `${facts.join(', ')}, and ` : ''}the research has ${sm} at ${pct(c.model)} where the price asks ${pct(impliedOf(c.american))}.`
+    : `${cap(`${facts.length ? `${facts.join(', ')}: ` : ''}the research makes ${sm} ${pct(c.model)}, and the price asks ${pct(impliedOf(c.american))}`)}.`;
+
+  const said = [];
+  const form = line(/^Form: /)?.slice(6).split('; ').find((s) => s.startsWith(`${me} `))?.match(/ (\d+-\d+) in the last (\d+)(?:.*?, (\d+-\d+) on (\w+))?/);
+  if (form) said.push(`is ${form[1]} in the last ${form[2]}${form[3] ? ` (${form[3]} on ${form[4]})` : ''}`);
+  const week = line(/^This week: /)?.slice(11).split('; ').find((s) => s.startsWith(`${me} `))?.match(/ (\d+) wins? here(?:, (no set dropped|\d+ sets? dropped))?/);
+  if (week && Number(week[1]) > 0) said.push(`has ${week[1]} win${week[1] === '1' ? '' : 's'} here this week${week[2] === 'no set dropped' ? ' without dropping a set' : week[2] ? ` (${week[2]})` : ''}`);
+  const beat = line(new RegExp(`^${esc(me)}( \\(#\\d+\\))?: beat `))?.match(/: beat (.+?) in the last six weeks/)?.[1]?.split(', ')[0]?.match(/^(.+?)( \(#\d+\))?$/);
+  if (beat) said.push(`beat ${shortName(beat[1])}${beat[2] ?? ''} inside six weeks`);
+  const h2h = line(/^Head to head on file: /)?.match(new RegExp(`: ${esc(m.a)} (\\d+), ${esc(m.b)} (\\d+)`));
+  const mineH = h2h ? Number(c.side === 'a' ? h2h[1] : h2h[2]) : 0; const theirH = h2h ? Number(c.side === 'a' ? h2h[2] : h2h[1]) : 0;
+  if (h2h && mineH > theirH) said.push(`leads the head to head ${mineH}-${theirH}`);
+  // What weighs on the opponent on the day: a heavy week, a layoff, a retirement.
+  const drag = why.map((w) => w.match(new RegExp(`^${esc(opp)} (has played \\d+ match(?:es)? in the last week|has not played in \\d+ days|retired from the last match)`))?.[1]).find(Boolean);
+  const angle = `${said.length ? `${sm} ${listed(said.slice(0, 3))}` : `${sm} is the research's side at ${pct(c.share)} with the price blended in`}${drag ? `; ${so} ${drag}` : ''}.`;
+  return { surface, lines, edge, angle };
 }
 
 const matchOf = (lean) => ({ matchId: lean.matchId, tour: lean.tour, event: lean.event ?? null, round: lean.round ?? null, commenceMs: lean.commenceMs, a: lean.a, b: lean.b });
@@ -203,7 +224,7 @@ const optionsOf = (lean) => {
   return [lean.main, ...(lean.sideOptions ?? []), ...(lean.setBetting ?? [])]
     .filter((o) => o && o.side === lean.side && PIECE_MARKETS.includes(o.market) && Number.isFinite(o.american) && Number.isFinite(o.prob) && Number.isFinite(o.edge) && o.prob >= CALL_MIN_PROB && o.edge >= CALL_MIN_EDGE)
     .filter((o) => { const k = `${o.market}|${o.point}|${o.side}`; if (seen.has(k)) return false; seen.add(k); return true; })
-    .map((o) => ({ ...o, match: matchOf(lean), why: lean.why ?? [], notes: tourNotes(lean, o) }));
+    .map((o) => ({ ...o, match: matchOf(lean), why: lean.why ?? [], brief: tourBrief(lean, o) }));
 };
 
 /** A leg as the call keeps it: what the card says and what grading needs, nothing of the book's full quote list. */
@@ -212,7 +233,7 @@ const slim = (l, extra = {}) => ({
   short: l.short, label: l.label ?? null, prob: l.prob, american: extra.american ?? l.american, book: extra.book ?? l.book ?? null,
   link: linkOk(extra.link ?? l.link) ? (extra.link ?? l.link) : null, why: (l.why ?? []).slice(0, l.deep ? 5 : 1).map((w) => trim(w, l.deep ? 260 : 180)),
   ...(l.deep ? { deep: true, find: l.find ?? null } : {}),
-  notes: (l.notes ?? []).slice(0, 8).map(([k, v]) => [trim(k, 20), trim(v, 280)]),
+  brief: l.brief ? { surface: l.brief.surface ?? null, lines: trim(l.brief.lines, 120), edge: trim(l.brief.edge, 320), angle: trim(l.brief.angle, 320) } : null,
 });
 
 /**
@@ -232,7 +253,7 @@ export function lowerCalls(board, { tomorrow, after = 0 } = {}) {
     const leg = {
       match: { matchId: lowerLegId(m.id), tour: m.tour, event: m.comp ?? null, round: null, commenceMs: m.start, a: m.a, b: m.b },
       market: 'ml', side: c.side, point: null, sideWord: null, short: `${c.name} ML`, label: null, prob: c.share, edge: c.edge, american: c.american, book: 'FanDuel', bookId: 'fanduel', link,
-      quotes: [{ bookId: 'fanduel', book: 'FanDuel', american: c.american, link }], why, deep: true, find: c.find ?? null, notes: lowerNotes(m, c),
+      quotes: [{ bookId: 'fanduel', book: 'FanDuel', american: c.american, link }], why, deep: true, find: c.find ?? null, brief: lowerBrief(m, c),
     };
     if (c.american > STRAIGHT_MIN) straights.push({ kind: 'straight', legs: [slim(leg)], prob: c.share, units: LOWER_UNITS, american: c.american, book: 'FanDuel', link });
     else pieces.push({ matchId: leg.match.matchId, prob: c.share, leg });
@@ -246,7 +267,9 @@ export function callOf(lean) {
   if (!opts.length) return null;
   const straight = opts.filter((o) => o.american > STRAIGHT_MIN).sort((x, y) => room(y) - room(x))[0];
   if (straight) {
-    return { kind: 'straight', legs: [slim(straight)], prob: straight.prob, units: Math.min(STRAIGHT_MAX_UNITS, suggestedUnits({ prob: straight.prob })), american: straight.american, book: straight.book ?? null, link: linkOk(straight.link) ? straight.link : null };
+    // The template's parlay leg: the likeliest other piece on the same side, likelier than the play itself.
+    const second = opts.filter((o) => o !== straight && o.prob > straight.prob && o.prob >= ALT_MIN_PROB).sort((x, y) => y.prob - x.prob)[0];
+    return { kind: 'straight', ...(second ? { alt: { short: second.short, american: second.american, book: second.book ?? null } } : {}), legs: [slim(straight)], prob: straight.prob, units: Math.min(STRAIGHT_MAX_UNITS, suggestedUnits({ prob: straight.prob })), american: straight.american, book: straight.book ?? null, link: linkOk(straight.link) ? straight.link : null };
   }
   const piece = [...opts].sort((x, y) => y.prob - x.prob)[0];
   return { kind: 'piece', leg: piece, prob: piece.prob };
@@ -303,29 +326,33 @@ export function pregameSlate(leans, { tomorrow, matchesTomorrow = 0, lower = nul
   return { date: tomorrow, matches: matchesTomorrow + lowerMatches, calls, units: round2(units), ...(sameDay ? { sameDay: true } : {}) };
 }
 
-/** A call's labelled lines, at most `max` of them: "**Edge** 53% to win vs 47% priced". A call kept from before the lines has its first reason. */
-const noteLines = (l, max) => ((l.notes ?? []).length ? l.notes.slice(0, max).map(([k, v]) => `**${md(k)}** ${mdLong(v)}`) : l.why?.[0] ? [`**Why** ${mdLong(l.why[0])}`] : []);
 const versus = (l) => (l.side === 'b' ? l.match.a : l.match.b);
+const picked = (l) => (l.side === 'b' ? l.match.b : l.match.a);
+const priceOf = (a) => `(${fmt(a)})`;
+/** The template's head for a leg: "🎾 Jannik Sinner vs. Alex de Minaur | Indoor Hard | Mon 1:00 PM ET", the leaned player first. */
+const headOf = (l, mark = '🎾') => `**${mark} ${md(picked(l))} vs. ${md(versus(l))}${l.brief?.surface ? ` | ${titled(l.brief.surface)}` : ''} | ${tipWords(l.match.commenceMs)}**`;
+/** The Edge and Angle sentences (the Angle goes first when a long slate has room for one); a call kept from before them has its first reason. */
+const sentences = (l, full) => (l.brief
+  ? [`• **Edge:** ${mdLong(l.brief.edge)}`, ...(full && l.brief.angle ? [`• **Angle:** ${mdLong(l.brief.angle)}`] : [])]
+  : l.why?.[0] ? [`• **Edge:** ${mdLong(l.why[0])}`] : []);
 
-/** A straight: the play, the match, when and where, then its lines. */
-function straightBlock(c, max) {
-  const l = c.legs[0]; const m = l.match;
+/** A straight, as the owner's template: the match, the lines, the edge, the angle, the play, and the match's parlay leg when it has one. */
+function straightBlock(c, full) {
+  const l = c.legs[0];
   return [
-    `**${c.n} · ${md(l.short)} · ${fmt(l.american)} · ${unitsOf(c.units)}**`,
-    `vs ${md(versus(l))}${m.event ? ` · ${md(m.event)}` : ''}`,
-    `${tipWords(m.commenceMs)} · ${md(l.book)}${l.link ? ` · [Bet it](${l.link})` : ''}`,
-    ...noteLines(l, max),
+    headOf(l),
+    ...(l.brief?.lines ? [`📊 **Lines:** ${md(l.brief.lines)}`] : []),
+    ...sentences(l, full),
+    `✅ **Play:** ${md(l.short)} ${priceOf(l.american)} · ${unitsOf(c.units)} · ${l.link ? `[${md(l.book)}](${l.link})` : md(l.book)}`,
+    ...(c.alt ? [`🔒 **Parlay Leg:** ${md(c.alt.short)} ${priceOf(c.alt.american)}`] : []),
   ];
 }
 
-/** A parlay: the price and the book, each leg on its own line with its match and time, the edge, then each leg's first telling line. */
-function parlayBlock(c, max) {
+/** A parlay: each leg as its own match with its edge, then the play: the legs together at the one book. */
+function parlayBlock(c, full) {
   return [
-    `**${c.n} · Parlay · ${fmt(c.american)} · ${unitsOf(c.units)}**`,
-    `${c.legs.length} legs at ${md(c.book)}`,
-    ...c.legs.map((l) => `▸ ${md(l.short)} ${fmt(l.american)} · vs ${md(versus(l))} · ${tipWords(l.match.commenceMs)}`),
-    `**Edge** ${pct(c.prob)} to land vs ${pct(impliedOf(c.american))} priced · legs ${c.legs.map((l) => pct(l.prob)).join(', ')}`,
-    ...(max > 1 ? c.legs.flatMap((l) => { const n = (l.notes ?? []).find(([k]) => k !== 'Edge'); return n ? [`**${md(shortName(l.side === 'b' ? l.match.b : l.match.a))}** ${mdLong(n[1])}`] : []; }) : []),
+    ...c.legs.flatMap((l) => [headOf(l), ...sentences(l, false).slice(0, full ? 1 : 0), `🔒 **Parlay Leg:** ${md(l.short)} ${priceOf(l.american)}`, '']),
+    `✅ **Play:** Parlay · ${c.legs.map((l) => md(shortName(picked(l)) + l.short.slice(picked(l).length))).join(' + ')} ${priceOf(c.american)} · ${unitsOf(c.units)} · ${md(c.book)}`,
   ];
 }
 
@@ -336,9 +363,9 @@ export function pregameMessage(slate, { role = null } = {}) {
   const when = slate.sameDay ? 'Today' : 'Tomorrow';
   const n = slate.calls.length;
   const head = `**${n} lean${n === 1 ? '' : 's'} · ${round2(slate.units)}u** for ${slate.sameDay ? 'today' : 'tomorrow'}. Pre-game, not live. Results post to tennis-results.`;
-  // Every line that fits: a long slate drops each call's last lines before it is cut short.
-  const body = (max) => [head, '', ...slate.calls.flatMap((c) => [...(c.kind === 'parlay' ? parlayBlock(c, max) : straightBlock(c, max)), ''])].join('\n').trim();
-  const description = ([8, 6, 5, 4, 3, 2, 1].map(body).find((d) => d.length <= 3900) ?? body(1)).slice(0, 4000);
+  // Every line that fits: a slate too long for one message drops each call's Angle before it is cut short.
+  const body = (full) => [head, '', ...slate.calls.flatMap((c) => [...(c.kind === 'parlay' ? parlayBlock(c, full) : straightBlock(c, full)), ''])].join('\n').trim();
+  const description = ([true, false].map(body).find((d) => d.length <= 3900) ?? body(false)).slice(0, 4000);
   const payload = {
     content: role ? `<@&${role}> ${when.toLowerCase()}'s tennis leans are up` : `${when}'s tennis leans are up`,
     allowed_mentions: role ? mayPing(`&${role}`) : { parse: [] },

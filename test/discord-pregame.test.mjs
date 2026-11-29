@@ -5,6 +5,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { linesOf } from '../worker/src/tennis-leans.js';
 import { callOf, pregameSlate, pregameMessage, gradeEntry, runPregame, pregameStatus, PREGAME_LEDGER_KEY, STRAIGHT_MIN, PARLAY_TARGET, MAX_UNITS, dayLabel } from '../worker/src/discord-pregame.js';
 
 const HOOK = 'https://discord.com/api/webhooks/823456789012345678/pregameDEF_ghi-jklMNOpqrSTUvwxYZ0123456789abcdefghijklmnopqrstuvwxyzABCDEF';
@@ -103,46 +104,70 @@ test('a thin read and a lean on another day are not calls', () => {
   assert.equal(pregameSlate(leans, { tomorrow: TOMORROW, matchesTomorrow: 4 }).calls.length, 0);
 });
 
-test('the message tags the members, says it is for tomorrow, and gives each call a short head and labelled lines', () => {
+test('the card is the owner\'s template: the match and surface, the lines, an edge and an angle, the play, the parlay leg', () => {
   const why = ['Taylor Fritz 70% to win by the read: the model\'s own 74%, the market\'s 64%, blended',
     'Form: Taylor Fritz: 7-3 in the last 10, +2.1 games a match, 3 straight-set wins; Jessica Pegula: 4-6 in the last 10, -0.8 games a match',
     'Style on hard: Taylor Fritz a big server, Jessica Pegula a baseliner; surface Elo gives Taylor Fritz 64%',
     'Taylor Fritz\'s game (big server) fits a hard court better than Jessica Pegula\'s (baseliner)',
     'DraftKings has it at -150, which asks for 60%; the read gives 70%, 10 points of room', 'Played straight: -150 pays enough alone, 1.5u at 70%'];
-  const slate = pregameSlate([lean({ why, pModel: 0.74, opponentFlags: ['fatigue'], main: opt({ american: -150, prob: 0.7, edge: 0.05, quotes: [quote(-150)] }) })], { tomorrow: TOMORROW, matchesTomorrow: 4 });
+  const firstSet = opt({ market: 'set1_ml', short: 'Taylor Fritz 1st set', prob: 0.78, edge: 0.04, american: -260, quotes: [quote(-260)] });
+  const full = lean({ why, pModel: 0.74, opponentFlags: ['fatigue'], surface: 'hard', hold: { a: 0.884, b: 0.791 }, lines: { ml: -150, spread: { point: -3.5, american: -115 }, total: 22.5 },
+    main: opt({ american: -150, prob: 0.7, edge: 0.05, quotes: [quote(-150)] }), sideOptions: [firstSet] });
+  const slate = pregameSlate([full], { tomorrow: TOMORROW, matchesTomorrow: 4 });
   const { payload } = pregameMessage(slate, { role: ROLE });
   assert.match(payload.content, new RegExp(`<@&${ROLE}> tomorrow's tennis leans are up`));
   assert.deepEqual(payload.allowed_mentions.roles, [ROLE]);
   assert.match(payload.embeds[0].title, /Tomorrow's tennis leans · Sunday, November 29/);
-  const lines = payload.embeds[0].description.split('\n');
-  assert.equal(lines[0], '**1 lean · 1.5u** for tomorrow. Pre-game, not live. Results post to tennis-results.');
-  // The head: the play, the match, when and where to bet it.
-  assert.equal(lines[2], '**1 · Taylor Fritz ML · −150 · 1.5u**');
-  assert.equal(lines[3], 'vs Jessica Pegula · Paris');
-  assert.equal(lines[4], 'Sun 1:00 PM ET · DraftKings · [Bet it](https://sportsbook.draftkings.com/bet)');
-  // The lines: the edge, the play styles, the form, the matchup, each short.
-  assert.equal(lines[5], '**Edge** 70% to land vs 60% priced · the model alone 74%');
-  assert.equal(lines[6], '**Styles** T. Fritz big server vs J. Pegula baseliner · hard · surface Elo T. Fritz 64%');
-  assert.equal(lines[7], '**Form** T. Fritz 7-3 L10, +2.1 games/match, 3 straight-set wins · J. Pegula 4-6 L10, -0.8 games/match');
-  assert.equal(lines[8], '**Matchup** T. Fritz\'s game \\(big server\\) fits a hard court better than J. Pegula\'s \\(baseliner\\) · J. Pegula flagged for fatigue');
-  assert.equal(lines.length, 9);
+  assert.deepEqual(payload.embeds[0].description.split('\n'), [
+    '**1 lean · 1.5u** for tomorrow. Pre-game, not live. Results post to tennis-results.',
+    '',
+    '**🎾 Taylor Fritz vs. Jessica Pegula | Hard | Sun 1:00 PM ET**',
+    String.raw`📊 **Lines:** ML −150 \| Spread: −3.5 \(−115\) \| Total: 22.5`,
+    '• **Edge:** T. Fritz\'s big-serve game fits a hard court better than J. Pegula\'s baseline game, and T. Fritz projects to hold 88.4% of service games to J. Pegula\'s 79.1%.',
+    String.raw`• **Angle:** T. Fritz is 7-3 in the last 10 \(+2.1 games a match\); J. Pegula is 4-6 \(−0.8\) and flagged for fatigue; surface Elo makes it T. Fritz 64%.`,
+    '✅ **Play:** Taylor Fritz ML (−150) · 1.5u · [DraftKings](https://sportsbook.draftkings.com/bet)',
+    '🔒 **Parlay Leg:** Taylor Fritz 1st set (−260)',
+  ]);
   assert.ok(!/\*\*(Who|What|When|Where|Why):\*\*/.test(payload.embeds[0].description), 'no who, what, when, where, why bullets');
   assert.match(payload.embeds[0].footer.text, /Pre-game, not live/);
+
+  // A read with little on file: no lines row, no surface, no parlay leg, and never a blank filled in.
+  const bare = pregameMessage(pregameSlate([lean()], { tomorrow: TOMORROW, matchesTomorrow: 4 }), { role: null }).payload.embeds[0].description;
+  assert.deepEqual(bare.split('\n').slice(2), [
+    '**🎾 Taylor Fritz vs. Jessica Pegula | Sun 1:00 PM ET**',
+    '• **Edge:** The read makes Taylor Fritz ML 66% to land against a price asking 64%.',
+    '• **Angle:** 66% by the read, 64% asked by the price.',
+    '✅ **Play:** Taylor Fritz ML (−180) · 1u · [DraftKings](https://sportsbook.draftkings.com/bet)',
+  ]);
+  assert.ok(!/undefined|null|NaN/.test(bare));
 });
 
-test('a parlay is its legs one a line, the edge, and a line on each leg; a long slate drops lines before it is cut', () => {
+test('the lines row is the lean side\'s moneyline, and the spread and total nearest even money', () => {
+  const leg = (market, side, point, american, implied) => ({ market, side, point, implied, quotes: [quote(american)] });
+  const legs = [leg('ml', 'a', null, -150, 0.6), leg('ml', 'b', null, 125, 0.444),
+    leg('games_spread', 'a', -2.5, -160, 0.615), leg('games_spread', 'a', -3.5, -115, 0.535), leg('games_spread', 'a', -4.5, 120, 0.455), leg('games_spread', 'b', 3.5, -105, 0.512),
+    leg('games_total', null, 21.5, -140, 0.583), leg('games_total', null, 22.5, -110, 0.524), leg('games_total', null, 23.5, 125, 0.444)];
+  assert.deepEqual(linesOf(legs, 'a'), { ml: -150, spread: { point: -3.5, american: -115 }, total: 22.5 });
+  assert.deepEqual(linesOf(legs, 'b'), { ml: 125, spread: { point: 3.5, american: -105 }, total: 22.5 });
+  assert.deepEqual(linesOf([leg('ml', 'a', null, -150, 0.6)], 'a'), { ml: -150, spread: null, total: null });
+});
+
+test('a parlay is each leg as its own match with its edge, then the play; a long slate drops the angles before it is cut', () => {
   const styled = (i) => { const l = pieceLean(i); return { ...l, why: [`Player ${i} 80% to win by the read`, `Style on hard: Player ${i} a complete player, Opp ${i} a returner`] }; };
   const slate = pregameSlate([styled(1), styled(2), styled(3)], { tomorrow: TOMORROW, matchesTomorrow: 4 });
   const text = pregameMessage(slate, { role: ROLE }).payload.embeds[0].description;
-  assert.match(text, /\*\*1 · Parlay · \+174 · 1u\*\*\n3 legs at DraftKings\n▸ Player 1 ML −250 · vs Opp 1 · Sun 1:00 PM ET\n/);
-  assert.match(text, /\*\*Edge\*\* 51% to land vs 36% priced · legs 80%, 80%, 80%/);
-  assert.match(text, /\*\*P\. 1\*\* P\. 1 complete player vs O\. 1 returner · hard/);
-  // Six calls with every line long: the card still fits Discord's limit, each call whole.
-  const long = Array.from({ length: 6 }, (_, i) => ({ kind: 'straight', n: i + 1, units: 0.5, american: -150, book: 'FanDuel', prob: 0.6, legs: [{ matchId: `lower:${i}`, match: { a: `Player Number${i}`, b: `Opponent Number${i}`, event: 'ITF M15 Somewhere', commenceMs: TIP }, market: 'ml', side: 'a', short: `Player Number${i} ML`, american: -150, book: 'FanDuel', prob: 0.6, link: null, why: [], notes: Array.from({ length: 8 }, (_, k) => [`Label${k}`, 'x'.repeat(270)]) }] }));
+  assert.ok(text.includes(['**🎾 Player 1 vs. Opp 1 | Hard | Sun 1:00 PM ET**', String.raw`• **Edge:** Hard: P. 1 \(complete player\) against O. 1 \(returner\).`, '🔒 **Parlay Leg:** Player 1 ML (−250)', ''].join('\n')), text);
+  assert.ok(text.endsWith('✅ **Play:** Parlay · P. 1 ML + P. 2 ML + P. 3 ML (+174) · 1u · DraftKings'), text);
+  assert.equal(text.match(/✅/g).length, 1, 'one play: the legs together');
+  // Six calls with long sentences: the card still fits Discord's limit, each call whole, the angles left out.
+  const long = Array.from({ length: 6 }, (_, i) => ({ kind: 'straight', n: i + 1, units: 0.5, american: -150, book: 'FanDuel', prob: 0.6, legs: [{ matchId: `lower:${i}`, match: { a: `Player Number${i}`, b: `Opponent Number${i}`, event: 'ITF M15 Somewhere', commenceMs: TIP }, market: 'ml', side: 'a', short: `Player Number${i} ML`, american: -150, book: 'FanDuel', prob: 0.6, link: null, why: [], brief: { surface: 'clay', lines: 'ML −150', edge: 'e'.repeat(300), angle: 'g'.repeat(300) } }] }));
   const packed = pregameMessage({ date: TOMORROW, calls: long, units: 3 }).payload.embeds[0].description;
   assert.ok(packed.length <= 3900, `fits: ${packed.length}`);
-  for (let i = 1; i <= 6; i++) assert.match(packed, new RegExp(`\\*\\*${i} · Player Number${i - 1} ML`));
-  assert.match(packed, /\*\*Label0\*\*/);
+  for (let i = 0; i < 6; i++) assert.ok(packed.includes(`✅ **Play:** Player Number${i} ML (−150) · 0.5u · FanDuel`));
+  assert.match(packed, /\*\*Edge:\*\* e{300}/);
+  assert.doesNotMatch(packed, /\*\*Angle:\*\*/);
+  // With room, the angles are there.
+  assert.match(pregameMessage({ date: TOMORROW, calls: long.slice(0, 2), units: 1 }).payload.embeds[0].description, /\*\*Angle:\*\* g{300}/);
 });
 
 test('a parlay loses on any losing leg and wins on all of them, paying its price', () => {
@@ -231,15 +256,13 @@ test('the researched leans below the tours are calls: an edge or a missed price 
   assert.equal(slate.matches, 10, 'the board\'s six matches tomorrow count toward the slate\'s size');
   assert.ok(slate.calls.every((c) => c.kind !== 'straight' || c.american > STRAIGHT_MIN));
   const text = pregameMessage(slate, { role: ROLE }).payload.embeds[0].description;
-  // The card: the head, then the research in short lines (worker/src/tennis-lower.js researchWhy is where they are read from).
-  assert.match(text, /\*\*2 · A One ML · −150 · 0\.5u\*\*\nvs B Two · ITF M15 Monastir TUN\nSun 1:00 PM ET · FanDuel · \[Bet it\]\(https:\/\/sportsbook\.fanduel\.com\/[^)]+\)\n/);
-  assert.match(text, /\*\*Edge\*\* 66% to win vs 60% priced · the research alone 75%\n/);
-  assert.match(text, /\*\*Matchup\*\* clay rating 1400 v 1400\n/);
-  assert.match(text, /\*\*Form\*\* A One 7-3 L10, 6-2 clay · B Two 4-6 L10, 6-2 clay\n/);
-  assert.match(text, /\*\*This week\*\* A One 2 wins, no set dropped · B Two last played 3 days ago\n/);
-  assert.match(text, /\*\*Best wins\*\* G\. Win \\\(#250\\\)/);
-  assert.match(text, /\*\*Edge\*\* \d+% to win vs \d+% priced · the research alone 50% · a missed price/);
-  assert.ok(!/\*\*(Who|What|When|Where|Why):\*\*|latest first|in the last six weeks/.test(text), 'the long lines are gone');
+  // The card: the template, its sentences made from the research's own lines (worker/src/tennis-lower.js researchWhy).
+  assert.ok(text.includes(['**🎾 A One vs. B Two | Clay | Sun 1:00 PM ET**', '📊 **Lines:** ML −150',
+    '• **Edge:** Clay rating 1400 to 1400: the research makes A One 75%, and the price asks 60%.',
+    String.raw`• **Angle:** A One is 7-3 in the last 10 \(6-2 on clay\), has 2 wins here this week without dropping a set and beat G. Win \(#250\) inside six weeks.`,
+    '✅ **Play:** A One ML (−150) · 0.5u · [FanDuel](https://sportsbook.fanduel.com/addToBetslip?marketId=m1&selectionId=1a)'].join('\n')), text);
+  assert.ok(text.includes('• **Edge:** A missed price: clay rating 1400 to 1400, and the research has C Three at 50% where the price asks 29%.'), text);
+  assert.ok(!/\*\*(Who|What|When|Where|Why):\*\*|latest first|big server|baseliner/.test(text), 'no bullets from the first card, and no style claimed below the tours');
   assert.ok(!/workers\.dev/.test(text));
   // With no board, or a board with nothing researched, the slate is the tours' alone.
   assert.equal(pregameSlate([lean()], { tomorrow: TOMORROW, matchesTomorrow: 4 }).calls.length, 1);

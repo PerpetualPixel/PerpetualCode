@@ -108,6 +108,20 @@ function legView(leg) {
 }
 
 /**
+ * The match's board in three numbers, for a card's lines row: the lean
+ * side's moneyline, its game spread nearest even money, and the total
+ * games line nearest even money. Null where the board has none.
+ */
+export function linesOf(legs, side) {
+  const even = (l) => Math.abs((l.implied ?? 0.5) - 0.524);
+  const nearest = (ls) => [...ls].filter((l) => bestQuote(l)).sort((x, y) => even(x) - even(y))[0] ?? null;
+  const ml = nearest((legs ?? []).filter((l) => l.market === 'ml' && l.side === side));
+  const spread = nearest((legs ?? []).filter((l) => l.market === 'games_spread' && l.side === side && Number.isFinite(l.point)));
+  const total = nearest((legs ?? []).filter((l) => l.market === 'games_total' && Number.isFinite(l.point)));
+  return { ml: ml ? bestQuote(ml).american : null, spread: spread ? { point: spread.point, american: bestQuote(spread).american } : null, total: total ? total.point : null };
+}
+
+/**
  * The lean on one match from its priced legs, or null when nothing on it
  * is worth a bet. `read` is the match read's summary: {pMarket, pModel,
  * pFinal} as player A's share, `thin` when a serve profile was missing,
@@ -153,6 +167,8 @@ export function leanFor(legs, { read = {} } = {}) {
     side, name: main.name ?? null, opponent: main.opponent ?? null, confidence: main.prob, how, units, conviction, thin,
     // Played straight, the price to take it at stops at the straight floor: shorter than that it is a parlay piece.
     howText: howText(main, how, units), main: { ...legView(main), playable: how === 'straight' ? Math.max(legView(main).playable, STRAIGHT_FLOOR) : legView(main).playable }, alternates, also, setBetting, why,
+    // For the pre-game card (worker/src/discord-pregame.js): the board's lines, each player's projected hold, the surface.
+    lines: side ? linesOf(legs, side) : null, hold: read.hold ?? null, surface: read.surface ?? null,
     sideOptions: sides.map(legView), opponentFlags: main.opponentFlags ?? [], pMarket: read.pMarket ?? null, pModel: read.pModel ?? null, pFinal: read.pFinal ?? null,
   };
 }

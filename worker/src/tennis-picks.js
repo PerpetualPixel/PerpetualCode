@@ -63,6 +63,7 @@ import { TENNIS_FANDUEL_KEY, fanduelEventFor, fanduelFeedEvent, withFanduel } fr
 import { leanFor, propFor, sortLeans, pairSuggestions, LEAN_MIN_PROB, LEAN_MIN_EDGE, STRAIGHT_FLOOR, CONVICTION_PROB, CONVICTION_EDGE } from './tennis-leans.js';
 import { suggestedUnits } from '../../docs/trends.js';
 import { getTennisLower } from './tennis-lower.js';
+import { holdProb } from './tennis-live-model.js';
 
 export { surfaceOf, setDone };
 
@@ -626,7 +627,7 @@ export async function runTennisTick(env, ctx, now = Date.now(), { deps = {} } = 
     const matchLegs = builderLegs(m, { dist, board, deep, pFinal, flags, context, consistency: (player, market, line) => consistency(player, market, line, m.tour), aces: { a: aceA ? { counts: aceA, rates: ratesA } : null, b: aceB ? { counts: aceB, rates: ratesB } : null } });
     builder.matches.push({ id, tour: m.tour, event: m.eventName, round: m.round, commenceMs: Date.parse(m.date), a: m.a.name, b: m.b.name, pFinal, flags });
     builder.legs.push(...matchLegs);
-    const lean = leanFor(matchLegs, { read: { pMarket, pModel, pFinal, thin, thinNames: thinNames.join(' and ') } });
+    const lean = leanFor(matchLegs, { read: { pMarket, pModel, pFinal, thin, thinNames: thinNames.join(' and '), surface, hold: thin ? null : { a: Math.round(holdProb(pA) * 1000) / 1000, b: Math.round(holdProb(pB) * 1000) / 1000 } } });
     const prop = thin ? null : propFor(matchLegs);
     // Where no book prices the aces ladder, the old aces leg stands: the number the model clears at ACE_PROB, the price left to the user's book.
     const bareAce = thin || quotesOf(deep, 'player_aces').length ? null
