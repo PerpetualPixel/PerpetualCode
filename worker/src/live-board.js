@@ -27,6 +27,7 @@ import { gameReads } from './live-game.js';
 import { SOCCER_LIVE, LIVE_SPORT, isSoccer, LIVE_ON, liveDay } from './live-leagues.js';
 import { espnAbbr } from '../../docs/team-logos.js';
 import { BUILDER_GAME_LEGS } from '../../docs/live-builder.js';
+import { PICKEM_POWER } from '../../docs/trends.js';
 
 /** The box-score key each market settles on, per league. */
 export const LIVE_STAT = {
@@ -993,6 +994,79 @@ export function playSummary(slips, reads) {
 }
 
 /**
+ * Every book's version of a play (2026-11-29, the owner: "Show the best line but ensure you check and highlight all
+ * other sportsbooks we offer, to include Hard Rock, PrizePicks etc. The user should be able to easily see the other
+ * book links on the app and the Discord posting").
+ *
+ * A slip is built at one book, and until now only a book that built one of its own was offered beside it: an NFL slip,
+ * which takes a leg only where a book is priced out of line, was offered at that one book. Here the play's legs are
+ * looked for at every book the Live tab lists, in the game's last read of the odds:
+ *
+ *   - the same number on every leg: the book has the play, at its own price (the legs multiplied; a pick'em lineup
+ *     pays its table);
+ *   - a leg at a number near the play's (within NEAR_NUMBER of it, and one the player has not reached): the book has
+ *     it with that leg marked `differs`, so the reader is told which number is the book's. A number further off is
+ *     another bet, and is not offered as this one;
+ *   - a leg it has no such line for: the book is `notUp`, with the players it lacks.
+ *
+ * Returns {books, notUp}. `books` is in the order to show them: the same numbers first, the best price leading;
+ * then a near number; then a pick'em lineup, whose payout is not a price to rank against odds. Each is {bookId,
+ * book, american, decimal, pickem, multiple, differs, legs: [{player, stat, label, point, price, link, differs}]}.
+ * Nothing is read from the feed for this: the reads already ask every one of these books.
+ */
+export const PLAY_BOOKS = ['draftkings', 'fanduel', 'caesars', 'betmgm', 'hardrock', 'fanatics', 'bet365', 'betrivers', 'espnbet', 'prizepicks'];
+export const NEAR_NUMBER = 0.1;
+export function slipBooks(payload, tick, league, legs) {
+  const lower = (s) => String(s ?? '').toLowerCase();
+  const stats = LIVE_STAT[league] ?? {};
+  const want = (legs ?? []).map((l) => ({ player: l.player, stat: l.stat, label: l.label ?? LIVE_LABEL[l.stat] ?? l.stat, point: Number(l.point), key: `${lower(l.player)}|${l.stat}` }));
+  if (!want.length || want.some((w) => !Number.isFinite(w.point) || !w.stat)) return { books: [], notUp: [] };
+  const wanted = new Set(want.map((w) => w.key));
+  const box = new Map((tick?.box ?? []).map((p) => [lower(p.name), p]));
+  // book -> leg -> number -> the book's best price for it (a number can be in the main market and on the ladder).
+  const have = new Map();
+  for (const b of payload?.bookmakers ?? []) {
+    const id = bookIdFor(b.key) ?? b.key;
+    if (!PLAY_BOOKS.includes(id)) continue;
+    for (const m of b.markets ?? []) {
+      const stat = stats[m.key]; if (!stat) continue;
+      for (const o of m.outcomes ?? []) {
+        if (o.name !== 'Over' || !Number.isFinite(o.point) || !Number.isFinite(o.price)) continue;
+        const key = `${lower(o.description)}|${stat}`;
+        if (!wanted.has(key)) continue;
+        if (!have.has(id)) have.set(id, new Map());
+        const lines = have.get(id);
+        if (!lines.has(key)) lines.set(key, new Map());
+        const had = lines.get(key).get(o.point);
+        if (!had || o.price > had.price) lines.get(key).set(o.point, { price: o.price, link: o.link ?? null });
+      }
+    }
+  }
+  const books = []; const notUp = [];
+  for (const id of PLAY_BOOKS) {
+    const lines = have.get(id);
+    const name = SPORTSBOOKS[id]?.name ?? id;
+    const picked = want.map((w) => {
+      const byPoint = lines?.get(w.key);
+      if (!byPoint) return null;
+      const exact = byPoint.get(w.point);
+      if (exact) return { player: w.player, stat: w.stat, label: w.label, point: w.point, price: exact.price, link: exact.link, differs: false };
+      const current = num(boxValue(box.get(lower(w.player)), w.stat)) ?? 0;
+      const near = [...byPoint.entries()].filter(([pt]) => pt > current && Math.abs(pt - w.point) <= Math.abs(w.point) * NEAR_NUMBER)
+        .sort((a, c) => Math.abs(a[0] - w.point) - Math.abs(c[0] - w.point) || a[0] - c[0])[0];
+      return near ? { player: w.player, stat: w.stat, label: w.label, point: near[0], price: near[1].price, link: near[1].link, differs: true } : null;
+    });
+    const pickem = id === 'prizepicks';
+    const decimal = picked.every(Boolean) ? (pickem ? PICKEM_POWER[picked.length] ?? null : picked.reduce((d, l) => d * americanToDecimal(l.price), 1)) : null;
+    if (!Number.isFinite(decimal) || decimal <= 1) { notUp.push({ bookId: id, book: name, missing: want.filter((w, i) => !picked[i]).map((w) => w.player), has: picked.filter(Boolean).length }); continue; }
+    books.push({ bookId: id, book: name, pickem, decimal: Math.round(decimal * 10000) / 10000, american: pickem ? null : toAmerican(decimal), multiple: pickem ? decimal : null, differs: picked.some((l) => l.differs), legs: picked });
+  }
+  const rank = (b) => (b.pickem ? 2 : b.differs ? 1 : 0);
+  books.sort((a, c) => rank(a) - rank(c) || c.decimal - a.decimal);
+  return { books, notUp };
+}
+
+/**
  * Every live line one book has up for a game, for the custom parlay
  * (docs/live-builder.js; 2026-11-26, the owner: "show all legs. Not just
  * good pacing legs"): each Over on a player in the box that he has not
@@ -1072,7 +1146,8 @@ export async function getLiveBoard(env, now = Date.now(), { ctx = null, legsBook
     // A blowout withholds the game's plays: no slips and no game reads while the lead is past the time left.
     const blowout = blowoutRisk(tick, league);
     const withheld = Boolean(blowout?.blowout);
-    const slipList = plays && !withheld ? refreshSlips(plays.slips, tick, league) : [];
+    // Each slip with every book's version of it (slipBooks), from this read of the odds: the card lists them under the best price.
+    const slipList = plays && !withheld ? refreshSlips(plays.slips, tick, league).map((sl) => (tick?.state === 'in' && payload?.bookmakers ? { ...sl, ...slipBooks(payload, tick, league, sl.legs) } : sl)) : [];
     const reads = withheld ? [] : game;
     out.push({
       play: playSummary(slipList, reads),

@@ -27,7 +27,7 @@ import { sortTrends, sortQuotes, bestQuote, attachSeries, hitFlags, nflWeek, leg
 import { enhanceSelect } from './custom-select.js';
 import { BUILD_INFO } from './version.js';
 import { safeUrl } from './safe-url.js';
-import { hardRockCombined, prizePicksCombined, phoneSlipLink, isPhone, pickText, withState, needsState, cleanState, US_STATES, opensInBrowser, stateSite, isFanduelBare } from './book-links.js';
+import { hardRockCombined, prizePicksCombined, combinedSlipLink, phoneSlipLink, isPhone, pickText, withState, needsState, cleanState, US_STATES, opensInBrowser, stateSite, isFanduelBare } from './book-links.js';
 import { groupLiveSlips, slipNumbers, parseLiveHash } from './live-slips.js';
 import { boardLegs, builderView, toggleLeg, sortBoard, BOARD_SORTS, BUILDER_MAX_LEGS } from './live-builder.js';
 import { checkable as flagCheckable, nextFlagBatch, pickTicket, leftOutText, flaggedText, FLAG_ROUNDS, FLAG_TTL_MS } from './parlay-flags.js';
@@ -11330,49 +11330,6 @@ function parlayPriceOf(legs) {
   return dec ? { decimal: dec, american: decimalToAmerican(dec), priced: priced.length, unpriced: legs.length - priced.length } : null;
 }
 
-/** One link that adds every leg to the slip, where the book's deep link takes a list (DraftKings outcomes, FanDuel indexed pairs, Caesars selectionIds, Hard Rock selections, Fanatics legs); null for other books or when a leg has no link. */
-function combinedSlipLink(bookId, legLinks) {
-  const links = (legLinks ?? []).filter(Boolean);
-  if (!links.length || links.length !== (legLinks ?? []).length) return null;
-  try {
-    if (bookId === 'draftkings') {
-      const ids = links.map((u) => new URL(u).searchParams.get('outcomes')).filter(Boolean);
-      return ids.length === links.length ? `https://sportsbook.draftkings.com/?outcomes=${ids.map(encodeURIComponent).join('+')}` : null;
-    }
-    if (bookId === 'fanduel') {
-      // FanDuel's addToBetslip takes indexed pairs: marketId[0]/selectionId[0], marketId[1]/selectionId[1], …
-      const pairs = links.map((u) => { const q = new URL(u).searchParams; return [q.get('marketId'), q.get('selectionId')]; });
-      if (!pairs.every(([m, sel]) => m && sel)) return null;
-      // Literal brackets, the way FanDuel reads them (URLSearchParams would percent-encode them).
-      return `https://sportsbook.fanduel.com/addToBetslip?${pairs.map(([m, sel], i) => `marketId[${i}]=${encodeURIComponent(m)}&selectionId[${i}]=${encodeURIComponent(sel)}`).join('&')}`;
-    }
-    if (bookId === 'betmgm') {
-      // BetMGM's options list takes several fixture-market-option triplets joined by commas; type names the slip kind (Single, Multi).
-      const ids = links.map((u) => new URL(u.replace('{state}', 'nj')).searchParams.get('options')).filter(Boolean);
-      return ids.length === links.length ? `https://sports.{state}.betmgm.com/en/sports?options=${ids.join(',')}&type=Multi` : null;
-    }
-    // Hard Rock's slip link takes its selections joined by commas (docs/book-links.js); on a phone the tap turns it into the one its app opens.
-    if (bookId === 'hardrock') return hardRockCombined(links);
-    // PrizePicks' pick link takes a lineup's picks joined by commas (docs/book-links.js).
-    if (bookId === 'prizepicks') return prizePicksCombined(links);
-    if (bookId === 'fanatics') {
-      // Fanatics' share-a-bet link carries its legs as a list ({"legs": [{eventId, marketId, selectionId}]}): every leg's entry on one link.
-      const legs = [];
-      for (const u of links) { const one = JSON.parse(new URL(u).searchParams.get('deep_link_sub1') ?? 'null'); if (!Array.isArray(one?.legs) || !one.legs.length) return null; legs.push(...one.legs); }
-      const first = new URL(links[0]);
-      first.searchParams.set('deep_link_sub1', JSON.stringify({ legs }));
-      return first.toString();
-    }
-    if (bookId === 'caesars') {
-      const first = new URL(links[0].replace('{state}', 'nj'));
-      const ids = links.map((u) => new URL(u.replace('{state}', 'nj')).searchParams.get('selectionIds')).filter(Boolean);
-      if (ids.length !== links.length) return null;
-      first.searchParams.set('selectionIds', ids.join(','));
-      return first.toString().replace('/us/nj/', '/us/{state}/');
-    }
-  } catch { return null; }
-  return null;
-}
 const parlayAllLink = (legs) => combinedSlipLink(parlayState.book, legs.map((l) => l.quote.link));
 /** The card's slip line when no one link fills the slip: per-leg links where the book posts them, else the book itself to add the legs by hand. */
 function parlaySlipNote(book, legs) {
@@ -12449,7 +12406,8 @@ function persistLiveBooks() {
   }, 600);
 }
 /** The slips the user's books leave standing (all of them with no books chosen, or while "show all" is on). */
-const liveSlipsFor = (g) => { const all = g.slips?.list ?? []; return liveState.books.size && !liveState.showAll ? all.filter((s) => liveState.books.has(s.bookId)) : all; };
+// A play is at the reader's books when the book that built it is one of them, or any book that has it is (its `books`: every book's version).
+const liveSlipsFor = (g) => { const all = g.slips?.list ?? []; return liveState.books.size && !liveState.showAll ? all.filter((s) => liveState.books.has(s.bookId) || (s.books ?? []).some((b) => liveState.books.has(b.bookId))) : all; };
 /** The league toggles (2026-11-06): NBA, NFL and tennis, each on or off; the last one on stays on. */
 function liveLeaguePicker(all, { tennis = true } = {}) {
   // The custom parlay is on player props, which tennis has none of: its chip is left off there.
@@ -12599,32 +12557,88 @@ function liveGameReads(g) {
  * card with one button. "Add to sportsbook" opens a bubble of the books that have the bet, each with its own price;
  * a tap on one puts the slip on that book. A book that takes legs one at a time lists them there.
  */
+/**
+ * Every book under the best price, and a card that folds (2026-11-29, the owner: "Show the best line but ensure you check and highlight
+ * all other sportsbooks we offer, to include Hard Rock, PrizePicks etc. ... once a user clicks on the discord link, it should bring them
+ * straight to the app's live card and show all books available. In a condensed card format stacked on each other with their respective
+ * odds", and "ensure these live play cards are collapsible and expandable with one click").
+ *
+ * The card no longer hides its books behind a button. Under the legs the best price is one block with its own button, and every other
+ * book that has the play is a row beneath it with its price: a tap on a row is the slip at that book. A book whose number for a leg is
+ * not the play's says which; one that takes legs one at a time lists them; the books that do not have the play are named at the foot, so
+ * it is plain they were looked at. The books are the worker's (worker/src/live-board.js slipBooks: every book the Live tab lists, from the
+ * read on screen); a board from before that has only the books that built a slip.
+ *
+ * The card's head is a button: one click folds the card to that line, one opens it. A game's best play starts open and the rest folded;
+ * a play arrived at from a link starts open.
+ */
+function liveVersions(group) {
+  const s = group.lead;
+  if (Array.isArray(s.books) && s.books.length) return s.books;
+  return group.slips.map((x) => ({ bookId: x.bookId, book: x.book, american: x.american, decimal: x.decimal, pickem: false, multiple: null, differs: Boolean(x.differs), legs: x.legs.map((l) => ({ ...l, differs: Boolean(x.differs) && s.legs.find((m) => m.player === l.player && m.stat === l.stat)?.point !== l.point })) }));
+}
+const liveLastName = (name) => String(name ?? '').trim().split(/\s+/).at(-1) ?? '';
+const liveVersionPrice = (v) => (v.pickem ? `${v.multiple}x` : formatAmerican(v.american));
+/** How a book's slip is reached: {all} one link for the whole slip, else {legs} its legs one at a time, else {home} the book itself. */
+function liveVersionLinks(v) {
+  const all = v.legs.length === 1 ? (v.legs[0].link ?? null) : combinedSlipLink(v.bookId, v.legs.map((l) => l.link));
+  if (all) return { all };
+  const legs = v.legs.filter((l) => l.link);
+  return legs.length ? { legs } : { home: SPORTSBOOKS[v.bookId]?.url ?? null };
+}
+/** A book's row under the best price: its badge and name, what is different about it, its price, and the way to its slip. */
+function liveBookRow(v) {
+  const mine = liveState.books.size && liveState.books.has(v.bookId);
+  const to = liveVersionLinks(v);
+  const odd = v.legs.filter((l) => l.differs);
+  const notes = [
+    odd.length ? `<span class="live-book-diff">${esc(odd.map((l) => `${liveLastName(l.player)} is ${l.point}+ here`).join(', '))}</span>` : v.pickem ? `Pick'em · ${v.legs.length}-pick lineup, all More` : 'Same lines',
+    ...(to.legs ? ['one leg at a time'] : !to.all ? ['add the legs by hand'] : []),
+  ].join(' · ');
+  const inner = `${bookBadge(v.bookId, v.book, 'book-badge is-large')}<span class="live-book-name"><strong>${esc(v.book)}${mine ? ' <span class="live-mine">your book</span>' : ''}</strong><small>${notes}</small></span><b class="live-book-price">${esc(liveVersionPrice(v))}</b>`;
+  if (to.all) return `<a class="live-book" href="${escUrl(to.all)}" target="_blank" rel="noopener" data-live-add-go title="Add ${v.legs.length === 1 ? 'the leg' : `all ${v.legs.length} legs`} to your ${esc(v.book)} slip">${inner}<span class="live-book-go" aria-hidden="true">›</span></a>`;
+  if (to.legs) return `<div class="live-book is-legs">${inner}<span class="live-book-legs">${to.legs.map((l) => `<a href="${escUrl(l.link)}" target="_blank" rel="noopener" data-live-add-go>${esc(liveLastName(l.player))} ${esc(String(l.point))}+ ↗</a>`).join('')}</span></div>`;
+  return to.home ? `<a class="live-book" href="${escUrl(to.home)}" target="_blank" rel="noopener" data-live-add-go title="Open ${esc(v.book)} and add the legs by hand">${inner}<span class="live-book-go" aria-hidden="true">›</span></a>` : `<div class="live-book">${inner}</div>`;
+}
+/** The best price's block: the book, the price, and one button for the slip. */
+function liveBestBlock(v, n) {
+  const mine = liveState.books.size && liveState.books.has(v.bookId);
+  const to = liveVersionLinks(v);
+  const word = n === 1 ? 'the leg' : n === 2 ? 'both legs' : `all ${n} legs`;
+  const go = to.all ? `<a class="live-best-go" href="${escUrl(to.all)}" target="_blank" rel="noopener" data-live-add-go>Add ${word} at ${esc(v.book)} ↗</a>`
+    : to.legs ? `<p class="row-sub">${esc(v.book)} takes legs one at a time:</p><span class="live-book-legs">${to.legs.map((l) => `<a href="${escUrl(l.link)}" target="_blank" rel="noopener" data-live-add-go>${esc(liveLastName(l.player))} ${esc(String(l.point))}+ ↗</a>`).join('')}</span>`
+      : to.home ? `<a class="live-best-go" href="${escUrl(to.home)}" target="_blank" rel="noopener" data-live-add-go>Open ${esc(v.book)} ↗</a>` : '';
+  return `<div class="live-best"><div class="live-best-top">${bookBadge(v.bookId, v.book, 'book-badge is-large')}<span class="live-book-name"><strong>${esc(v.book)}</strong><small class="live-best-tag">Best price${mine ? ' · your book' : ''}</small></span><b class="live-best-price">${esc(liveVersionPrice(v))}</b></div>${go}</div>`;
+}
 function liveSlip(group, i, elapsed = null, gameId = '', onBets = null) {
   const s = group.lead;
-  const many = group.slips.length > 1;
+  const versions = liveVersions(group);
+  const best = versions[0] ?? null;
+  const rest = versions.slice(1);
+  const many = versions.length > 1;
   const done = s.legs.filter((l) => l.cleared).length;
   const shared = (s.shared ?? []).length;
   const newest = Math.max(0, ...group.slips.map((x) => Number(x.postedAt) || 0));
-  const key = `add:${gameId}:${group.key}`;
-  const choice = (x) => {
-    const all = combinedSlipLink(x.bookId, x.legs.map((l) => l.link));
-    const mine = liveState.books.size && liveState.books.has(x.bookId);
-    const inner = `<span class="live-add-name">${bookBadge(x.bookId, x.book, 'book-badge is-large')}<span>${esc(x.book)}${mine ? '<small class="live-mine">your book</small>' : ''}${x.differs ? `<small class="live-add-diff">${esc(slipNumbers(x))}</small>` : ''}</span></span><b>${esc(formatAmerican(x.american))}</b>`;
-    if (all) return `<a class="live-add-book" href="${escUrl(all)}" target="_blank" rel="noopener" data-live-add-go title="Add all ${x.legs.length} legs to your ${esc(x.book)} slip">${inner}</a>`;
-    const legs = x.legs.filter((l) => l.link);
-    const bookUrl = SPORTSBOOKS[x.bookId]?.url ?? null;
-    // A book with no one-link slip: its legs one at a time, or the book itself to add them by hand.
-    if (legs.length) return `<div class="live-add-book is-legs">${inner}<span class="live-add-legs">${esc(x.book)} takes legs one at a time: ${legs.map((l, n) => `<a href="${escUrl(l.link)}" target="_blank" rel="noopener" data-live-add-go>${esc(String(l.player).split(' ').at(-1))} ↗</a>`).join(' ')}</span></div>`;
-    return bookUrl ? `<a class="live-add-book" href="${escUrl(bookUrl)}" target="_blank" rel="noopener" data-live-add-go title="Open ${esc(x.book)} and add the legs by hand">${inner}</a>` : '';
-  };
-  const choices = group.slips.map(choice).filter(Boolean);
-  return `<div class="live-play ${i === 0 ? 'is-best' : ''}">
-    <div class="pick-bet-head"><span class="pick-bet-type">${i === 0 ? 'Best slip' : s.diversified ? 'Slip · different players' : 'Slip'} · ${s.legs.length} legs</span><span class="pick-bet-book">${many ? `<span class="live-add-count">${group.slips.length} books</span>` : `${bookBadge(s.bookId, s.book)}${esc(s.book)}`}</span><span class="pick-bet-price" title="${many ? `The best price, at ${esc(s.book)}` : ''}">${many ? '<small>best</small> ' : ''}${esc(formatAmerican(s.american))}</span>${postedTag(newest || s.postedAt)}${Number.isFinite(s.postedAmerican) && s.postedAmerican !== s.american ? `<span class="live-move" title="The slip's price when it was posted, and now">${esc(formatAmerican(s.postedAmerican))} → <b>${esc(formatAmerican(s.american))}</b></span>` : ''}${done ? `<span class="pick-result is-win">${done} of ${s.legs.length} cleared</span>` : ''}${shared && shared < s.legs.length ? `<span class="live-shared" title="${esc(s.shared.join(', '))}">${shared} shared with another slip</span>` : ''}</div>
-    <div class="live-legs">${s.legs.map((l) => liveLeg({ ...l, bookId: s.bookId, book: s.book, onSlips: onBets?.get(l.player) ?? 1 }, { elapsed, add: false, showBook: many })).join('')}</div>
-    ${choices.length ? `<div class="pick-bet-foot"><details class="live-add" data-live-details="${esc(key)}" ${liveState.open[key] ? 'open' : ''}>
-      <summary class="pick-bet-link" aria-label="Add to a sportsbook: choose which">Add to sportsbook <span class="live-add-caret" aria-hidden="true"></span></summary>
-      <div class="live-add-bubble" role="group" aria-label="Sportsbooks with this bet"><p class="row-sub">Pick your app. The slip opens there with ${s.legs.length === 1 ? 'the leg' : `all ${s.legs.length} legs`} on it.</p>${choices.join('')}</div>
-    </details></div>` : ''}
+  const key = `play:${gameId}:${group.key}`;
+  const open = liveState.open[key] ?? i === 0;
+  const notUp = Array.isArray(s.notUp) ? s.notUp : [];
+  const price = best ? liveVersionPrice(best) : formatAmerican(s.american);
+  const head = `<button type="button" class="pick-bet-head live-play-head" data-live-play="${esc(key)}" aria-expanded="${open}" title="Show or hide this play">
+      <span class="pick-bet-type">${i === 0 ? 'Best slip' : s.diversified ? 'Slip · different players' : 'Slip'} · ${s.legs.length} legs</span><span class="live-play-who">${esc(s.legs.map((l) => liveLastName(l.player)).join(' + '))}</span>
+      <span class="pick-bet-book">${many ? `<span class="live-add-count">${versions.length} books</span>` : best ? `${bookBadge(best.bookId, best.book)}${esc(best.book)}` : ''}</span><span class="pick-bet-price" title="${best ? `The best price, at ${esc(best.book)}` : ''}">${many ? '<small>best</small> ' : ''}${esc(price)}</span>${postedTag(newest || s.postedAt)}${Number.isFinite(s.postedAmerican) && s.postedAmerican !== s.american ? `<span class="live-move" title="The slip's price when it was posted, and now">${esc(formatAmerican(s.postedAmerican))} → <b>${esc(formatAmerican(s.american))}</b></span>` : ''}${done ? `<span class="pick-result is-win">${done} of ${s.legs.length} cleared</span>` : ''}${shared && shared < s.legs.length ? `<span class="live-shared" title="${esc(s.shared.join(', '))}">${shared} shared with another slip</span>` : ''}<span class="live-play-caret" aria-hidden="true"></span>
+    </button>`;
+  const books = best ? `<div class="live-books-stack" role="group" aria-label="Sportsbooks with this play">
+      ${liveBestBlock(best, s.legs.length)}
+      ${rest.length ? `<p class="live-books-also"><strong>Also up at ${rest.length} more book${rest.length === 1 ? '' : 's'}</strong><small>Tap one to add the slip</small></p>${rest.map(liveBookRow).join('')}` : ''}
+      ${notUp.length ? `<p class="live-books-not"><strong>Not up right now</strong> ${esc(notUp.map((n) => `${n.book}${n.has ? ` (no ${n.missing.map(liveLastName).join(', ')} line)` : ''}`).join(' · '))}</p>` : ''}
+      <p class="row-sub live-books-note">Prices are from the last read of the odds. Live prices move: look at the slip before you place it.</p>
+    </div>` : '';
+  return `<div class="live-play ${i === 0 ? 'is-best' : ''} ${open ? '' : 'is-collapsed'}">
+    ${head}
+    <div class="live-play-body">
+    <div class="live-legs">${s.legs.map((l) => liveLeg({ ...l, bookId: s.bookId, book: s.book, onSlips: onBets?.get(l.player) ?? 1 }, { elapsed, add: false, showBook: false })).join('')}</div>
+    ${books}
+    </div>
   </div>`;
 }
 
@@ -13105,7 +13119,7 @@ function openLiveFromHash() {
   if (!link) return false;
   if (LIVE_LEAGUES_DEFAULT.includes(link.league) && !liveState.leagues.has(link.league)) { liveState.leagues.add(link.league); saveJSON(LIVE_LEAGUES_KEY, [...liveState.leagues]); }
   liveState.open[`game:${link.gameId}`] = true;
-  liveState.open[`add:${link.gameId}:${link.key}`] = true;
+  liveState.open[`play:${link.gameId}:${link.key}`] = true;
   liveBuilder.on = false; // the slip a link names is on the slips view
   liveState.focus = { gameId: link.gameId, key: link.key, since: Date.now() };
   setActiveTab('live');
@@ -13115,13 +13129,12 @@ function liveFocusScroll() {
   const f = liveState.focus;
   if (!f || !el.liveBody) return;
   const esc1 = (v) => (window.CSS?.escape ? CSS.escape(v) : String(v).replace(/["\\]/g, '\\$&'));
-  const slip = el.liveBody.querySelector(`details[data-live-details="${esc1(`add:${f.gameId}:${f.key}`)}"]`);
+  const slip = el.liveBody.querySelector(`[data-live-play="${esc1(`play:${f.gameId}:${f.key}`)}"]`);
   const game = slip ? null : el.liveBody.querySelector(`[data-live-toggle="${esc1(f.gameId)}"]`);
   const target = slip?.closest('.live-play') ?? game?.closest('.live-game') ?? null;
   // Nothing drawn for it yet: the board may still be loading. Give up after a minute so a slip that is gone does not keep looking.
   if (!target) { if (liveState.data && Date.now() - f.since > 60e3) liveState.focus = null; return; }
   liveState.focus = null;
-  if (slip) slip.open = true;
   target.classList.add('is-focus');
   requestAnimationFrame(() => target.scrollIntoView({ behavior: 'smooth', block: slip ? 'center' : 'start' }));
 }
@@ -13179,6 +13192,16 @@ el.liveView?.addEventListener('click', (event) => {
   const tlWhy = event.target.closest('[data-tennis-live-why]');
   if (tlWhy) { const k = `tl:${tlWhy.dataset.tennisLiveWhy}`; liveState.open[k] = !liveState.open[k]; renderLive(); return; }
   // A folded section on a game card (the box score, the books posting): remembered, so the next refresh draws it the same way.
+  // A live play's head: one click folds the card to that line, one opens it. Done in place, so the page stays where it is.
+  const playHead = event.target.closest('[data-live-play]');
+  if (playHead) {
+    const card = playHead.closest('.live-play');
+    const nowOpen = card?.classList.contains('is-collapsed') ?? false;
+    card?.classList.toggle('is-collapsed', !nowOpen);
+    playHead.setAttribute('aria-expanded', String(nowOpen));
+    liveState.open[playHead.dataset.livePlay] = nowOpen;
+    return;
+  }
   // The "Add to sportsbook" bubble: shut after a book is picked, and by a tap anywhere outside it.
   const picked = event.target.closest('[data-live-add-go]');
   for (const d of document.querySelectorAll('details.live-add[open]')) { if (picked || !d.contains(event.target)) { d.open = false; liveState.open[d.dataset.liveDetails] = false; } }

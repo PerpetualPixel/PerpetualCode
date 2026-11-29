@@ -519,3 +519,95 @@ test('an NFL play built in rough weather says so on its post, and one that still
   assert.equal((await syncFootballDiscord(fine.env, NOW, { deps: { fetch: d2.fetch, games: async () => [NFL_GAME], play: async () => play([nflSlip()], { rough: false, text: 'wind 5 mph, Sunny' }), watch: async () => null, render: async () => PNG, testId: '' } })).posted, 1);
   assert.ok(!d2.calls[0].body.content.includes('weather'));
 });
+
+// ---- every book on a live play (2026-11-29) ----
+const o = (player, point, price, link) => ({ name: 'Over', description: player, point, price, link });
+const BOOKS_ODDS = { payload: { at: NOW - 40e3, bookmakers: [
+  { key: 'draftkings', markets: [{ key: 'player_rush_yds_alternate', outcomes: [o('Saquon Barkley', 79.5, -170, 'https://sportsbook.draftkings.com/?outcomes=0QA1'), o('Javonte Williams', 49.5, -150, 'https://sportsbook.draftkings.com/?outcomes=0QA2')] }] },
+  { key: 'fanduel', markets: [{ key: 'player_rush_yds_alternate', outcomes: [o('Saquon Barkley', 79.5, -160, 'https://sportsbook.fanduel.com/addToBetslip?marketId=42.1&selectionId=11'), o('Javonte Williams', 49.5, -140, 'https://sportsbook.fanduel.com/addToBetslip?marketId=42.2&selectionId=12'), o('Saquon Barkley', 99.5, 150, 'https://sportsbook.fanduel.com/addToBetslip?marketId=42.1&selectionId=13')] }] },
+  { key: 'betmgm', markets: [{ key: 'player_rush_yds', outcomes: [o('Saquon Barkley', 84.5, -120, 'https://sports.{state}.betmgm.com/en/sports?options=1-2-3&type=Single')] }, { key: 'player_rush_yds_alternate', outcomes: [o('Javonte Williams', 49.5, -150, 'https://sports.{state}.betmgm.com/en/sports?options=4-5-6&type=Single'), o('Saquon Barkley', 109.5, 300, null)] }] },
+  { key: 'betrivers', markets: [{ key: 'player_rush_yds_alternate', outcomes: [o('Saquon Barkley', 79.5, -175, 'https://betrivers.com/?page=sportsbook#event/1')] }] },
+  { key: 'prizepicks', markets: [{ key: 'player_rush_yds', outcomes: [o('Saquon Barkley', 79.5, -137, 'https://app.prizepicks.com/?projections=1001-o-79.5'), o('Javonte Williams', 49.5, -137, 'https://app.prizepicks.com/?projections=1002-o-49.5')] }] },
+] }, tick: { at: NOW - 20e3, state: 'in', period: 2, clock: '8:40', score: { DAL: 10, PHI: 14 }, box: [{ name: 'Saquon Barkley', team: 'PHI', stats: { rushingYards: '52' } }, { name: 'Javonte Williams', team: 'DAL', stats: { rushingYards: '33' } }] } };
+const GROUND = { bookId: 'draftkings', book: 'DraftKings', american: 104, decimal: 2.04, postedAt: NOW - 60e3, legs: [
+  { bookId: 'draftkings', player: 'Saquon Barkley', team: 'PHI', stat: 'rushingYards', label: 'Rush Yds', point: 79.5, price: -170, decimal: 1.59, current: 52 },
+  { bookId: 'draftkings', player: 'Javonte Williams', team: 'DAL', stat: 'rushingYards', label: 'Rush Yds', point: 49.5, price: -150, decimal: 1.67, current: 33 }] };
+
+test('a live play is looked for at every book: the same numbers best price first, a near number said, a pick\'em lineup at its payout, and the books without it named', async () => {
+  const { slipBooks, PLAY_BOOKS } = await import('../worker/src/live-board.js');
+  const { books, notUp } = slipBooks(BOOKS_ODDS.payload, BOOKS_ODDS.tick, 'nfl', GROUND.legs);
+  assert.deepEqual(books.map((b) => [b.bookId, b.american, b.differs, b.pickem]), [['fanduel', 179, false, false], ['draftkings', 165, false, false], ['betmgm', 206, true, false], ['prizepicks', null, false, true]]);
+  assert.deepEqual(books[2].legs.map((l) => [l.player, l.point, l.differs]), [['Saquon Barkley', 84.5, true], ['Javonte Williams', 49.5, false]], 'BetMGM has Barkley at 84.5: within a tenth of the play\'s 79.5, so it is offered and marked; its 109.5 is another bet');
+  assert.deepEqual([books[3].multiple, books[3].decimal], [3, 3], 'two picks pay 3x');
+  assert.equal(books[0].legs[0].link, 'https://sportsbook.fanduel.com/addToBetslip?marketId=42.1&selectionId=11');
+  assert.deepEqual(notUp.find((n) => n.bookId === 'betrivers'), { bookId: 'betrivers', book: 'BetRivers', missing: ['Javonte Williams'], has: 1 });
+  assert.deepEqual(notUp.map((n) => n.bookId).sort(), PLAY_BOOKS.filter((b) => !books.some((x) => x.bookId === b)).sort(), 'every book the Live tab lists is one or the other');
+  // A number the player has already reached is never the near one; a play with no numbers has no books.
+  const reached = { ...BOOKS_ODDS.tick, box: [{ name: 'Saquon Barkley', stats: { rushingYards: '85' } }, { name: 'Javonte Williams', stats: { rushingYards: '33' } }] };
+  assert.ok(!slipBooks(BOOKS_ODDS.payload, reached, 'nfl', GROUND.legs).books.some((b) => b.bookId === 'betmgm'), 'Barkley is past 84.5: BetMGM\'s line is not offered');
+  assert.deepEqual(slipBooks(BOOKS_ODDS.payload, BOOKS_ODDS.tick, 'nfl', []), { books: [], notUp: [] });
+  assert.deepEqual(slipBooks(null, BOOKS_ODDS.tick, 'nfl', GROUND.legs).books, []);
+});
+
+test('the post lists every book under the best price, with a button a book through the site and one to the play\'s card in the app', async () => {
+  const { withBooks, alsoLine, bookButtonUrl, bookPrice, BOOKS_HINT } = await import('../worker/src/discord-nba.js');
+  const { slipBooks } = await import('../worker/src/live-board.js');
+  const play = { espnEventId: NFL_GAME.id, name: NFL_GAME.name, builtAt: NOW - 30e3, score: { DAL: 10, PHI: 14 }, detail: '8:40 - 2nd Quarter', slips: [GROUND] };
+  const base = slipPost(NFL_GAME, play, GROUND, 'nfl');
+  const post = withBooks(base, slipBooks(BOOKS_ODDS.payload, BOOKS_ODDS.tick, 'nfl', base.legs));
+  assert.deepEqual([post.id, post.bookId, post.book, post.american], [base.id, 'fanduel', 'FanDuel', 179], 'FanDuel has the same numbers at a better price than the slip\'s own book: the post is at the best price, under the id it had');
+  assert.deepEqual(post.legs.map((l) => l.price), [-160, -140]);
+  assert.deepEqual(post.books.map((b) => [b.book, bookPrice(b), b.note]), [['FanDuel', '+179', null], ['DraftKings', '+165', null], ['BetMGM', '+206', 'Barkley 84.5+'], ['PrizePicks', '3x', null]]);
+  assert.ok(post.notUp.includes('BetRivers'));
+  assert.equal(alsoLine(post), 'Also up at: DraftKings +165 · BetMGM +206 (Barkley 84.5+) · PrizePicks 3x pick\'em');
+  const line = slipLine(post, { role: ROLE }).split('\n');
+  assert.match(line[0], /\*\*LIVE PLAY\*\* · best price \+179 at FanDuel · 1u$/);
+  assert.equal(line.at(-1), alsoLine(post));
+  const msg = slipMessage(post, { png: PNG, role: ROLE });
+  const rows = msg.payload.components;
+  assert.deepEqual(rows.map((r) => r.components.map((c) => c.label)), [['Best: FanDuel +179', 'DraftKings +165', 'BetMGM +206', 'PrizePicks 3x'], ['Every book, live in the app']]);
+  assert.equal(rows[0].components[0].url, `https://perpetualpicks.com/play.html?id=${encodeURIComponent(`live:nfl:${post.id}`)}&go=fanduel`);
+  assert.equal(rows[0].components[0].url, bookButtonUrl(post, 'fanduel'));
+  assert.equal(rows[1].components[0].url, `https://perpetualpicks.com/app.html${liveSlipHash('nfl', NFL_GAME.id, post)}`);
+  assert.ok(rows.flatMap((r) => r.components).every((c) => c.type === 2 && c.style === 5 && c.url.startsWith('https://perpetualpicks.com/') && c.label.length <= 80), 'every button is a link on the site\'s own name');
+  assert.equal(msg.payload.embeds[0].footer.text, BOOKS_HINT);
+  assert.ok(msg.plain.embeds[0].description.includes('Also up at: DraftKings +165'));
+  // A post with no books on it (a test card, a game whose odds could not be read) is as it was.
+  assert.deepEqual(slipMessage(base, { png: PNG }).payload.components[0].components.map((c) => c.label), ['Add to sportsbook']);
+  assert.equal(alsoLine(base), null);
+  assert.ok(!slipLine(base).includes('best price'));
+  assert.equal(withBooks(base, { books: [], notUp: [] }), base);
+
+  // In the channel: the play goes out with its books, and the ledger keeps them.
+  const d = fakeDiscord();
+  const { env, store } = makeEnv({ DISCORD_FOOTBALL_WEBHOOK: FOOT, DISCORD_LIVE_ROLE_ID: ROLE });
+  const deps = { deps: { fetch: d.fetch, games: async () => [NFL_GAME], play: async () => play, watch: async () => null, render: async () => PNG, testId: '', odds: async () => BOOKS_ODDS } };
+  assert.deepEqual(await syncFootballDiscord(env, NOW, deps), { posted: 1, settled: 0, failed: 0 });
+  assert.equal(d.calls[0].body.components.length, 2);
+  assert.match(d.calls[0].body.content, /best price \+179 at FanDuel/);
+  const kept = JSON.parse(store.get(LEAGUES.nfl.ledger)).posts[base.id];
+  assert.deepEqual([kept.state, kept.post.bookId, kept.post.books.length], ['open', 'fanduel', 4]);
+  assert.deepEqual(await syncFootballDiscord(env, NOW + 60e3, deps), { posted: 0, settled: 0, failed: 0 }, 'and it is not posted twice');
+
+  // A book's button: the slip made now, for the reader's state and device; anything short of a whole slip is the play's card.
+  const { liveBookRedirect } = await import('../worker/src/discord-nba.js');
+  const id = `live:nfl:${base.id}`;
+  const card = `https://perpetualpicks.com/app.html${liveSlipHash('nfl', NFL_GAME.id, base)}`;
+  const BOARD = 'https://perpetualpicks.com/app.html';
+  const DESKTOP = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131 Safari/537.36';
+  const IPHONE = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1';
+  const go = (book, who = {}, odds = BOOKS_ODDS) => liveBookRedirect(env, id, book, { userAgent: DESKTOP, region: 'VA', ...who, deps: { odds: async () => odds } });
+  assert.equal(await go('fanduel'), 'https://va.sportsbook.fanduel.com/addToBetslip?marketId[0]=42.1&selectionId[0]=11&marketId[1]=42.2&selectionId[1]=12', 'both legs on one slip, at the reader\'s state\'s site on a computer');
+  assert.equal(await go('fanduel', { userAgent: IPHONE }), 'https://sportsbook.fanduel.com/addToBetslip?marketId[0]=42.1&selectionId[0]=11&marketId[1]=42.2&selectionId[1]=12', 'on a phone FanDuel\'s own link, which its app answers to');
+  assert.equal(await go('draftkings'), 'https://sportsbook.draftkings.com/?outcomes=0QA1+0QA2');
+  assert.equal(await go('betmgm', { region: 'NJ' }), 'https://sports.nj.betmgm.com/en/sports?options=1-2-3,4-5-6&type=Multi', 'BetMGM\'s slip is written for the reader\'s state');
+  assert.equal(await go('betmgm', { region: null }), card, 'with no state known it cannot be finished: the play\'s card');
+  assert.equal(await go('betrivers'), card, 'a book that no longer has every leg: the card, where it says so');
+  assert.equal(await go('fanduel', {}, { payload: BOOKS_ODDS.payload, tick: { ...BOOKS_ODDS.tick, state: 'post' } }), card, 'the game is over');
+  assert.equal(await go('fanduel', {}, null), card, 'the odds cannot be read');
+  assert.equal(await liveBookRedirect(env, 'live:nfl:no-such-post', 'fanduel', { deps: { odds: async () => BOOKS_ODDS } }), BOARD);
+  assert.equal(await liveBookRedirect(env, 'live:xyz:1', 'fanduel'), BOARD);
+  assert.equal(await liveBookRedirect(env, 'tennis-play-1', 'fanduel'), BOARD);
+  const worker = fs.readFileSync(new URL('../worker/src/index.js', import.meta.url), 'utf8');
+  assert.match(worker, /playId\.startsWith\('live:'\) \? await liveBookRedirect\(env, playId, go\[2\], who\)/, 'the /go route sends a live post\'s book here');
+});
