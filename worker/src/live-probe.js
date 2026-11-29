@@ -9,13 +9,18 @@
  * a slip is ready whether or not anyone has the tab open.
  *
  * Credits: one call per game per tick with LIVE_MARKETS markets (one
- * credit a market), about eight ticks an hour across the two crons: on
- * the order of 300 credits for a game, out of a monthly budget near
- * 100,000.
+ * credit a market), about eight ticks an hour across the two crons, out
+ * of a monthly budget near 100,000 that November 2026 ran to about four
+ * fifths of. Until 2026-11-29 every tick of the window was a paid read,
+ * 45 of them a game, when a game is in play for half of the window: an
+ * NFL game cost about 360 credits and 150 of them bought the odds of a
+ * game not yet started or already over. Those reads are not made now
+ * (probeIdle), and what they cost goes to the fast lane below, which
+ * reads a game in play every two minutes.
  */
 import { UPSTREAM } from './odds.js';
 import { listLeagueGames } from './prop-legs.js';
-import { ensureLivePlays, liveWeather } from './live-board.js';
+import { ensureLivePlays, liveWeather, wantsBuild, livePlayKey } from './live-board.js';
 
 /** The alt ladders the live parlay would use, and the main lines beside them, per league. */
 export const LIVE_MARKETS = {
@@ -118,6 +123,21 @@ export function liveGamesNow(index, now) {
   return (index?.games ?? []).filter((g) => { const t = Date.parse(g.date); return Number.isFinite(t) && now >= t - BEFORE_MS && now <= t + AFTER_MS; });
 }
 
+/** How long before kick-off the paid reads begin in earnest: the board has its ladders when the game starts. */
+export const PREGAME_READ_MS = 10 * 60e3;
+/**
+ * Why a game's odds are not worth a paid read on this tick, or null when they are. A game that is over takes no
+ * play and its card has left the tab. A game not yet started is read once when its window opens (so the tab shows
+ * who is posting, and the fast lane knows the game's id on the feed) and then left until ten minutes before
+ * kick-off. With no box score read at all the game is read as before: the watcher may be behind.
+ */
+export function probeIdle(g, tick, now, known) {
+  if (tick?.state === 'post') return 'the game is over';
+  const kick = Date.parse(g?.date);
+  if (known && Number.isFinite(kick) && now < kick - PREGAME_READ_MS) return 'read once before kick-off; next ten minutes before';
+  return null;
+}
+
 /** One tick: for each watched game in its window, one props call, appended to its log; in play, the plays rebuilt from it. Returns what it did. */
 export async function runLiveProbe(env, ctx, now = Date.now(), { deps = {} } = {}) {
   const index = deps.index ?? await readWatchIndex(env);
@@ -128,6 +148,10 @@ export async function runLiveProbe(env, ctx, now = Date.now(), { deps = {} } = {
   for (const g of games.slice(0, 12)) {
     const league = g.league ?? 'nfl';
     const sportKey = LIVE_SPORT[league]; if (!sportKey) continue;
+    const watchRaw = await env.POTD_KV.get(liveWatchKey(g.id)).catch(() => null);
+    let tick = null; try { tick = watchRaw ? JSON.parse(watchRaw)?.ticks?.at(-1) ?? null : null; } catch { tick = null; }
+    const idle = probeIdle(g, tick, now, await env.POTD_KV.get(`live:probe:for:${g.id}`).catch(() => null));
+    if (idle) { done.push({ game: g.id, skipped: true, reason: idle }); continue; }
     const events = deps.events ? await deps.events(sportKey) : await listLeagueGames(sportKey, env, ctx).catch(() => []);
     const event = pickLiveEvent(events, liveGameTeams(g.name), { date: g.date });
     if (!event) {
@@ -147,10 +171,8 @@ export async function runLiveProbe(env, ctx, now = Date.now(), { deps = {} } = {
     await env.POTD_KV.put(key, JSON.stringify(log), { expirationTtl: 14 * 86400 });
     await env.POTD_KV.put(`live:probe:for:${g.id}`, event.id, { expirationTtl: 14 * 86400 }).catch(() => {});
     await env.POTD_KV.put('live:probe:latest', event.id, { expirationTtl: 14 * 86400 }).catch(() => {});
-    if (payload?.bookmakers?.length) await env.POTD_KV.put(liveLatestKey(event.id), JSON.stringify({ at: now, bookmakers: payload.bookmakers }), { expirationTtl: 2 * 86400 }).catch(() => {});
+    if (payload?.bookmakers?.length) await env.POTD_KV.put(liveLatestKey(event.id), JSON.stringify({ at: now, fullAt: now, bookmakers: payload.bookmakers }), { expirationTtl: 2 * 86400 }).catch(() => {});
     // The slips are rebuilt here on every tick in play, so the tab opens on the current ones.
-    const watchRaw = await env.POTD_KV.get(liveWatchKey(g.id)).catch(() => null);
-    const tick = watchRaw ? JSON.parse(watchRaw)?.ticks?.at(-1) ?? null : null;
     // The weather the game is being played in goes into the build (an NFL game outdoors): rough weather takes passing yards off the slips
     // and fades a catch. This is the tick that makes the slips, and until 2026-11-29 it built them without it.
     const weather = tick ? await (deps.weather ? deps.weather(g) : liveWeather(g, league, ctx, now)) : null;
@@ -158,6 +180,143 @@ export async function runLiveProbe(env, ctx, now = Date.now(), { deps = {} } = {
     done.push({ game: g.id, eventId: event.id, booksPosting: snap.booksPosting, markets: snap.books.reduce((n, b) => n + b.markets.length, 0), plays: plays ? plays.slips.length : 0 });
   }
   return { skipped: false, games: done };
+}
+
+/**
+ * The fast lane (2026-11-29, the owner, of a slip fourteen minutes old on the Live tab: "That's way too slow for
+ * live betting. Live plays should be quick. Also, I need these posted ASAP on discord once they are premade. After
+ * 1 min, a line could change really fast").
+ *
+ * The probe above reads a game's odds on the two main schedules, about every seven and a half minutes, so a line
+ * out of place could sit that long before a slip was made of it, and a slip stood that long on prices nobody had
+ * looked at again. This runs every minute beside it and reads a game again once its last read is LIVE_FAST_SECONDS
+ * old, building its plays from the read at once; whoever calls it sends a new play to Discord in the same pass.
+ *
+ * What a read costs is the reason it is not every game every minute. So:
+ *   - only a game in play that could take a play now (live-board.js wantsBuild): not before the build window, not
+ *     in a blowout, not an NBA game that has had its two plays;
+ *   - only the markets a slip is made from (FAST_MARKETS, the alt ladders: three credits a read where the full
+ *     read is six or eight), folded into the last full read so the rest of the board keeps its other lines;
+ *   - no call for the feed's list of games: the game's id is the one the probe found;
+ *   - a cap on the day's credits (LIVE_FAST_DAILY_CREDITS), after which the main schedules carry on alone;
+ *   - a floor under the month's (LIVE_FAST_FLOOR_CREDITS): the feed says with every answer how many credits the
+ *     month has left, and under the floor this lane stops but for one read an hour to see whether the month has
+ *     turned. The month's credits ran out once (2026-10-25) and took every board with them; this lane is never
+ *     to be the reason they do again;
+ *   - not on a minute a main schedule runs, nor the one after: that tick reads every game itself and may still be
+ *     at work a minute on, and two syncs side by side would each post what the other had not yet marked. A game
+ *     read on the main schedule is not due again for two minutes anyway, so this costs no freshness.
+ * Both numbers are the worker's variables, so the pace is the owner's to set against the credits.
+ */
+export const FAST_MARKETS = {
+  nfl: 'player_pass_yds_alternate,player_rush_yds_alternate,player_reception_yds_alternate',
+  nba: 'player_points_alternate,player_rebounds_alternate,player_assists_alternate',
+};
+export const LIVE_FAST_SECONDS = 120;
+export const LIVE_FAST_DAILY_CREDITS = 4000;
+export const LIVE_FAST_FLOOR_CREDITS = 8000;
+/** The most games read in one minute. */
+export const LIVE_FAST_GAMES = 8;
+export const LIVE_FAST_KEY = 'live:fast';
+/** The minutes of the hour the main schedules run on (wrangler.toml's first two crons). */
+const MAIN_MINUTES = new Set([0, 15, 30, 45, 7, 22, 37, 52]);
+const positive = (v, fallback) => { const n = Number(v); return Number.isFinite(n) && n > 0 ? n : fallback; };
+export const liveFastBudget = (env) => ({ everyMs: Math.max(60, positive(env?.LIVE_FAST_SECONDS, LIVE_FAST_SECONDS)) * 1000, daily: positive(env?.LIVE_FAST_DAILY_CREDITS, LIVE_FAST_DAILY_CREDITS), floor: positive(env?.LIVE_FAST_FLOOR_CREDITS, LIVE_FAST_FLOOR_CREDITS) });
+const utcDay = (ms) => new Date(ms).toISOString().slice(0, 10);
+
+/**
+ * A fast read folded into the last full one: the fast markets are taken from the new read alone (a line a book has
+ * pulled is gone, not left standing at its old price), and every other market stays as the full read had it.
+ */
+export function mergeProps(oldBooks, freshBooks, marketKeys) {
+  const fast = new Set(String(marketKeys ?? '').split(',').filter(Boolean));
+  const out = new Map();
+  for (const b of oldBooks ?? []) out.set(b.key, { ...b, markets: (b.markets ?? []).filter((m) => !fast.has(m.key)) });
+  for (const b of freshBooks ?? []) {
+    const cur = out.get(b.key) ?? { key: b.key, title: b.title, markets: [] };
+    out.set(b.key, { ...cur, ...b, markets: [...(cur.markets ?? []), ...(b.markets ?? []).filter((m) => fast.has(m.key))] });
+  }
+  return [...out.values()];
+}
+
+// With no game in play the minute tick rests in memory, so a quiet hour costs no storage reads.
+let fastRestUntil = 0;
+
+/**
+ * One minute of the fast lane. Returns {skipped, reason} or {skipped: false, read: [...], built: [league...],
+ * credits}: `built` names the leagues a new play was made in, for the caller to send. `deps` stands in for storage
+ * and the feed in tests: index, props(eventId, markets) answering {payload, cost}, weather(game).
+ */
+export async function runLiveFast(env, ctx, now = Date.now(), { deps = {} } = {}) {
+  if (!deps.noRest && now < fastRestUntil) return { skipped: true, reason: 'resting' };
+  const minute = new Date(now).getUTCMinutes();
+  if (MAIN_MINUTES.has(minute) || MAIN_MINUTES.has((minute + 59) % 60)) return { skipped: true, reason: 'the main schedule reads this minute' };
+  const index = deps.index ?? await readWatchIndex(env);
+  const games = liveGamesNow(index, now).filter((g) => LIVE_ON.includes(g.league ?? 'nfl') && FAST_MARKETS[g.league ?? 'nfl'] && Date.parse(g.date) <= now)
+    .sort((a, b) => Date.parse(a.date) - Date.parse(b.date));
+  if (!games.length) { fastRestUntil = now + 3 * 60e3; return { skipped: true, reason: 'no game in play' }; }
+  const { everyMs, daily, floor } = liveFastBudget(env);
+  const readJson = async (k) => { const raw = await env.POTD_KV.get(k).catch(() => null); try { return raw ? JSON.parse(raw) : null; } catch { return null; } };
+  const state = (await readJson(LIVE_FAST_KEY)) ?? {};
+  const day = utcDay(now);
+  let credits = state.day === day ? state.credits ?? 0 : 0;
+  let reads = state.day === day ? state.reads ?? 0 : 0;
+  if (credits >= daily) { fastRestUntil = now + 10 * 60e3; return { skipped: true, reason: 'the day\'s credits for the fast lane are spent' }; }
+  let remaining = Number.isFinite(state.remaining) ? state.remaining : null; let remainingAt = state.remainingAt ?? 0;
+  const low = remaining != null && remaining < floor;
+  if (low && now - remainingAt < 3600e3) { fastRestUntil = now + 10 * 60e3; return { skipped: true, reason: 'the month\'s credits are low: what is left is the main schedule\'s' }; }
+  const read = []; const built = new Set();
+  for (const g of games) {
+    if (read.length >= (low ? 1 : LIVE_FAST_GAMES) || credits >= daily) break;
+    const league = g.league ?? 'nfl';
+    const tick = (await readJson(liveWatchKey(g.id)))?.ticks?.at(-1) ?? null;
+    const stored = await readJson(livePlayKey(g.id));
+    if (!wantsBuild(league, stored, tick)) continue;
+    const eventId = await env.POTD_KV.get(`live:probe:for:${g.id}`).catch(() => null);
+    if (!eventId) continue; // the probe has not found the game on the feed yet
+    const latest = await readJson(liveLatestKey(eventId));
+    // A few seconds of grace: a read made at the top of a minute is two minutes old at the top of the next but one.
+    if (latest?.at && now - latest.at < everyMs - 10e3) continue;
+    const markets = FAST_MARKETS[league];
+    const got = deps.props ? await deps.props(eventId, markets) : await fetchFastProps(LIVE_SPORT[league], eventId, env, markets);
+    const cost = Number.isFinite(got?.cost) ? got.cost : markets.split(',').length;
+    credits += cost; reads += 1;
+    if (Number.isFinite(got?.remaining)) { remaining = got.remaining; remainingAt = now; }
+    if (!got?.payload?.bookmakers) { read.push({ game: g.id, error: got?.error ?? 'no answer', cost }); continue; }
+    const merged = { at: now, fastAt: now, fullAt: latest?.fullAt ?? latest?.at ?? null, bookmakers: mergeProps(latest?.bookmakers, got.payload.bookmakers, markets) };
+    await env.POTD_KV.put(liveLatestKey(eventId), JSON.stringify(merged), { expirationTtl: 2 * 86400 }).catch(() => {});
+    const weather = await (deps.weather ? deps.weather(g) : liveWeather(g, league, ctx, now));
+    const plays = await ensureLivePlays(env, g, merged, tick, { league, now, weather }).catch(() => null);
+    const made = (plays?.slips ?? []).filter((s) => s.postedAt === now).length;
+    if (made) built.add(league);
+    read.push({ game: g.id, league, cost, plays: plays?.slips?.length ?? 0, made });
+  }
+  if (read.length) await env.POTD_KV.put(LIVE_FAST_KEY, JSON.stringify({ day, credits, reads, at: now, last: read, remaining, remainingAt }), { expirationTtl: 3 * 86400 }).catch(() => {});
+  return { skipped: false, read, built: [...built], credits };
+}
+
+/** The fast lane's own read of a game: the slips' markets alone, with what the feed says it cost. */
+async function fetchFastProps(sportKey, eventId, env, markets) {
+  const url = new URL(`${UPSTREAM}/sports/${sportKey}/events/${eventId}/odds`);
+  url.searchParams.set('apiKey', (env.ODDS_API_KEY ?? '').trim());
+  url.searchParams.set('bookmakers', LIVE_BOOKMAKERS);
+  url.searchParams.set('markets', markets);
+  url.searchParams.set('oddsFormat', 'american');
+  url.searchParams.set('includeLinks', 'true');
+  try {
+    const res = await fetch(url.toString(), { headers: { Accept: 'application/json' } });
+    const cost = Number(res.headers.get('x-requests-last'));
+    const left = res.headers.get('x-requests-remaining'); const remaining = left == null || left === '' ? null : Number(left);
+    if (!res.ok) return { payload: null, error: `HTTP ${res.status}`, cost: Number.isFinite(cost) ? cost : 0, remaining };
+    return { payload: await res.json(), cost: Number.isFinite(cost) && cost > 0 ? cost : null, remaining };
+  } catch (e) { return { payload: null, error: String(e?.message ?? e).slice(0, 80), cost: 0 }; }
+}
+/** Where the fast lane stands, for checking: the day's reads and credits and its last minute. Never the key, and never the account's balance: only whether it is under the floor. */
+export async function liveFastStatus(env) {
+  const raw = await env.POTD_KV.get(LIVE_FAST_KEY).catch(() => null);
+  let s = null; try { s = raw ? JSON.parse(raw) : null; } catch { s = null; }
+  const { everyMs, daily, floor } = liveFastBudget(env);
+  return { everySeconds: everyMs / 1000, dailyCredits: daily, day: s?.day ?? null, credits: s?.credits ?? 0, reads: s?.reads ?? 0, at: s?.at ?? null, last: s?.last ?? [], low: Number.isFinite(s?.remaining) && s.remaining < floor };
 }
 
 async function fetchLiveProps(sportKey, eventId, env, markets) {

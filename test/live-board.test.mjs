@@ -928,3 +928,23 @@ test('the weather a game is played in reaches the tick that builds its slips: ro
   const empty = await build(env2, game, { bookmakers: [{ key: 'draftkings', markets: [] }] }, t, { league: 'nfl', now: 200 });
   assert.deepEqual([empty.builtAt, legs(empty).length], [first.builtAt, legs(first).length]);
 });
+
+test('wantsBuild: the fast lane spends a read of the odds only on a game that could take a play now', async () => {
+  const { wantsBuild } = await import('../worker/src/live-board.js');
+  const nfl = (period, clock, score = { PHI: 14, WSH: 10 }) => tick({ state: 'in', period, clock, detail: `${clock} - ${period}`, score });
+  assert.equal(wantsBuild('nfl', null, null), false, 'no box score read yet');
+  assert.equal(wantsBuild('nfl', null, tick({ state: 'pre' })), false, 'before kick-off');
+  assert.equal(wantsBuild('nfl', null, tick({ state: 'post' })), false, 'after the final');
+  assert.equal(wantsBuild('nfl', null, nfl(1, '14:50')), false, 'the first seconds');
+  assert.equal(wantsBuild('nfl', null, nfl(1, '10:00')), true, 'five minutes in');
+  assert.equal(wantsBuild('nfl', { slips: [{ bookId: 'draftkings', postedAt: 5 }] }, nfl(3, '10:00')), true, 'an NFL game with a play standing is still read: the play follows the prices and can be replaced');
+  assert.equal(wantsBuild('nfl', null, nfl(4, '2:00')), false, 'the last minutes');
+  assert.equal(wantsBuild('nfl', null, nfl(4, '10:00', { PHI: 31, WSH: 10 })), false, 'a blowout');
+  const nba = (period, clock = '6:00') => nbaTick([], { period, clock, detail: `${clock} - ${period}` });
+  assert.equal(wantsBuild('nba', null, nba(1)), false, 'nothing before the second quarter');
+  assert.equal(wantsBuild('nba', null, nba(2)), true);
+  const one = { slips: [{ playId: 'a', bookId: 'draftkings' }, { playId: 'a', bookId: 'fanduel' }], lastPlayElapsed: 0.375 };
+  assert.equal(wantsBuild('nba', one, nba(2, '3:00')), false, 'one play made a few minutes ago: the next is a fifth of the game away');
+  assert.equal(wantsBuild('nba', one, nba(3, '4:00')), true, 'a fifth of the game on, the second play can be made');
+  assert.equal(wantsBuild('nba', { slips: [{ playId: 'a' }, { playId: 'b' }], lastPlayElapsed: 0.6 }, nba(4, '9:00')), false, 'two plays made: the game has had its plays');
+});

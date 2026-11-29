@@ -21,12 +21,12 @@
      only page that reads the feed; the other pages' connect-src stays the
      worker alone. -->
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: https:; connect-src 'self' https://pixel-pick-odds.mgbouldering.workers.dev https://perpetualpixel.github.io; object-src 'none'; base-uri 'self'; form-action 'self'">
-<script src="frame-guard.js?v=1.445"></script>
+<script src="frame-guard.js?v=1.446"></script>
 <!-- The first board is asked for here, while the rest of the page is still arriving (docs/early.js). -->
 <link rel="preconnect" href="https://pixel-pick-odds.mgbouldering.workers.dev" crossorigin>
-<script src="early.js?v=1.445"></script>
+<script src="early.js?v=1.446"></script>
 <!-- The loader's animation (docs/loader-fx.js): deferred, it draws the loaders already in the page as soon as the page has arrived. -->
-<script src="loader-fx.js?v=1.445" defer></script>
+<script src="loader-fx.js?v=1.446" defer></script>
 <title>Perpetual Picks - App</title>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#05050A">
@@ -42,7 +42,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Syne:wght@600;700;800&family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="styles.css?v=1.445">
+<link rel="stylesheet" href="styles.css?v=1.446">
 <!-- modulepreload:start (written by update-version.js: every file app.js imports, fetched alongside it rather than one after another) -->
 <link rel="modulepreload" href="config.js">
 <link rel="modulepreload" href="demo.js">
@@ -76,7 +76,7 @@
 <link rel="modulepreload" href="take-or-fade.js">
 <!-- modulepreload:end -->
 <!-- Before first paint: a desktop reader who chose "Fit screen" gets the wide shell without a flash of the narrow one. -->
-<script src="wide.js?v=1.445"></script>
+<script src="wide.js?v=1.446"></script>
 </head>
 <body>
 
@@ -203,6 +203,7 @@
       <li><strong>UFC:</strong> a Recommended button on the parlay section opens ready-made builders, parlays and lottos for the card, each leg with its odds and why it was picked. Sort and filter them by confidence, payout, favorites, underdogs or type.</li>
       <li><strong>Tennis:</strong> each lean now shows set betting (-1.5 sets to win 2-0, +1.5 sets to win a set), the second set, and every book's price. Every play says the price to take it at or better.</li>
       <li><strong>Live, NFL weather:</strong> the slips are now built with the weather at the stadium. In wind, rain or snow a quarterback's passing yards stay off them. The Live tab showed the weather tag before, but the slips were being built without it.</li>
+      <li><strong>Live, faster:</strong> while an NFL or NBA game is in play its prices are now checked about every two minutes, where it was every seven or eight. A new play is posted as soon as it is made, and each game shows when its prices were last checked. Always check the price at your sportsbook before you place a live bet.</li>
       <li><strong>Pixel's Picks, current form:</strong> a line now also qualifies when the player has landed it in every game this season (eight or more) and in most of his last 20, so a player in a new role is not held to last season. Tickets aim at even money to +110 with two legs. The check before a pick posts now also weighs a missing teammate the line leans on, a team away to a heavy favourite, and a stingy defence.</li>
       <li><strong>Pixel's Picks:</strong> on a day when no perfect line makes a ticket, a wider look at the strong lines (90% or more of the last 20) can post one tracked ticket, marked Strong. A parlay can now mix leagues.</li>
       <li><strong>Live:</strong> tap a game and the bet is the first thing you see. Finished games leave the list. Tennis matches in play can now carry an over or under on the games in the set.</li>
@@ -753,6 +754,7 @@
     <details>
       <summary>Live</summary>
       <p>The games and matches in play or about to start. Tap a game to open it: the slips come first, one card for each bet, with each leg showing what the player has now, his pace, and where he projects to finish. The game lines sit under the slips and the box score is folded below them.</p>
+      <p>Live prices move quickly. While an NFL or NBA game is in play its prices are checked about every two minutes, and the game says when they were last checked ("prices checked 1 min ago"). A play is posted the moment it is made. The price on a slip is the price at that check, so look at your sportsbook's price before you place the bet.</p>
       <p><strong>No repeats.</strong> A player is taken once on a stat in a game. If a slip has a player over a number of receiving yards, a later slip in that game will not have him over a higher number of receiving yards. The same player on a different stat can still appear.</p>
       <p><strong>NBA plays</strong> are two legs, made from the second quarter on. A leg is a number the player is within four of, on a team that is not far ahead. A game gets one play at a time and two at most, the same play at every sportsbook that has it, and a play stays on the board until the game ends, whatever happens to it.</p>
       <p><strong>NFL slips</strong> are held to a stricter test than the rest. A slip is two legs, both on yards (passing, rushing or receiving). Each leg has to be likelier than its price says on what the player still has time to do, and each has to be priced better at that sportsbook than the other sportsbooks have it. Most of a game has no NFL slip, and that is intended. The weather at the stadium counts too: in wind of 15 mph or more, a likely rain, or snow, a quarterback's passing yards stay off the slips and a receiver's yards are held to a harder test. A dome has no weather, and a roof that can close is treated as closed. A play posted to Discord in rough weather says so, and a slip built before the weather turned comes down if it holds passing yards.</p>
@@ -1261,6 +1263,6 @@
   </div>
 </aside>
 
-<script type="module" src="app.js?v=1.445"></script>
+<script type="module" src="app.js?v=1.446"></script>
 </body>
 </html>

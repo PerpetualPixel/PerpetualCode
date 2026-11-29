@@ -782,6 +782,21 @@ export async function ensureLivePlays(env, game, payload, tick, { league = 'nfl'
 }
 
 /**
+ * Whether a game could take a play on this look: in play, inside the build window, not a blowout, and for the NBA
+ * with a play still to make (fewer than NBA_PLAYS_A_GAME, and the last one NBA_PLAY_GAP of the game ago). The fast
+ * lane (worker/src/live-probe.js runLiveFast) spends a read of the odds only on a game that could.
+ */
+export function wantsBuild(league, stored, tick) {
+  const elapsed = elapsedFraction(tick, league);
+  if (!tick || tick.state !== 'in' || elapsed < (league === 'nba' ? NBA_BUILD_FROM : BUILD_FROM) || elapsed > BUILD_UNTIL) return false;
+  if (blowoutRisk(tick, league)?.blowout) return false;
+  if (league !== 'nba') return true;
+  const made = new Set((stored?.slips ?? []).map((s) => s.playId ?? `${s.bookId}:${s.postedAt}`)).size;
+  const since = Number.isFinite(stored?.lastPlayElapsed) ? elapsed - stored.lastPlayElapsed : Infinity;
+  return made < NBA_PLAYS_A_GAME && (made === 0 || since >= NBA_PLAY_GAP - 1e-9);
+}
+
+/**
  * The NBA's plays for a game (the five rules above slipCandidates' NBA note). Every play made stays in the record to
  * the end of the game, each book's version of it with its prices and paces following the board while the line is
  * still up. A new play is made when the game has had fewer than NBA_PLAYS_A_GAME and the last was made at least
@@ -1067,7 +1082,7 @@ export async function getLiveBoard(env, now = Date.now(), { ctx = null, legsBook
       elapsed: elapsedFraction(tick, league), halftime: isHalftime(tick, league), intermission: intermissionOf(tick, league), script: gameScript(tick, league),
       game: reads,
       weather: weather ? { ...weather, rough: roughWeather(weather) } : null,
-      probe: snap ? { at: snap.at, booksPosting: snap.booksPosting, books: snap.books.map((b) => ({ key: b.key, bookId: bookIdFor(b.key) ?? b.key, markets: b.markets.map((m) => ({ key: m.key, outcomes: m.outcomes, players: m.players })) })), snapshots: probe.snapshots.length } : null,
+      probe: snap ? { at: Math.max(snap.at ?? 0, payload?.at ?? 0), booksPosting: snap.booksPosting, books: snap.books.map((b) => ({ key: b.key, bookId: bookIdFor(b.key) ?? b.key, markets: b.markets.map((m) => ({ key: m.key, outcomes: m.outcomes, players: m.players })) })), snapshots: probe.snapshots.length } : null,
       players: playerLines(tick, league),
       watch: whoToWatch(tick, candidates, league, { weather }),
       candidates: candidates.slice(0, 12),
