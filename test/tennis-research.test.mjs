@@ -28,12 +28,16 @@ test('a court is counted under its surface, by id or by name', () => {
 });
 
 test('a completed match is read whichever names the source uses; the winner is its word, else the sets, else the first player', () => {
-  const m = parseResult(sent(77, '2026-11-27', [1, 'Ana Uno'], [2, 'Bea Dos'], '6-4 3-6 6-2', { court: 3, courtName: 'I.hard', tier: 1, name: 'W35 Lousada', country: 'POR', round: 7 }), 'wta');
+  const m = parseResult({ ...sent(77, '2026-11-27', [1, 'Ana Uno'], [2, 'Bea Dos'], '6-4 3-6 6-2', { court: 3, courtName: 'I.hard', tier: 1, name: 'W35 Lousada', country: 'POR', round: 7 }), odd1: '1.51', odd2: '2.35' }, 'wta');
+  assert.deepEqual([m.wOdd, m.lOdd], [1.51, 2.35]);
   assert.deepEqual({ id: m.id, day: m.day, w: [m.wId, m.wName, m.wC], l: [m.lId, m.lName], score: m.score, court: m.court, tier: m.tier, tname: m.tname, country: m.country, round: m.round, kind: m.kind },
     { id: 'wta:77', day: '2026-11-27', w: [1, 'Ana Uno', 'ESP'], l: [2, 'Bea Dos'], score: '6-4 3-6 6-2', court: 3, tier: 1, tname: 'W35 Lousada', country: 'POR', round: 7, kind: null });
   // The source says the second player won: the score is turned to the winner's.
-  const said = parseResult({ ...sent(78, '2026-11-27', [1, 'Ana Uno'], [2, 'Bea Dos'], '4-6 6-7(3)'), match_winner: 2 }, 'wta');
-  assert.deepEqual([said.wId, said.lId, said.score, said.said], [2, 1, '6-4 7-6', true]);
+  const said = parseResult({ ...sent(78, '2026-11-27', [1, 'Ana Uno'], [2, 'Bea Dos'], '4-6 6-7(3)'), match_winner: 2, odd1: '1.3', odd2: '3.4' }, 'wta');
+  assert.deepEqual([said.wId, said.lId, said.score, said.said, said.wOdd, said.lOdd], [2, 1, '6-4 7-6', true, 3.4, 1.3], 'the winner\'s price with the winner');
+  // The source's own row, as it came on 2026-11-29: the ids as strings, a retirement in the score and in its own field.
+  const real = parseResult({ id: '67772634', matchId: '67772634', date: '2026-11-28T23:35:00.000Z', roundId: 10, player1Id: 78284, player2Id: 110769, tournamentId: 22322, match_winner: 78284, result: '7-6(4) 4-1 ret.', result_type: 'retired', odd1: '1.51', odd2: '2.35', player1: { id: 78284, name: 'Timo Legout', countryAcr: 'FRA' }, player2: { id: 110769, name: 'Luis Queiroz Miguel', countryAcr: 'BRA' }, tournament: { id: 22322, name: 'San Salvador Challenger', courtId: 1, rankId: 1, countryAcr: 'ESA', court: { id: 1, name: 'Hard' }, rank: { id: 1, name: 'Challengers/ITF tournaments > $10K' }, country: { name: 'El Salvador', acronym: 'ESA' } }, round: { id: 10, name: '1/2' }, matchKey: '78284-110769-22322-10' }, 'atp');
+  assert.deepEqual([real.id, real.wId, real.kind, real.score, real.court, real.tier, real.country, real.roundName, real.wOdd], ['atp:67772634', 78284, 'ret', '7-6 4-1', 1, 1, 'ESA', '1/2', 1.51]);
   // No word on the winner: the sets say it.
   const bySets = parseResult(sent(79, '2026-11-27', [1, 'Ana Uno'], [2, 'Bea Dos'], '3-6 2-6'), 'wta');
   assert.deepEqual([bySets.wId, bySets.score], [2, '6-3 6-2']);
@@ -135,7 +139,7 @@ test('a tick makes one call, writes its matches, and makes the ratings when a sp
   const status = await researchStatus(env, NOW + 180e3);
   assert.equal(status.budget.used, 4);
   assert.equal(status.back.atp, '2026-11-21', 'the span\'s first day is the next one\'s last');
-  assert.deepEqual(status.onFile.map((t) => [t.tour, t.matches, t.with_court]), [['atp', 3, 3], ['wta', 1, 1]]);
+  assert.deepEqual(status.onFile.map((t) => [t.tour, t.matches, t.with_court, t.with_odds]), [['atp', 3, 3, 0], ['wta', 1, 1, 0]]);
   assert.equal(status.shape.first.length, 2);
   assert.equal(status.ratings.players, 7);
   // A match read twice is on file once.
