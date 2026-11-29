@@ -875,3 +875,42 @@ test('the channel is sent the board\'s marked play, once: the best book\'s versi
   assert.deepEqual(posts, [['draftkings', 2], ['fanatics', 2]]);
   assert.equal(calls.length, 2);
 });
+
+test('the weather a game is played in reaches the tick that builds its slips: rough weather takes passing yards off them', async () => {
+  const { roughWeather, liveWeather, liveCandidates: cands } = await import('../worker/src/live-board.js');
+  const { runLiveProbe, liveWatchKey } = await import('../worker/src/live-probe.js');
+  // What is rough: wind at the top of its range, a coin-flip chance of rain, snow by name. Never under a roof that can close.
+  assert.equal(roughWeather({ windSpeed: '10 to 20 mph', precipChance: 0 }), true);
+  assert.equal(roughWeather({ windSpeed: '5 to 10 mph', precipChance: 20 }), false);
+  assert.equal(roughWeather({ windSpeed: '6 mph', precipChance: null, shortForecast: 'Light Snow' }), true);
+  assert.equal(roughWeather({ windSpeed: '6 mph', precipChance: 30, shortForecast: 'Slight Chance Rain Showers' }), false);
+  assert.equal(roughWeather({ roof: 'retractable', windSpeed: '25 mph', precipChance: 90 }), false, 'the roof is shut in weather like that');
+  assert.equal(roughWeather(null), false);
+  assert.equal(await liveWeather({ name: 'Boston Celtics at New York Knicks', date: '2026-11-22T18:00Z' }, 'nba', {}, 1), null, 'the NFL alone');
+  assert.equal(await liveWeather({ name: 'Washington Commanders at Philadelphia Eagles', date: '2026-11-22T18:00Z' }, 'nfl', null, 1), null);
+
+  const t = tick({ score: { PHI: 14, WSH: 10 } });
+  const wind = { roof: 'outdoor', windSpeed: '15 to 25 mph', precipChance: 10, shortForecast: 'Windy' };
+  const hasPass = (list) => list.some((c) => c.stat === 'passingYards');
+  assert.deepEqual([hasPass(cands(marketPayload, t, 'nfl')), hasPass(cands(marketPayload, t, 'nfl', { weather: wind }))], [true, false]);
+
+  // The tick itself: the same board in play, built once in fine weather and once in wind.
+  const kick = Date.UTC(2026, 10, 22, 18, 0);
+  const game = { id: 'wx', name: 'Washington Commanders at Philadelphia Eagles', date: '2026-11-22T18:00Z', league: 'nfl' };
+  const run = async (weather) => {
+    const m = new Map(); const env = { POTD_KV: { get: async (k) => m.get(k) ?? null, put: async (k, v) => { m.set(k, v); } } };
+    m.set(liveWatchKey('wx'), JSON.stringify({ ticks: [t] }));
+    const asked = [];
+    const deps = { index: { games: [game] }, events: async () => [{ id: 'e-wx', home_team: 'Philadelphia Eagles', away_team: 'Washington Commanders', commence_time: '2026-11-22T18:00:00Z' }], props: async () => marketPayload, weather: async (g) => { asked.push(g.id); return weather; } };
+    const r = await runLiveProbe(env, {}, kick + 90 * 60e3, { deps });
+    return { r, asked, play: JSON.parse(m.get('live:play:wx') ?? 'null') };
+  };
+  const fine = await run({ roof: 'outdoor', windSpeed: '5 mph', precipChance: 0, shortForecast: 'Sunny' });
+  assert.deepEqual(fine.asked, ['wx'], 'the weather is asked for the game being built');
+  assert.ok(fine.play.slips.length >= 1);
+  assert.ok(fine.play.slips.some((x) => x.legs.some((l) => l.stat === 'passingYards')), 'in fine weather the quarterback\'s passing yards are on the slip');
+  const windy = await run(wind);
+  const legs = (play) => (play?.slips ?? []).flatMap((s) => s.legs);
+  assert.ok(!legs(windy.play).some((l) => l.stat === 'passingYards'), 'no passing yards on a slip built in the wind');
+  assert.ok(legs(windy.play).every((l) => l.stat === 'rushingYards' || l.stat === 'receivingYards'));
+});

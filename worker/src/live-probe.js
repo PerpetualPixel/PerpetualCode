@@ -15,7 +15,7 @@
  */
 import { UPSTREAM } from './odds.js';
 import { listLeagueGames } from './prop-legs.js';
-import { ensureLivePlays } from './live-board.js';
+import { ensureLivePlays, liveWeather } from './live-board.js';
 
 /** The alt ladders the live parlay would use, and the main lines beside them, per league. */
 export const LIVE_MARKETS = {
@@ -151,7 +151,10 @@ export async function runLiveProbe(env, ctx, now = Date.now(), { deps = {} } = {
     // The slips are rebuilt here on every tick in play, so the tab opens on the current ones.
     const watchRaw = await env.POTD_KV.get(liveWatchKey(g.id)).catch(() => null);
     const tick = watchRaw ? JSON.parse(watchRaw)?.ticks?.at(-1) ?? null : null;
-    const plays = tick ? await ensureLivePlays(env, g, payload?.bookmakers?.length ? payload : null, tick, { league, now }).catch(() => null) : null;
+    // The weather the game is being played in goes into the build (an NFL game outdoors): rough weather takes passing yards off the slips
+    // and fades a catch. This is the tick that makes the slips, and until 2026-11-29 it built them without it.
+    const weather = tick ? await (deps.weather ? deps.weather(g) : liveWeather(g, league, ctx, now)) : null;
+    const plays = tick ? await ensureLivePlays(env, g, payload?.bookmakers?.length ? payload : null, tick, { league, now, weather }).catch(() => null) : null;
     done.push({ game: g.id, eventId: event.id, booksPosting: snap.booksPosting, markets: snap.books.reduce((n, b) => n + b.markets.length, 0), plays: plays ? plays.slips.length : 0 });
   }
   return { skipped: false, games: done };
