@@ -14,6 +14,10 @@
  *   - A mark whose channel is no longer set up is dropped: there is nothing to delete it with. Marks expire on
  *     their own after a few days, so a sweep that never runs leaves nothing behind.
  *
+ * The picks channel is not here and is never to be (2026-11-29, the owner: "those cards should not ever be deleted
+ * unless I ask for it"): PURGE_CHANNELS has no entry for it, so no mark can name it and the sweep has no webhook to
+ * delete there with (test/discord-picks.test.mjs holds this). The same goes for the pre-game leans channel.
+ *
  * Nobody else's messages are touched: the channels are read-only for members, so a live channel holds the
  * worker's cards and the owner's own posts, and the owner's stay.
  */

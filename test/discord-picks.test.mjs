@@ -6,6 +6,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { picksConfig, picksOf, pickWords, otherBooksLines, pickMessage, hooked, outcomeOf, settleWords, syncPicksDiscord, picksStatus, botTokenOf, PICKS_LEDGER_KEY, POST_WINDOW_MS } from '../worker/src/discord-picks.js';
+import { PURGE_CHANNELS, markForPurge, markForDayClear, purgeLiveCards } from '../worker/src/discord-purge.js';
+import { readFileSync } from 'node:fs';
 import { pickCardSvg, pickCardHeight, legWords, formWords, tierWords } from '../worker/src/pick-card.js';
 
 const HOOK = 'https://discord.com/api/webhooks/823456789012345678/pickDEF_ghi-jklMNOpqrSTUvwxYZ0123456789abcdefghijklmnopqrstuvwxyzABCDEF';
@@ -205,4 +207,50 @@ test('the status says what is set up and what went out, never an address or the 
   assert.deepEqual([s.channel, s.secretRejected, s.role, s.bot, s.botRejected, s.posted, s.open, s.replied, s.lastPostAt, s.lastError], [true, false, true, true, false, 1, 1, 0, NOW, null]);
   assert.ok(!JSON.stringify(s).includes('pickDEF') && !JSON.stringify(s).includes(BOT.slice(0, 12)));
   assert.deepEqual([(await picksStatus({ DISCORD_PICKS_WEBHOOK: 'nope', POTD_KV: env.POTD_KV })).secretRejected, (await picksStatus({ DISCORD_BOT_TOKEN: 'nope', POTD_KV: env.POTD_KV })).botRejected, (await picksStatus({ POTD_KV: env.POTD_KV })).channel], [true, true, false]);
+});
+
+test('a pick whose game is held over is still answered, from its own day\'s record', async () => {
+  const { env, store } = makeEnv();
+  const d = fakeDiscord();
+  const asked = [];
+  const day = (list) => async (dateKey) => { asked.push(dateKey); return dateKey === '2026-11-28' ? list : []; };
+  await run(env, NOW, d, { picks: day([bet()]) });
+  assert.equal(ledgerOf(store).posts['2026-11-28:1'].date, '2026-11-28');
+  // Three days on the day's record is neither today's nor yesterday's: it is read because the card is still open.
+  const later = NOW + 3 * 86400e3;
+  const settled = bet({ status: 'graded', result: 'loss', net: -1, settledAt: later, legs: [leg({ actual: 19, result: 'loss' })] });
+  asked.length = 0;
+  assert.deepEqual(await run(env, later, d, { picks: day([settled]) }), { posted: 0, replied: 1, failed: 0 });
+  assert.ok(asked.includes('2026-11-28'), `read ${asked.join(', ')}`);
+  assert.equal(d.calls.at(-1).body.content, '🪝 **HOOK** · Jalen Brunson Over 19.5 Pts (19) 🪝 · **−1.00u**');
+  assert.equal(d.calls.at(-1).body.message_reference.message_id, '900000000000000001');
+  // Answered, the day is no longer read for it.
+  asked.length = 0;
+  await run(env, later + 3600e3, d, { picks: day([settled]) });
+  assert.ok(!asked.includes('2026-11-28'));
+});
+
+test('the picks channel\'s cards and replies are never taken down: no delete, no edit, no mark for the sweep, no entry in it', async () => {
+  const hooks = Object.fromEntries(['DISCORD_LIVE_WEBHOOK', 'DISCORD_LIVE_LEAN_WEBHOOK', 'DISCORD_UPDATES_WEBHOOK', 'DISCORD_LIVE_BASKETBALL_WEBHOOK', 'DISCORD_NBA_RESULTS_WEBHOOK', 'DISCORD_FOOTBALL_WEBHOOK', 'DISCORD_NFL_RESULTS_WEBHOOK', 'DISCORD_WINS_WEBHOOK', 'DISCORD_PREGAME_WEBHOOK']
+    .map((k, i) => [k, `https://discord.com/api/webhooks/82345678901234568${i}/other${i}_ghi-jklMNOpqrSTUvwxYZ0123456789abcdefghijklmnopqrstuvwxyzABCDEFG`]));
+  const { env, store } = makeEnv({ ...hooks, DISCORD_PICKS_WEBHOOK: HOOK });
+  // The sweep knows no channel whose webhook is the picks channel's, under any name.
+  assert.ok(!('picks' in PURGE_CHANNELS) && !('pixel-picks' in PURGE_CHANNELS));
+  for (const [name, hookOf] of Object.entries(PURGE_CHANNELS)) assert.notEqual(hookOf(env), HOOK, `${name} is not the picks channel`);
+  assert.equal(await markForPurge(env, 'picks', '900000000000000001', NOW), false);
+  assert.equal(await markForDayClear(env, 'picks', '900000000000000001', NOW), false);
+
+  env.POTD_KV.list = async ({ prefix }) => ({ keys: [...store.keys()].filter((k) => k.startsWith(prefix)).map((name) => ({ name, metadata: null })) });
+  // A pick posted, settled and answered, then weeks of sweeps: Discord is only ever sent to, and nothing is marked.
+  const d = fakeDiscord();
+  await run(env, NOW, d, { picks: async () => [bet()] });
+  await run(env, NOW + 5 * 3600e3, d, { picks: async () => [bet({ status: 'graded', result: 'win', net: 0.71, legs: [leg({ actual: 27, result: 'win' })] })] });
+  for (const days of [0, 1, 15, 40]) await purgeLiveCards(env, NOW + days * 86400e3, { deps: { fetch: d.fetch } });
+  assert.deepEqual([...new Set(d.calls.map((c) => c.method))].sort(), ['GET', 'POST']);
+  assert.ok(![...store.keys()].some((k) => k.startsWith('discord:purge:') || k.startsWith('discord:dayclear:')), [...store.keys()].join(', '));
+  assert.equal(ledgerOf(store).posts['2026-11-28:1'].state, 'done');
+
+  // The file itself: it sends and replies, and has nothing that deletes, edits or hands a message to the sweep.
+  const src = readFileSync(new URL('../worker/src/discord-picks.js', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+  assert.doesNotMatch(src, /DELETE|PATCH|discord-purge|markFor/);
 });

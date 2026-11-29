@@ -18,6 +18,13 @@
  *     by the half point), 🅿️ PUSH or VOID. A reply needs the bot itself (a webhook cannot reply): DISCORD_BOT_TOKEN.
  *     Without it the outcome goes as a plain message under the cards. The card is never edited or deleted.
  *   - A small ledger (`discord:picks:ledger`) says what was posted and answered, so nothing goes twice.
+ *   - Nothing in this channel is ever taken down by the worker (2026-11-29, the owner again: "once that match is
+ *     completed, have the bot reply to the original posting ... Do it in the pixel pics channel. and then those cards
+ *     should not ever be deleted unless I ask for it"). This file sends and replies, and that is all: it never edits
+ *     or deletes a message, never marks one for the sweep (worker/src/discord-purge.js has no entry for this
+ *     channel, and its test holds it to that). A card or a reply comes down only by the owner's own word.
+ *   - A pick whose game is held over is still answered: while its card is open the pick is read from its own
+ *     day's record, however many days on (the ledger keeps an entry ten days).
  */
 import { deliver, readJson, discordConfig, webhookOf } from './discord.js';
 import { mayPing } from './discord-nba.js';
@@ -165,8 +172,11 @@ export async function syncPicksDiscord(env, now = Date.now(), { deps = {} } = {}
   const fail = (what, r) => { ledger.lastError = { at: now, what, status: r?.unknown ? 'no answer' : r?.status ?? null }; out.failed++; dirty = true; };
   const render = deps.render ?? (async (bet) => (await import('./card-render.js')).renderPickPng(bet));
   const picture = async (bet) => { try { return (await render(bet)) ?? null; } catch (e) { ledger.cardError = { at: now, message: String(e?.message ?? e).slice(0, 120) }; dirty = true; return null; } };
-  const bets = [];
-  for (const dateKey of [etDate(now), etDate(now - 86400e3)]) bets.push(...await picksOf(env, dateKey, deps));
+  // Today's picks and yesterday's, and the day of any card still open: a game held over is answered when it ends.
+  const dates = new Set([etDate(now), etDate(now - 86400e3)]);
+  for (const [id, e] of Object.entries(ledger.posts)) if (e.state === 'open') { const day = e.date ?? id.match(/^(\d{4}-\d{2}-\d{2}):/)?.[1]; if (day) dates.add(day); }
+  const bets = []; const seen = new Set();
+  for (const dateKey of dates) for (const b of await picksOf(env, dateKey, deps)) if (!seen.has(b.id)) { seen.add(b.id); bets.push({ ...b, dateKey }); }
   for (const bet of bets) {
     const e = ledger.posts[bet.id];
     if (!e) {
@@ -179,7 +189,7 @@ export async function syncPicksDiscord(env, now = Date.now(), { deps = {} } = {}
       ledger.posts[bet.id] = { state: 'sending', at: now };
       await write(env, ledger);
       const r = await deliver(fetcher, cfg.hook, card);
-      if (r.ok && r.id) { ledger.posts[bet.id] = { state: 'open', at: now, messageId: String(r.id), source: bet.mvp ? 'mvp' : 'picks', words: pickWords(bet).slice(0, 120) }; ledger.lastPostAt = now; out.posted++; }
+      if (r.ok && r.id) { ledger.posts[bet.id] = { state: 'open', at: now, date: bet.dateKey, messageId: String(r.id), source: bet.mvp ? 'mvp' : 'picks', words: pickWords(bet).slice(0, 120) }; ledger.lastPostAt = now; out.posted++; }
       else if (r.unknown || r.ok) { ledger.posts[bet.id] = { state: 'lost', at: now }; fail('post', r); }
       else { delete ledger.posts[bet.id]; fail('post', r); }
       dirty = true;
