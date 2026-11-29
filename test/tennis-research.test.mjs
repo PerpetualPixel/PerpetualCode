@@ -200,3 +200,58 @@ test('rows the reader cannot read stop it; the day\'s calls are a cap; a failed 
   assert.equal((await runResearchTick(env3, NOW + 16 * 60e3, { deps: { fetchPage: flaky, noRest: true } })).skipped, false);
   assert.equal(JSON.parse(env3.POTD_KV.store.get(RESEARCH_STATE_KEY)).form, 0, 'a failed read is not a refused form');
 });
+
+test('the rule: a lean where the read beats the price for a player the research has clear, a missed price on a near-even one, nothing on a pick\'em or a price that already charges', async () => {
+  const { edgeCall, LOWER_RULE } = await import('../worker/src/tennis-lower.js');
+  const imp = (pa, cut = 0.06) => ({ a: pa * (1 + cut), b: (1 - pa) * (1 + cut) });
+  // The research has A at 75%, the price at 60%: the read is 67.5%, the price asks 63.6%.
+  const edge = edgeCall({ pModel: 0.75, market: { a: 0.6, b: 0.4 }, implied: imp(0.6), depth: 'full' });
+  assert.deepEqual([edge.kind, edge.find, edge.side, Math.round(edge.share * 1000), Math.round(edge.edge * 1000)], ['lean', 'edge', 'a', 675, 39]);
+  // The same on a partial read moves the price less: no room left.
+  assert.deepEqual([edgeCall({ pModel: 0.75, market: { a: 0.6, b: 0.4 }, implied: imp(0.6), depth: 'partial' }).reason], ['priced']);
+  // The research agrees with the price: the price already charges for it.
+  const priced = edgeCall({ pModel: 0.66, market: { a: 0.65, b: 0.35 }, implied: imp(0.65), depth: 'full' });
+  assert.deepEqual([priced.kind, priced.reason, priced.side], ['none', 'priced', 'a']);
+  // Near even by the research and by the price: a pick'em.
+  assert.equal(edgeCall({ pModel: 0.53, market: { a: 0.52, b: 0.48 }, implied: imp(0.52), depth: 'full' }).reason, 'pickem');
+  // The price has B a clear favourite and the research has it near even: the missed price is on A, the underdog.
+  const dog = edgeCall({ pModel: 0.5, market: { a: 0.3, b: 0.7 }, implied: imp(0.3), depth: 'full' });
+  assert.deepEqual([dog.kind, dog.find, dog.side], ['lean', 'price', 'a']);
+  // The research clear on the price's underdog.
+  const flip = edgeCall({ pModel: 0.62, market: { a: 0.45, b: 0.55 }, implied: imp(0.45), depth: 'full' });
+  assert.deepEqual([flip.kind, flip.find, flip.side], ['lean', 'edge', 'a']);
+  // Too far apart: the price knows something.
+  assert.equal(edgeCall({ pModel: 0.8, market: { a: 0.5, b: 0.5 }, implied: imp(0.5), depth: 'full' }).reason, 'apart');
+  assert.equal(edgeCall({ pModel: null, market: { a: 0.5, b: 0.5 }, implied: imp(0.5), depth: 'full' }).reason, 'unread');
+  assert.equal(edgeCall({ pModel: 0.75, market: { a: 0.6, b: 0.4 }, implied: imp(0.6), depth: 'thin' }).reason, 'unread');
+  assert.equal(LOWER_RULE.pickem, 0.57);
+});
+
+test('the back-test reads each match as it stood going in, never with its own result, and scores the rules at the prices kept', async () => {
+  const { summariseBacktest, BACKTEST_RULES, getResearchBacktest, rebuildRatings, ensureResearchTables } = await import('../worker/src/tennis-research.js');
+  // A strong player (1) and a weak one (2) with a field of others; the book prices every match of theirs at evens.
+  const rows = [];
+  for (let d = 1; d <= 28; d++) {
+    const day = `2026-10-${String(d).padStart(2, '0')}`;
+    rows.push({ ...row(day, 1, 100 + d), id: `atp:a${d}`, score: '6-2 6-2', w_odd: 2, l_odd: 1.8, country: 'ESP' });
+    rows.push({ ...row(day, 200 + d, 2), id: `atp:b${d}`, score: '6-2 6-2', w_odd: 2, l_odd: 1.8, country: 'ESP' });
+  }
+  rows.push({ ...row('2026-10-29', 1, 2), id: 'atp:final', score: '6-1 6-1', w_odd: 2.1, l_odd: 1.74, country: 'ESP' });
+  const seen = [];
+  rateMatches(rows, null, { now: NOW, onMatch: (m, w, l, net) => { if (m.id === 'atp:final') seen.push([w.n, l.n, w.r > l.r, net]); } });
+  assert.deepEqual(seen, [[28, 28, true, 0]], 'going into the last match: 28 each on file, and its own result not yet counted');
+  forgetResearchTables();
+  const env = makeEnv();
+  await ensureResearchTables(env);
+  await storeMatches(env, rows.map((m) => ({ id: m.id, tour: 'atp', day: m.day, tier: 0, court: 2, courtName: 'Clay', country: 'ESP', wId: m.w_id, wName: m.w_name, wC: 'ESP', lId: m.l_id, lName: m.l_name, lC: 'FRA', score: m.score, wOdd: m.w_odd, lOdd: m.l_odd })));
+  await rebuildRatings(env, NOW, 180);
+  const bt = await getResearchBacktest(env);
+  // Only the last match has both players with enough on file: their opponents were each seen once.
+  assert.equal(bt.samples, 1);
+  assert.ok(bt.calls.research < bt.calls.price, 'the research called the winner better than a price that had the winner the underdog');
+  assert.deepEqual(Object.keys(bt.rules), Object.keys(BACKTEST_RULES));
+  // Research far from the price (a 28-0 player against an 0-28 one, priced as the underdog): past the limit, no lean; with no limit, a winning lean at 2.1.
+  assert.deepEqual([bt.rules['in use'].leans, bt.rules['in use'].none.apart], [0, 1]);
+  assert.deepEqual([bt.rules['no limit apart'].leans, bt.rules['no limit apart'].wins, bt.rules['no limit apart'].units, bt.rules['no limit apart'].dog.n], [1, 1, 1.1, 1]);
+  assert.equal(summariseBacktest([]).samples, 0);
+});

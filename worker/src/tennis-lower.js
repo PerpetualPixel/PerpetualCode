@@ -108,6 +108,49 @@ export const LOWER_APART_RANK = 0.45;
 /** A lean the read gives this much more than its price asks is marked as having room. */
 export const LOWER_VALUE = 0.02;
 
+/**
+ * The rule for a lean from the research (2026-11-29, the owner: "find the
+ * edge on each match and post those leans. If there's no clear edge, it's
+ * a 50/50 ... don't offer it as a lean. Filter out those pick'em matches
+ * ... there might be a missed price, and that's what I want this to
+ * find").
+ *
+ * The read of a match is the price's share moved toward the research's
+ * (worker/src/tennis-research.js: the two players' ratings from their
+ * results, on this surface) by `weight`, more where more matches are on
+ * file. A side is a lean when the read gives it `edge` more than its
+ * price asks and the research itself has that player clear of a coin flip
+ * (`pickem`). A side the research has near even is a lean only as a
+ * missed price: `edgeDog` of room. Past `apart` between the research and
+ * the price there is no lean: a gap that wide is the price knowing what a
+ * results table cannot (an injury, a player back from a long break).
+ * The numbers are tested against the results on file and the prices the
+ * source kept with them (tennis-research.js backtest).
+ */
+export const LOWER_RULE = { weight: { full: 0.5, partial: 0.3 }, pickem: 0.57, edge: 0.03, edgeDog: 0.06, dogFloor: 0.42, apart: 0.25 };
+
+/**
+ * The rule on one match: `pModel` is player A's share by the research,
+ * `market` the two shares with the book's cut out, `implied` what each
+ * price asks, `depth` 'full' or 'partial'. Returns {kind: 'lean', find:
+ * 'edge'|'price', side, share, model, market, implied, edge} or {kind:
+ * 'none', reason: 'unread'|'apart'|'pickem'|'priced', ...the research's
+ * own side}.
+ */
+export function edgeCall({ pModel, market, implied, depth }, rule = LOWER_RULE) {
+  const w = rule.weight[depth];
+  if (!w || !Number.isFinite(pModel) || !market || !implied) return { kind: 'none', reason: 'unread' };
+  const pA = market.a + w * (pModel - market.a);
+  const view = (side) => { const of = (p) => (side === 'a' ? p : 1 - p); return { side, share: of(pA), model: of(pModel), market: of(market.a), implied: implied[side], edge: of(pA) - implied[side] }; };
+  const a = view('a'); const b = view('b');
+  const best = a.edge >= b.edge ? a : b;
+  const fav = pModel >= 0.5 ? a : b;
+  if (Math.abs(pModel - market.a) > rule.apart) return { kind: 'none', reason: 'apart', ...fav };
+  if (best.model >= rule.pickem && best.edge >= rule.edge) return { kind: 'lean', find: 'edge', ...best };
+  if (best.model >= rule.dogFloor && best.model < rule.pickem && best.edge >= rule.edgeDog) return { kind: 'lean', find: 'price', ...best };
+  return { kind: 'none', reason: fav.model < rule.pickem ? 'pickem' : 'priced', ...fav };
+}
+
 /** Player A's share of a match on ranking points alone. */
 export function rankShare(pointsA, pointsB) {
   const a = (Math.max(0, pointsA) + LOWER_RANK_PRIOR) ** LOWER_RANK_POWER; const b = (Math.max(0, pointsB) + LOWER_RANK_PRIOR) ** LOWER_RANK_POWER;
