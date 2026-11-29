@@ -28,6 +28,13 @@
  *     FanDuel for half a unit, under the same rules (no straight at -200 or worse). Its Why carries the research:
  *     the edge, the form, who the player beat, the week so far. It is graded from the draw, as the board grades it.
  *
+ *   - The card (2026-11-29, the owner, on the first one: "you took me quite literal with the who, what, when, where,
+ *     why. Condense the information ... easier to read ... I don't see any analysis about the play styles ... tighten
+ *     it up and put some pertinent information in there"): each call is a three-line head (the play, the match, when
+ *     and where to bet it) and a few short labelled lines under it (Edge, Styles or Matchup, Form, This week, Best
+ *     wins, Watch, Line), made from the read's own facts (tourNotes, lowerNotes). The play styles are the tours'
+ *     read (worker/src/tennis-form.js); the research below the tours has results only, so no style is claimed there.
+ *
  * The webhook URL is a credential: read from the environment, never logged, never returned by a route.
  */
 import { readJson, deliver, discordConfig, webhookOf } from './discord.js';
@@ -107,6 +114,87 @@ export function marketWords(leg) {
   }
 }
 
+/** "M. Matoula" for "Martha Matoula": the first name to its initial, everything after it kept (a double surname stays whole). */
+export const shortName = (name) => { const p = String(name ?? '').trim().split(/\s+/); return p.length < 2 || p[0].length < 2 ? p.join(' ') : `${p[0][0]}. ${p.slice(1).join(' ')}`; };
+const esc = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/** Both players' names shortened wherever a line has them. */
+const shorten = (s, names) => names.reduce((x, n) => (n ? x.split(n).join(shortName(n)) : x), String(s));
+const tidy = (s) => String(s).replace(/ in the last (\d+)\b/g, ' L$1').replace(/ \((?:[WL] ?)+, latest first\)/g, '').replace(/ games a match/g, ' games/match').replace(/ here\b/g, '').replace(/\s+/g, ' ').trim();
+
+/**
+ * A tour lean's short lines, from the read's own (worker/src/tennis-picks.js writes them): the edge, the two styles on
+ * the surface, the form, and what the matchup read moved on. [[label, text], ...], the most telling first.
+ */
+export function tourNotes(lean, o) {
+  const names = [lean.a, lean.b];
+  const why = lean.why ?? [];
+  const notes = [];
+  const mine = (p) => (lean.side === 'a' ? p : 1 - p);
+  const alone = o.market === 'ml' && Number.isFinite(lean.pModel) ? ` · the model alone ${pct(mine(lean.pModel))}` : '';
+  notes.push(['Edge', `${pct(o.prob)} to land vs ${pct(impliedOf(o.american))} priced${alone}`]);
+  const style = why.find((w) => /^Style on /.test(w));
+  const s = style?.match(/^Style on ([^:]+): (.+?) an? ([^,;]+), (.+?) an? ([^,;]+?)(?:; surface Elo gives (.+?) (\d+%))?$/);
+  if (s) notes.push(['Styles', `${shortName(s[2])} ${s[3]} vs ${shortName(s[4])} ${s[5]} · ${s[1]}${s[6] ? ` · surface Elo ${shortName(s[6])} ${s[7]}` : ''}`]);
+  const form = why.find((w) => /^Form: /.test(w));
+  if (form) notes.push(['Form', tidy(shorten(form.slice(6), names)).replace(/: /g, ' ').replace(/; /g, ' · ')]);
+  // What the matchup read moved on: the lines between the style and the price.
+  const from = why.findIndex((w) => /^Style on |^No serve numbers/.test(w));
+  const to = why.findIndex((w) => / has it at .* which asks for /.test(w));
+  const moved = from >= 0 && to > from ? why.slice(from + 1, to) : [];
+  const flagged = (lean.opponentFlags ?? []).length ? [`${lean.opponent} flagged for ${lean.opponentFlags.join(' and ')}`] : [];
+  if (moved.length || flagged.length) notes.push(['Matchup', [...moved.slice(0, 2), ...flagged].map((w) => tidy(shorten(w, names))).join(' · ')]);
+  return notes;
+}
+
+/**
+ * A researched lean's short lines, from the board's call and its research lines (worker/src/tennis-lower.js
+ * researchWhy): the edge, the matchup (rankings, ratings on the surface, who is at home), the form, the week, who the
+ * player beat, the head to head, what to watch, and where the price has gone. `m` is the board's match.
+ */
+export function lowerNotes(m, c) {
+  const names = [m.a, m.b];
+  const me = c.name; const opp = c.side === 'a' ? m.b : m.a;
+  const why = c.why ?? [];
+  const line = (re) => why.find((w) => re.test(w)) ?? null;
+  const notes = [];
+  notes.push(['Edge', `${pct(c.share)} to win vs ${pct(impliedOf(c.american))} priced${Number.isFinite(c.model) ? ` · the research alone ${pct(c.model)}` : ''}${c.find === 'price' ? ' · a missed price' : ''}`]);
+
+  const surface = line(/^Where: /)?.match(/, ((?:indoor )?(?:hard|clay|grass))$/)?.[1] ?? null;
+  const rk = (side) => (c.ranks?.[side]?.rank ? `#${c.ranks[side].rank}` : 'unranked');
+  const other = c.side === 'a' ? 'b' : 'a';
+  const matchup = [];
+  if (c.ranks?.a?.rank || c.ranks?.b?.rank) matchup.push(`${rk(c.side)} vs ${rk(other)}`);
+  const rated = line(/^Ratings from results/)?.match(new RegExp(`: ${esc(m.a)} (\\d+), ${esc(m.b)} (\\d+)`));
+  if (rated) matchup.push(`${surface ? `${surface} ` : ''}rating ${c.side === 'a' ? rated[1] : rated[2]} v ${c.side === 'a' ? rated[2] : rated[1]}`);
+  else if (surface) matchup.push(surface);
+  if (why.some((w) => w.startsWith(`${me} is playing at home`))) matchup.push('at home');
+  if (why.some((w) => w.startsWith(`${opp} is playing at home`))) matchup.push(`${shortName(opp)} at home`);
+  if (matchup.length) notes.push(['Matchup', matchup.join(' · ')]);
+
+  const form = line(/^Form: /);
+  if (form) notes.push(['Form', tidy(shorten(form.slice(6), names)).replace(/ L\d+ there/g, '').replace(/, (\d+-\d+) on /g, ', $1 ').replace(/; /g, ' · ')]);
+  const week = line(/^This week: /);
+  if (week) notes.push(['This week', tidy(shorten(week.slice(11), names)).replace(/; /g, ' · ')]);
+  const beat = line(new RegExp(`^${esc(me)}( \\(#\\d+\\))?: beat `))?.match(/: beat (.+?) in the last six weeks/)?.[1];
+  if (beat) notes.push(['Best wins', beat.split(', ').slice(0, 3).map((x) => { const r = x.match(/^(.+?)( \(#\d+\))?$/); return `${shortName(r[1])}${r[2] ?? ''}`; }).join(', ')]);
+  const h2h = line(/^Head to head on file: /)?.match(new RegExp(`: ${esc(m.a)} (\\d+), ${esc(m.b)} (\\d+)`));
+  if (h2h) notes.push(['H2H', `${c.side === 'a' ? h2h[1] : h2h[2]}-${c.side === 'a' ? h2h[2] : h2h[1]} on file`]);
+
+  // What to watch: a load, a layoff or a retirement on either player, a step up in level, a rating climbing fast across the net.
+  const watch = [];
+  for (const w of why) {
+    const x = w.match(/^(.+?) (has not played in \d+ days|has played \d+ match(?:es)? in the last week|retired from the last match|has (?:one|no) match at this level)/);
+    if (x && names.includes(x[1])) watch.push(`${shortName(x[1])} ${x[2].replace('has played ', '').replace(' in the last week', ' in a week').replace('has not played in ', 'off ').replace(/has (one|no) match at this level/, 'new to this level')}`);
+  }
+  const trend = line(/^Ratings from results/)?.match(new RegExp(`${esc(opp)} up (\\d+) in a month`));
+  if (trend) watch.push(`${shortName(opp)} rating up ${trend[1]} in a month`);
+  if (watch.length) notes.push(['Watch', watch.slice(0, 3).join(' · ')]);
+
+  const opened = m.open?.[c.side];
+  if (Number.isFinite(opened) && opened !== c.american) notes.push(['Line', `opened ${fmt(opened)}, now ${fmt(c.american)}`]);
+  return notes;
+}
+
 const matchOf = (lean) => ({ matchId: lean.matchId, tour: lean.tour, event: lean.event ?? null, round: lean.round ?? null, commenceMs: lean.commenceMs, a: lean.a, b: lean.b });
 
 /** Every side option on a lean that clears the call bar and is one of the priced markets, each with its match. */
@@ -115,7 +203,7 @@ const optionsOf = (lean) => {
   return [lean.main, ...(lean.sideOptions ?? []), ...(lean.setBetting ?? [])]
     .filter((o) => o && o.side === lean.side && PIECE_MARKETS.includes(o.market) && Number.isFinite(o.american) && Number.isFinite(o.prob) && Number.isFinite(o.edge) && o.prob >= CALL_MIN_PROB && o.edge >= CALL_MIN_EDGE)
     .filter((o) => { const k = `${o.market}|${o.point}|${o.side}`; if (seen.has(k)) return false; seen.add(k); return true; })
-    .map((o) => ({ ...o, match: matchOf(lean), why: lean.why ?? [] }));
+    .map((o) => ({ ...o, match: matchOf(lean), why: lean.why ?? [], notes: tourNotes(lean, o) }));
 };
 
 /** A leg as the call keeps it: what the card says and what grading needs, nothing of the book's full quote list. */
@@ -124,6 +212,7 @@ const slim = (l, extra = {}) => ({
   short: l.short, label: l.label ?? null, prob: l.prob, american: extra.american ?? l.american, book: extra.book ?? l.book ?? null,
   link: linkOk(extra.link ?? l.link) ? (extra.link ?? l.link) : null, why: (l.why ?? []).slice(0, l.deep ? 5 : 1).map((w) => trim(w, l.deep ? 260 : 180)),
   ...(l.deep ? { deep: true, find: l.find ?? null } : {}),
+  notes: (l.notes ?? []).slice(0, 8).map(([k, v]) => [trim(k, 20), trim(v, 280)]),
 });
 
 /**
@@ -143,7 +232,7 @@ export function lowerCalls(board, { tomorrow, after = 0 } = {}) {
     const leg = {
       match: { matchId: lowerLegId(m.id), tour: m.tour, event: m.comp ?? null, round: null, commenceMs: m.start, a: m.a, b: m.b },
       market: 'ml', side: c.side, point: null, sideWord: null, short: `${c.name} ML`, label: null, prob: c.share, edge: c.edge, american: c.american, book: 'FanDuel', bookId: 'fanduel', link,
-      quotes: [{ bookId: 'fanduel', book: 'FanDuel', american: c.american, link }], why, deep: true, find: c.find ?? null,
+      quotes: [{ bookId: 'fanduel', book: 'FanDuel', american: c.american, link }], why, deep: true, find: c.find ?? null, notes: lowerNotes(m, c),
     };
     if (c.american > STRAIGHT_MIN) straights.push({ kind: 'straight', legs: [slim(leg)], prob: c.share, units: LOWER_UNITS, american: c.american, book: 'FanDuel', link });
     else pieces.push({ matchId: leg.match.matchId, prob: c.share, leg });
@@ -214,28 +303,29 @@ export function pregameSlate(leans, { tomorrow, matchesTomorrow = 0, lower = nul
   return { date: tomorrow, matches: matchesTomorrow + lowerMatches, calls, units: round2(units), ...(sameDay ? { sameDay: true } : {}) };
 }
 
-function straightBlock(c) {
+/** A call's labelled lines, at most `max` of them: "**Edge** 53% to win vs 47% priced". A call kept from before the lines has its first reason. */
+const noteLines = (l, max) => ((l.notes ?? []).length ? l.notes.slice(0, max).map(([k, v]) => `**${md(k)}** ${mdLong(v)}`) : l.why?.[0] ? [`**Why** ${mdLong(l.why[0])}`] : []);
+const versus = (l) => (l.side === 'b' ? l.match.a : l.match.b);
+
+/** A straight: the play, the match, when and where, then its lines. */
+function straightBlock(c, max) {
   const l = c.legs[0]; const m = l.match;
   return [
-    `**${c.n}. ${md(l.short)} · ${fmt(l.american)} at ${md(l.book)} · ${unitsOf(c.units)}**`,
-    `• **Who:** ${md(m.a)} vs ${md(m.b)}${m.event ? ` · ${md(m.event)}` : ''}`,
-    `• **What:** ${marketWords(l)}${l.find === 'price' ? ' · a missed price' : ''}`,
-    `• **When:** ${tipWords(m.commenceMs)}`,
-    `• **Where:** ${md(l.book)}${l.link ? ` · [Bet it](${l.link})` : ''}`,
-    `• **Why:** ${pct(l.prob)} by the read vs ${pct(impliedOf(l.american))} asked${l.why[0] ? ` · ${md(l.why[0])}` : ''}`,
-    // A researched lean's narrative: the form, who the player beat, the week so far, each its own bullet.
-    ...(l.deep ? l.why.slice(1).map((w) => `• ${mdLong(w)}`) : []),
+    `**${c.n} · ${md(l.short)} · ${fmt(l.american)} · ${unitsOf(c.units)}**`,
+    `vs ${md(versus(l))}${m.event ? ` · ${md(m.event)}` : ''}`,
+    `${tipWords(m.commenceMs)} · ${md(l.book)}${l.link ? ` · [Bet it](${l.link})` : ''}`,
+    ...noteLines(l, max),
   ];
 }
 
-function parlayBlock(c) {
+/** A parlay: the price and the book, each leg on its own line with its match and time, the edge, then each leg's first telling line. */
+function parlayBlock(c, max) {
   return [
-    `**${c.n}. Parlay · ${fmt(c.american)} at ${md(c.book)} · ${unitsOf(c.units)}**`,
-    ...c.legs.map((l) => `• **Leg:** ${md(l.short)} · ${fmt(l.american)} at ${md(l.book)}`),
-    `• **Who:** ${c.legs.map((l) => `${md(l.match.a)} vs ${md(l.match.b)}`).join(' · ')}`,
-    `• **When:** ${c.legs.map((l) => tipWords(l.match.commenceMs)).join(' · ')}`,
-    `• **Where:** ${md(c.book)}`,
-    `• **Why:** together ${pct(c.prob)} to land vs ${pct(impliedOf(c.american))} asked; the legs are ${c.legs.map((l) => pct(l.prob)).join(' and ')} by the read`,
+    `**${c.n} · Parlay · ${fmt(c.american)} · ${unitsOf(c.units)}**`,
+    `${c.legs.length} legs at ${md(c.book)}`,
+    ...c.legs.map((l) => `▸ ${md(l.short)} ${fmt(l.american)} · vs ${md(versus(l))} · ${tipWords(l.match.commenceMs)}`),
+    `**Edge** ${pct(c.prob)} to land vs ${pct(impliedOf(c.american))} priced · legs ${c.legs.map((l) => pct(l.prob)).join(', ')}`,
+    ...(max > 1 ? c.legs.flatMap((l) => { const n = (l.notes ?? []).find(([k]) => k !== 'Edge'); return n ? [`**${md(shortName(l.side === 'b' ? l.match.b : l.match.a))}** ${mdLong(n[1])}`] : []; }) : []),
   ];
 }
 
@@ -244,18 +334,17 @@ export function pregameMessage(slate, { role = null } = {}) {
   const day = dayLabel(slate.date);
   // A morning catch-up is today's slate, and says so.
   const when = slate.sameDay ? 'Today' : 'Tomorrow';
-  const description = [
-    `Pre-game calls for **${day}**, posted ${slate.sameDay ? 'this morning' : 'tonight'}. Not live: each one is graded, and its result goes to the tennis results channel.`,
-    '',
-    ...slate.calls.flatMap((c) => [...(c.kind === 'parlay' ? parlayBlock(c) : straightBlock(c)), '']),
-  ].join('\n').trim().slice(0, 4000);
   const n = slate.calls.length;
+  const head = `**${n} lean${n === 1 ? '' : 's'} · ${round2(slate.units)}u** for ${slate.sameDay ? 'today' : 'tomorrow'}. Pre-game, not live. Results post to tennis-results.`;
+  // Every line that fits: a long slate drops each call's last lines before it is cut short.
+  const body = (max) => [head, '', ...slate.calls.flatMap((c) => [...(c.kind === 'parlay' ? parlayBlock(c, max) : straightBlock(c, max)), ''])].join('\n').trim();
+  const description = ([8, 6, 5, 4, 3, 2, 1].map(body).find((d) => d.length <= 3900) ?? body(1)).slice(0, 4000);
   const payload = {
     content: role ? `<@&${role}> ${when.toLowerCase()}'s tennis leans are up` : `${when}'s tennis leans are up`,
     allowed_mentions: role ? mayPing(`&${role}`) : { parse: [] },
     embeds: [{
       color: PREGAME_COLOR, title: `🎾 ${when}'s tennis leans · ${day}`, url: SITE, description,
-      footer: { text: `${n} lean${n === 1 ? '' : 's'} · ${round2(slate.units)}u total · pre-game, not live · perpetualpicks.com` },
+      footer: { text: 'Pre-game, not live · perpetualpicks.com' },
     }],
   };
   return { payload, file: null, plain: payload };
