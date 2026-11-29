@@ -1013,10 +1013,22 @@ export function playSummary(slips, reads) {
  * then a near number; then a pick'em lineup, whose payout is not a price to rank against odds. Each is {bookId,
  * book, american, decimal, pickem, multiple, differs, legs: [{player, stat, label, point, price, link, differs}]}.
  * Nothing is read from the feed for this: the reads already ask every one of these books.
+ *
+ * A price that is not a price (2026-11-29, the first board with this on it): a book's line can sit in the feed
+ * long after the book moved it. Fanatics was carried at +165 and +115 on two legs every other book had near -230
+ * and -275, a "best price" of +470 on a play priced -118 everywhere else. So a book's price for a leg is not
+ * taken when:
+ *   - its market was last updated more than STALE_MS before the read (the feed stamps each market); or
+ *   - it is out of line with the other books by more than OUT_OF_LINE of implied chance, on that same number
+ *     (the middle of the others' prices; a pick'em app's flat price is no part of it).
+ * Such a book is `notUp` with `why: 'stale'`. The play's own book (`own`) is never judged this way: the slip was
+ * built on its price, and the NFL builds a slip precisely where a book is out of line by a little.
  */
 export const PLAY_BOOKS = ['draftkings', 'fanduel', 'caesars', 'betmgm', 'hardrock', 'fanatics', 'bet365', 'betrivers', 'espnbet', 'prizepicks'];
 export const NEAR_NUMBER = 0.1;
-export function slipBooks(payload, tick, league, legs) {
+export const STALE_MS = 20 * 60e3;
+export const OUT_OF_LINE = 0.12;
+export function slipBooks(payload, tick, league, legs, { own = null } = {}) {
   const lower = (s) => String(s ?? '').toLowerCase();
   const stats = LIVE_STAT[league] ?? {};
   const want = (legs ?? []).map((l) => ({ player: l.player, stat: l.stat, label: l.label ?? LIVE_LABEL[l.stat] ?? l.stat, point: Number(l.point), key: `${lower(l.player)}|${l.stat}` }));
@@ -1025,11 +1037,16 @@ export function slipBooks(payload, tick, league, legs) {
   const box = new Map((tick?.box ?? []).map((p) => [lower(p.name), p]));
   // book -> leg -> number -> the book's best price for it (a number can be in the main market and on the ladder).
   const have = new Map();
+  const readAt = Number(payload?.fullAt ?? payload?.at);
+  const old = new Set();
   for (const b of payload?.bookmakers ?? []) {
     const id = bookIdFor(b.key) ?? b.key;
     if (!PLAY_BOOKS.includes(id)) continue;
     for (const m of b.markets ?? []) {
       const stat = stats[m.key]; if (!stat) continue;
+      // A market the feed last updated long before the read is not the book's price now.
+      const updated = Date.parse(m.last_update);
+      if (id !== own && Number.isFinite(updated) && Number.isFinite(readAt) && readAt - updated > STALE_MS) { old.add(id); continue; }
       for (const o of m.outcomes ?? []) {
         if (o.name !== 'Over' || !Number.isFinite(o.point) || !Number.isFinite(o.price)) continue;
         const key = `${lower(o.description)}|${stat}`;
@@ -1042,11 +1059,24 @@ export function slipBooks(payload, tick, league, legs) {
       }
     }
   }
+  // The middle of the other books' implied chance for a leg at a number: what a price is out of line against.
+  const others = (key, point, except) => {
+    const xs = [];
+    for (const [id, lines] of have) { if (id === except || id === 'prizepicks') continue; const q = lines.get(key)?.get(point); if (q) xs.push(impliedOf(q.price)); }
+    return xs.length ? median(xs) : null;
+  };
   const books = []; const notUp = [];
   for (const id of PLAY_BOOKS) {
     const lines = have.get(id);
     const name = SPORTSBOOKS[id]?.name ?? id;
-    const picked = want.map((w) => {
+    let suspect = false;
+    const inLine = (w, leg) => {
+      if (!leg || id === own || id === 'prizepicks') return leg;
+      const mid = others(w.key, leg.point, id);
+      if (mid != null && mid - impliedOf(leg.price) > OUT_OF_LINE) { suspect = true; return null; }
+      return leg;
+    };
+    const picked = want.map((w) => inLine(w, (() => {
       const byPoint = lines?.get(w.key);
       if (!byPoint) return null;
       const exact = byPoint.get(w.point);
@@ -1055,10 +1085,10 @@ export function slipBooks(payload, tick, league, legs) {
       const near = [...byPoint.entries()].filter(([pt]) => pt > current && Math.abs(pt - w.point) <= Math.abs(w.point) * NEAR_NUMBER)
         .sort((a, c) => Math.abs(a[0] - w.point) - Math.abs(c[0] - w.point) || a[0] - c[0])[0];
       return near ? { player: w.player, stat: w.stat, label: w.label, point: near[0], price: near[1].price, link: near[1].link, differs: true } : null;
-    });
+    })()));
     const pickem = id === 'prizepicks';
     const decimal = picked.every(Boolean) ? (pickem ? PICKEM_POWER[picked.length] ?? null : picked.reduce((d, l) => d * americanToDecimal(l.price), 1)) : null;
-    if (!Number.isFinite(decimal) || decimal <= 1) { notUp.push({ bookId: id, book: name, missing: want.filter((w, i) => !picked[i]).map((w) => w.player), has: picked.filter(Boolean).length }); continue; }
+    if (!Number.isFinite(decimal) || decimal <= 1) { notUp.push({ bookId: id, book: name, missing: want.filter((w, i) => !picked[i]).map((w) => w.player), has: picked.filter(Boolean).length, ...(suspect || (old.has(id) && !picked.every(Boolean)) ? { why: 'stale' } : {}) }); continue; }
     books.push({ bookId: id, book: name, pickem, decimal: Math.round(decimal * 10000) / 10000, american: pickem ? null : toAmerican(decimal), multiple: pickem ? decimal : null, differs: picked.some((l) => l.differs), legs: picked });
   }
   const rank = (b) => (b.pickem ? 2 : b.differs ? 1 : 0);
@@ -1149,7 +1179,7 @@ export async function getLiveBoard(env, now = Date.now(), { ctx = null, legsBook
     // Each slip with every book's version of it (slipBooks), from this read of the odds: the card lists them under the best price.
     // Not a play with a leg already reached: no book has that line any more, and on the first night every book was listed as
     // "not up" under such a play, the one shown as its best among them. It is shown as it was posted.
-    const slipList = plays && !withheld ? refreshSlips(plays.slips, tick, league).map((sl) => (tick?.state === 'in' && payload?.bookmakers && !sl.legs.some((l) => l.cleared) ? { ...sl, ...slipBooks(payload, tick, league, sl.legs) } : sl)) : [];
+    const slipList = plays && !withheld ? refreshSlips(plays.slips, tick, league).map((sl) => (tick?.state === 'in' && payload?.bookmakers && !sl.legs.some((l) => l.cleared) ? { ...sl, ...slipBooks(payload, tick, league, sl.legs, { own: sl.bookId }) } : sl)) : [];
     const reads = withheld ? [] : game;
     out.push({
       play: playSummary(slipList, reads),

@@ -12632,7 +12632,7 @@ function liveSlip(group, i, elapsed = null, gameId = '', onBets = null) {
   const books = best ? `<div class="live-books-stack" role="group" aria-label="Sportsbooks with this play">
       ${liveBestBlock(best, s.legs.length)}
       ${rest.length ? `<p class="live-books-also"><strong>Also up at ${rest.length} more book${rest.length === 1 ? '' : 's'}</strong><small>Tap one to add the slip</small></p>${rest.map(liveBookRow).join('')}` : ''}
-      ${notUp.length ? `<p class="live-books-not"><strong>Not up right now</strong> ${esc(notUp.map((n) => `${n.book}${n.has ? ` (no ${n.missing.map(liveLastName).join(', ')} line)` : ''}`).join(' · '))}</p>` : ''}
+      ${notUp.length ? `<p class="live-books-not"><strong>Not up right now</strong> ${esc(notUp.map((n) => `${n.book}${n.why === 'stale' ? ' (its price is not current)' : n.has ? ` (no ${n.missing.map(liveLastName).join(', ')} line)` : ''}`).join(' · '))}</p>` : ''}
       <p class="row-sub live-books-note">Prices are from the last read of the odds. Live prices move: look at the slip before you place it.</p>
     </div>` : noneUp ? '<div class="live-books-stack"><p class="live-books-not"><strong>Not up at any sportsbook right now</strong> The lines for this play are down. Prices are read again every couple of minutes.</p></div>' : '';
   return `<div class="live-play ${i === 0 ? 'is-best' : ''} ${open ? '' : 'is-collapsed'}">
