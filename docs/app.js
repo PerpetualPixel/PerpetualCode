@@ -12624,7 +12624,9 @@ function livePlaysBadge(g, slips) {
   const n = slips.length + (g.game ?? []).length;
   if (!n) return '';
   const newest = Math.max(0, ...slips.flatMap((s) => (s.slips ?? [s]).map((x) => Number(x.postedAt) || 0)));
-  return `<span class="live-plays-badge" title="Live plays on this game at your books">${n} live play${n === 1 ? '' : 's'} available${newest ? ` · ${postedTag(newest, 'newest')}` : ''}</span>`;
+  // How old the prices under it are: a play stands on the last read of the odds, and that is what a bettor needs to know before tapping.
+  const checked = g.probe?.at ? ` · prices checked ${ago(g.probe.at)}` : '';
+  return `<span class="live-plays-badge" title="Live plays on this game at your books. Prices are read again every couple of minutes while a game is in play.">${n} live play${n === 1 ? '' : 's'} available${newest ? ` · ${postedTag(newest, 'newest')}` : ''}${esc(checked)}</span>`;
 }
 function renderLiveGame(g) {
   const t = g.tick;
@@ -12654,7 +12656,7 @@ function renderLiveGame(g) {
     ${open ? `<div class="live-body">
     <div class="live-reads">
       <span class="live-read ${t && Date.now() - t.at < 3 * 60e3 ? 'is-fresh' : ''}">Box score ${t ? `${esc(ago(t.at))}` : 'not read yet'}</span>
-      <span class="live-read ${g.probe && Date.now() - g.probe.at < 10 * 60e3 ? 'is-fresh' : ''}">Odds ${g.probe ? `${esc(ago(g.probe.at))} · ${books.length} book${books.length === 1 ? '' : 's'} posting` : 'not read yet'}</span>
+      <span class="live-read ${g.probe && Date.now() - g.probe.at < 3 * 60e3 ? 'is-fresh' : ''}">Odds ${g.probe ? `${esc(ago(g.probe.at))} · ${books.length} book${books.length === 1 ? '' : 's'} posting` : 'not read yet'}</span>
       ${g.blowout?.blowout ? `<span class="live-tag is-blowout">${esc(g.blowout.leader)} up ${esc(String(g.blowout.margin))} with ${esc(String(g.blowout.minutesLeft))} min left: no live bets, the starters may sit</span>` : ''}${script}${weather}
     </div>
     ${slips.length ? `<p class="live-sub">Slips <small>built ${esc(liveBuiltWhen(g.slips))}${g.slips.builtAt ? `, ${esc(liveTimeFmt.format(new Date(g.slips.builtAt)))}` : ''}</small></p>${slips.map((x, i) => liveSlip(x, i, g.elapsed, g.espnEventId, onBets)).join('')}${hidden ? `<p class="row-sub">${hidden} more at books you have not chosen. <button type="button" class="link-button" data-live-showall="1">Show all books</button></p>` : ''}<p class="row-sub">A slip stays as posted while it stands, and is replaced when a leg stops clearing or a player gets into foul trouble. Pace % is what the player has over what it takes by now to land on the number. Shown, not tracked.</p>`

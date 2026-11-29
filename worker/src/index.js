@@ -87,7 +87,7 @@ import { legBreakdown } from './parlay-builder.js';
 import { lineCheck, redFlags, RED_CHECK_LINES } from './line-check.js';
 import { runTrendPicksDaily, runTrendPicksGrading, getTrendPicks } from './trend-picks.js';
 import { runMvpPicksDaily, runMvpPicksGrading, getMvpPicks } from './mvp-picks.js';
-import { runLiveProbe, getLiveProbe } from './live-probe.js';
+import { runLiveProbe, runLiveFast, liveFastStatus, getLiveProbe } from './live-probe.js';
 import { getLiveBoard, getLiveRecap, archiveLiveResults, getLiveResults } from './live-board.js';
 
 /** The Trends build's own cron (must match wrangler.toml's second trigger exactly — Cloudflare hands the string back as written). */
@@ -536,6 +536,15 @@ export default {
     }
 
     if (event.cron === TENNIS_LIVE_CRON) {
+      // The fast lane for the games in play (worker/src/live-probe.js runLiveFast): a game's odds read again every couple of minutes, its
+      // plays built from the read, and a new play sent to its channel in the same pass. It stands down on the minutes the main schedules
+      // run, so no two syncs of a league are ever side by side.
+      ctx.waitUntil(runLiveFast(env, ctx, now)
+        .then(async (r) => {
+          if (r?.built?.includes('nba')) await syncBasketballDiscord(env, now);
+          if (r?.built?.includes('nfl')) await syncFootballDiscord(env, now);
+        })
+        .catch((e) => console.error('Live fast lane failed:', String(e?.message ?? e).slice(0, 120))));
       // Every live card comes down 15 minutes after it went up. The sweep touches no ledger, so it runs beside the syncs.
       ctx.waitUntil(purgeLiveCards(env, now).catch((e) => console.error('Live purge failed:', String(e?.message ?? e).slice(0, 120))));
       // The two live tennis ticks in turn, then the owner's Discord once for both (worker/src/discord.js): a tracked play or a lean goes up when it
@@ -1710,7 +1719,7 @@ export default {
       // The two ids become the ends of KV keys, so they are held to what an id is: an unchecked one read any key under those prefixes.
       const [event, espn] = [q.get('event'), q.get('espn')];
       if ([event, espn].some((v) => v != null && !/^[A-Za-z0-9_-]{1,64}$/.test(v))) return json({ error: 'event and espn are ids' }, { status: 400, headers: cors });
-      return json(await getLiveProbe(env, { eventId: event, espnEventId: espn }), { headers: { ...cors, 'Cache-Control': 'no-store' } });
+      return json({ ...(await getLiveProbe(env, { eventId: event, espnEventId: espn })), fast: await liveFastStatus(env).catch(() => null) }, { headers: { ...cors, 'Cache-Control': 'no-store' } });
     }
 
     if (pathname === '/ufc/events' && request.method === 'GET') {

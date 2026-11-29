@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { pickLiveEvent, summariseProps, runLiveProbe, liveProbeKey, liveGamesNow, liveGameTeams, LIVE_BOOKMAKERS } from '../worker/src/live-probe.js';
+import { probeIdle, pickLiveEvent, summariseProps, runLiveProbe, liveProbeKey, liveGamesNow, liveGameTeams, LIVE_BOOKMAKERS, runLiveFast, liveFastStatus, liveFastBudget, mergeProps, FAST_MARKETS, liveWatchKey, liveLatestKey } from '../worker/src/live-probe.js';
+import { livePlayKey } from '../worker/src/live-board.js';
 import { SPORTSBOOKS, bookIdFor } from '../docs/engine.js';
 
 test('the probe follows the watched games inside their windows, finds each on the feed either way round, summarises what every book posts, and keeps one snapshot a tick', async () => {
@@ -63,4 +64,140 @@ test('readWatchIndex: the per-league indexes and the old shared one merge, newes
   m.set(liveWatchIndexKey('nhl'), JSON.stringify({ games: [{ id: 'h1', name: 'G at H', date: '2026-11-05T00:30Z', league: 'nhl' }] }));
   const env = { POTD_KV: { get: async (k) => m.get(k) ?? null } };
   assert.deepEqual((await readWatchIndex(env)).games.map((g) => g.id), ['n2', 'h1', 'n1', 'old']);
+});
+
+// ---- the fast lane (2026-11-29) ----
+const fastLadder = (player, pts, prices) => pts.map((point, i) => ({ name: 'Over', description: player, point, price: prices[i] }));
+const fastBoard = (hurts = -250) => ({ bookmakers: [
+  { key: 'draftkings', markets: [
+    { key: 'player_rush_yds_alternate', outcomes: [...fastLadder('Saquon Barkley', [69.5, 79.5, 89.5, 99.5, 119.5], [-500, -250, -140, 110, 220]), ...fastLadder('Jacory Croskey-Merritt', [49.5, 59.5], [-200, -110])] },
+    { key: 'player_reception_yds_alternate', outcomes: fastLadder('Terry McLaurin', [69.5, 79.5, 99.5], [-280, -150, 130]) },
+    { key: 'player_pass_yds_alternate', outcomes: fastLadder('Jalen Hurts', [199.5, 224.5], [hurts, -130]) },
+  ] },
+  { key: 'fanduel', markets: [{ key: 'player_rush_yds_alternate', outcomes: fastLadder('Saquon Barkley', [79.5, 89.5], [-230, -125]) }] },
+  { key: 'betrivers', markets: [
+    { key: 'player_rush_yds_alternate', outcomes: [...fastLadder('Saquon Barkley', [89.5], [-240]), ...fastLadder('Jacory Croskey-Merritt', [49.5], [-260])] },
+    { key: 'player_pass_yds_alternate', outcomes: fastLadder('Jalen Hurts', [199.5], [-340]) },
+  ] },
+] });
+const fastTick = (over = {}) => ({ at: 1, state: 'in', detail: '7:00 - 2nd Quarter', period: 2, clock: '7:00', score: { PHI: 14, WSH: 10 }, box: [
+  { id: '1', name: 'Saquon Barkley', team: 'PHI', stats: { rushingAttempts: '14', rushingYards: '68', receptions: '2', receivingYards: '11' } },
+  { id: '2', name: 'Jalen Hurts', team: 'PHI', stats: { 'completions/passingAttempts': '12/16', passingYards: '150' } },
+  { id: '3', name: 'Terry McLaurin', team: 'WSH', stats: { receptions: '4', receivingYards: '58' } },
+  { id: '4', name: 'Jacory Croskey-Merritt', team: 'WSH', stats: { rushingAttempts: '10', rushingYards: '40' } },
+], ...over });
+
+test('mergeProps: a fast read replaces the slips\' markets and nothing else, and a line a book has pulled is gone', () => {
+  const old = [
+    { key: 'draftkings', title: 'DraftKings', markets: [{ key: 'player_rush_yds_alternate', outcomes: [{ description: 'A', point: 59.5, price: -150 }] }, { key: 'player_rush_yds', outcomes: [{ description: 'A', point: 64.5, price: -110 }] }] },
+    { key: 'fanduel', title: 'FanDuel', markets: [{ key: 'player_rush_yds_alternate', outcomes: [{ description: 'A', point: 59.5, price: -160 }] }] },
+  ];
+  const fresh = [
+    { key: 'draftkings', title: 'DraftKings', markets: [{ key: 'player_rush_yds_alternate', outcomes: [{ description: 'A', point: 59.5, price: -190 }] }] },
+    { key: 'betmgm', title: 'BetMGM', markets: [{ key: 'player_rush_yds_alternate', outcomes: [{ description: 'A', point: 59.5, price: -175 }] }] },
+  ];
+  const out = mergeProps(old, fresh, 'player_rush_yds_alternate,player_pass_yds_alternate');
+  const dk = out.find((b) => b.key === 'draftkings');
+  assert.deepEqual(dk.markets.map((m) => [m.key, m.outcomes[0].price]).sort(), [['player_rush_yds', -110], ['player_rush_yds_alternate', -190]], 'the main line is kept, the ladder is the new one');
+  assert.deepEqual(out.find((b) => b.key === 'fanduel').markets, [], 'FanDuel posts the ladder no longer: its old price does not stand');
+  assert.equal(out.find((b) => b.key === 'betmgm').markets.length, 1, 'a book new to the game comes in');
+  assert.deepEqual(mergeProps(null, fresh, FAST_MARKETS.nfl).map((b) => b.key), ['draftkings', 'betmgm'], 'with no full read before it the fast read stands alone');
+});
+
+test('the fast lane reads a game in play once its last read is two minutes old, builds its plays at once, names the league for Discord, and stands down for the main schedule', async () => {
+  const kick = Date.UTC(2026, 10, 29, 18, 0);
+  const at = (min, sec = 0) => kick + min * 60e3 + sec * 1000; // 18:mm UTC
+  const index = { games: [{ id: 'g1', name: 'Washington Commanders at Philadelphia Eagles', date: '2026-11-29T18:00Z', league: 'nfl' }, { id: 'later', name: 'Chicago Bears at Seattle Seahawks', date: '2026-11-29T18:25Z', league: 'nfl' }] };
+  const m = new Map(); const env = { POTD_KV: { get: async (k) => m.get(k) ?? null, put: async (k, v) => { m.set(k, v); } } };
+  let calls = 0; let board = fastBoard(); let asked = null;
+  const deps = { index, noRest: true, weather: async () => null, props: async (eventId, markets) => { calls++; asked = [eventId, markets]; return { payload: board, cost: 3 }; } };
+  m.set(liveWatchKey('g1'), JSON.stringify({ ticks: [fastTick()] }));
+  m.set(liveWatchKey('later'), JSON.stringify({ ticks: [fastTick({ state: 'pre' })] }));
+
+  assert.deepEqual(await runLiveFast(env, {}, at(22), { deps }), { skipped: true, reason: 'the main schedule reads this minute' });
+  assert.equal((await runLiveFast(env, {}, at(23), { deps })).skipped, true, 'nor the minute after a main one: that tick may still be at work');
+  const blind = await runLiveFast(env, {}, at(24), { deps });
+  assert.deepEqual([blind.skipped, blind.read, calls], [false, [], 0], 'the probe has not found the game on the feed yet: nothing is asked');
+
+  // The main schedule's read at 18:22, with a main line the fast lane never asks for.
+  m.set('live:probe:for:g1', 'e1');
+  m.set(liveLatestKey('e1'), JSON.stringify({ at: at(22), fullAt: at(22), bookmakers: [{ key: 'draftkings', markets: [{ key: 'player_rush_yds', outcomes: fastLadder('Saquon Barkley', [84.5], [-110]) }] }] }));
+  m.set(liveWatchKey('g1'), JSON.stringify({ ticks: [fastTick({ detail: '14:50 - 1st Quarter', period: 1, clock: '14:50' })] }));
+  assert.deepEqual([(await runLiveFast(env, {}, at(24), { deps })).read, calls], [[], 0], 'ten seconds into the game no play could be made: no read is spent');
+  m.set(liveWatchKey('g1'), JSON.stringify({ ticks: [fastTick()] }));
+
+  const first = await runLiveFast(env, {}, at(24), { deps });
+  assert.deepEqual([first.skipped, first.built, first.credits, calls], [false, ['nfl'], 3, 1], 'two minutes after the main read: read again, a play made, the league named for its channel');
+  assert.deepEqual(asked, ['e1', FAST_MARKETS.nfl], 'only the ladders a slip is made from: three credits where the full read is eight');
+  assert.deepEqual([first.read[0].game, first.read[0].made, first.read[0].plays], ['g1', 1, 1]);
+  const latest = JSON.parse(m.get(liveLatestKey('e1')));
+  assert.deepEqual([latest.at, latest.fastAt, latest.fullAt], [at(24), at(24), at(22)], 'the board\'s odds are as old as the newest read');
+  assert.ok(latest.bookmakers.find((b) => b.key === 'draftkings').markets.some((x) => x.key === 'player_rush_yds'), 'the full read\'s other lines are kept');
+  const play = JSON.parse(m.get(livePlayKey('g1')));
+  assert.deepEqual([play.builtAt, play.slips[0].postedAt, play.slips[0].bookId], [at(24), at(24), 'draftkings']);
+
+  assert.deepEqual([(await runLiveFast(env, {}, at(25), { deps })).read, calls], [[], 1], 'a minute on: the read is a minute old, not due');
+  const second = await runLiveFast(env, {}, at(26), { deps });
+  assert.deepEqual([second.built, second.read[0].made, second.read[0].plays, second.credits, calls], [[], 0, 1, 6, 2], 'two minutes on: read again, the same play standing on new prices, nothing new to send');
+  assert.equal(JSON.parse(m.get(livePlayKey('g1'))).builtAt, at(26), 'the play follows the read');
+
+  const status = await liveFastStatus(env);
+  assert.deepEqual([status.everySeconds, status.dailyCredits, status.day, status.credits, status.reads], [120, 4000, '2026-11-29', 6, 2]);
+  assert.equal(status.low, false);
+
+  // A blowout takes no play, so it takes no read.
+  m.set(liveWatchKey('g1'), JSON.stringify({ ticks: [fastTick({ period: 4, clock: '10:00', detail: '10:00 - 4th Quarter', score: { PHI: 31, WSH: 10 } })] }));
+  assert.deepEqual([(await runLiveFast(env, {}, at(28), { deps })).read, calls], [[], 2]);
+  m.set(liveWatchKey('g1'), JSON.stringify({ ticks: [fastTick()] }));
+
+  // The owner's pace and the owner's cap.
+  const quick = { ...env, LIVE_FAST_SECONDS: '60' };
+  assert.equal((await runLiveFast(quick, {}, at(27), { deps })).read.length, 1, 'set to a minute, a read a minute old is due');
+  assert.equal(liveFastBudget({ LIVE_FAST_SECONDS: '5' }).everyMs, 60e3, 'never faster than the minute the schedule runs on');
+  const capped = { ...env, LIVE_FAST_DAILY_CREDITS: '9' };
+  assert.deepEqual([await runLiveFast(capped, {}, at(29), { deps }), calls], [{ skipped: true, reason: 'the day\'s credits for the fast lane are spent' }, 3], 'at the day\'s cap the main schedule carries on alone');
+  const tomorrow = await runLiveFast(capped, {}, at(29) + 6 * 3600e3 + 3 * 60e3, { deps: { ...deps, index: { games: [{ ...index.games[0], date: '2026-11-30T00:00Z' }] } } });
+  assert.deepEqual([tomorrow.skipped, tomorrow.credits], [false, 3], 'the count starts again with the UTC day');
+
+  // The month's credits: under the floor the lane stops, but for one read an hour to see whether the month has turned.
+  const m2 = new Map(m); const env2 = { POTD_KV: { get: async (k) => m2.get(k) ?? null, put: async (k, v) => { m2.set(k, v); } } };
+  const day2 = (min) => Date.UTC(2026, 10, 30, 19, min);
+  const idx2 = { games: [{ ...index.games[0], date: '2026-11-30T18:00Z' }] };
+  let left = 7990; let n2 = 0;
+  const deps2 = { ...deps, index: idx2, props: async () => { n2++; return { payload: board, cost: 3, remaining: left }; } };
+  assert.equal((await runLiveFast(env2, {}, day2(2), { deps: deps2 })).read.length, 1);
+  assert.deepEqual([await runLiveFast(env2, {}, day2(4), { deps: deps2 }), n2], [{ skipped: true, reason: 'the month\'s credits are low: what is left is the main schedule\'s' }, 1]);
+  assert.equal((await liveFastStatus(env2)).low, true);
+  assert.equal(JSON.stringify(await liveFastStatus(env2)).includes('7990'), false, 'the balance itself is never shown');
+  left = 99990;
+  assert.deepEqual([(await runLiveFast(env2, {}, day2(2) + 3600e3, { deps: deps2 })).read.length, n2], [1, 2], 'an hour on it looks once: the month has turned');
+  assert.deepEqual([(await runLiveFast(env2, {}, day2(4) + 3600e3, { deps: deps2 })).read.length, (await liveFastStatus(env2)).low], [1, false], 'and it is back to its pace');
+
+  // A feed error is counted and nothing is written over the last good read.
+  const before = m.get(liveLatestKey('e1'));
+  const failed = await runLiveFast(env, {}, at(29) + 6 * 3600e3 + 5 * 60e3, { deps: { ...deps, index: { games: [{ ...index.games[0], date: '2026-11-30T00:00Z' }] }, props: async () => ({ payload: null, error: 'HTTP 500', cost: 0 }) } });
+  assert.deepEqual([failed.read[0].error, failed.built], ['HTTP 500', []]);
+  assert.equal(m.get(liveLatestKey('e1')), before);
+});
+
+test('the main schedule spends no read on a game that is over, and one on a game not yet near kick-off', async () => {
+  const kick = Date.UTC(2026, 10, 29, 18, 0);
+  const g = { id: 'g9', name: 'Chicago Bears at Seattle Seahawks', date: '2026-11-29T18:00Z', league: 'nfl' };
+  assert.equal(probeIdle(g, null, kick - 39 * 60e3, null), null, 'the window opens: read once, so the tab shows who is posting');
+  assert.ok(probeIdle(g, { state: 'pre' }, kick - 30 * 60e3, 'e9'), 'read already: nothing more until ten minutes before');
+  assert.equal(probeIdle(g, { state: 'pre' }, kick - 9 * 60e3, 'e9'), null, 'ten minutes before kick-off the reads begin');
+  assert.equal(probeIdle(g, { state: 'in' }, kick + 60 * 60e3, 'e9'), null);
+  assert.equal(probeIdle(g, null, kick + 60 * 60e3, 'e9'), null, 'no box score read: the watcher may be behind, so the odds are read as before');
+  assert.equal(probeIdle(g, { state: 'post' }, kick + 200 * 60e3, 'e9'), 'the game is over');
+  const m = new Map(); const env = { POTD_KV: { get: async (k) => m.get(k) ?? null, put: async (k, v) => { m.set(k, v); } } };
+  let calls = 0;
+  const deps = { index: { games: [g] }, events: async () => [{ id: 'e9', home_team: 'Seattle Seahawks', away_team: 'Chicago Bears', commence_time: '2026-11-29T18:00:00Z' }], props: async () => { calls++; return { bookmakers: [] }; }, weather: async () => null };
+  await runLiveProbe(env, {}, kick - 38 * 60e3, { deps });
+  const early = await runLiveProbe(env, {}, kick - 30 * 60e3, { deps });
+  assert.deepEqual([calls, early.games[0].skipped], [1, true]);
+  await runLiveProbe(env, {}, kick - 8 * 60e3, { deps });
+  assert.equal(calls, 2);
+  m.set(liveWatchKey('g9'), JSON.stringify({ ticks: [{ at: 1, state: 'post', detail: 'Final' }] }));
+  const over = await runLiveProbe(env, {}, kick + 200 * 60e3, { deps });
+  assert.deepEqual([calls, over.games[0].reason], [2, 'the game is over'], 'the two hours after the final cost nothing now');
 });
