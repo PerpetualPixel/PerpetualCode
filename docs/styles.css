@@ -7384,6 +7384,12 @@ a.trend-price:hover { background: rgba(255, 255, 255, 0.06); }
 .live-play-head:hover { filter: brightness(1.12); }
 .live-play-head:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .live-play-who { color: var(--text); font-weight: 700; }
+/* The multi-game parlays, above the games: the same card, with its stake. */
+.live-cross { margin: 14px 0 6px; }
+.live-cross .live-sub { margin: 0 0 2px; }
+.live-cross .live-sub small { font-weight: 500; }
+.live-units { padding: 1px 8px; border-radius: 999px; border: 1px solid color-mix(in srgb, var(--success) 60%, var(--line)); color: var(--success); font-weight: 800; white-space: nowrap; }
+.live-cross-why { margin: 0; padding: 2px 12px 8px; font-size: 0.8rem; line-height: 1.45; }
 .live-play-caret { margin-left: auto; width: 0; height: 0; border-left: 6px solid transparent; border-right: 6px solid transparent; border-top: 7px solid var(--muted); transform: rotate(180deg); transition: transform 120ms ease; }
 .live-play-head .pick-result { margin-left: 0; }
 .live-play.is-collapsed .live-play-caret { transform: none; }

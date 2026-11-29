@@ -28,7 +28,7 @@ import { enhanceSelect } from './custom-select.js';
 import { BUILD_INFO } from './version.js';
 import { safeUrl } from './safe-url.js';
 import { hardRockCombined, prizePicksCombined, combinedSlipLink, phoneSlipLink, isPhone, pickText, withState, needsState, cleanState, US_STATES, opensInBrowser, stateSite, isFanduelBare } from './book-links.js';
-import { groupLiveSlips, slipNumbers, parseLiveHash } from './live-slips.js';
+import { groupLiveSlips, slipNumbers, slipKey, parseLiveHash } from './live-slips.js';
 import { boardLegs, builderView, toggleLeg, sortBoard, BOARD_SORTS, BUILDER_MAX_LEGS } from './live-builder.js';
 import { checkable as flagCheckable, nextFlagBatch, pickTicket, leftOutText, flaggedText, FLAG_ROUNDS, FLAG_TTL_MS } from './parlay-flags.js';
 import { summarizePicks, gradePick } from './learning.js';
@@ -12626,7 +12626,7 @@ function liveSlip(group, i, elapsed = null, gameId = '', onBets = null) {
   const notUp = !noneUp && Array.isArray(s.notUp) ? s.notUp : [];
   const price = best ? liveVersionPrice(best) : formatAmerican(s.american);
   const head = `<button type="button" class="pick-bet-head live-play-head" data-live-play="${esc(key)}" aria-expanded="${open}" title="Show or hide this play">
-      <span class="pick-bet-type">${i === 0 ? 'Best slip' : s.diversified ? 'Slip · different players' : 'Slip'} · ${s.legs.length} legs</span><span class="live-play-who">${esc(s.legs.map((l) => liveLastName(l.player)).join(' + '))}</span>
+      <span class="pick-bet-type">${s.cross ? 'Multi-game parlay' : i === 0 ? 'Best slip' : s.diversified ? 'Slip · different players' : 'Slip'} · ${s.legs.length} legs</span>${s.cross && Number(s.units) ? `<span class="live-units" title="The stake: what wins about a unit at this price">${esc(String(s.units))}u</span>` : ''}<span class="live-play-who">${esc(s.legs.map((l) => liveLastName(l.player)).join(' + '))}</span>
       <span class="pick-bet-book">${many ? `<span class="live-add-count">${versions.length} books</span>` : best ? `${bookBadge(best.bookId, best.book)}${esc(best.book)}` : noneUp ? 'not up now' : ''}</span><span class="pick-bet-price" title="${best ? `The best price, at ${esc(best.book)}` : ''}">${many ? '<small>best</small> ' : ''}${esc(price)}</span>${postedTag(newest || s.postedAt)}${Number.isFinite(s.postedAmerican) && s.postedAmerican !== s.american ? `<span class="live-move" title="The slip's price when it was posted, and now">${esc(formatAmerican(s.postedAmerican))} → <b>${esc(formatAmerican(s.american))}</b></span>` : ''}${done ? `<span class="pick-result is-win">${done} of ${s.legs.length} cleared</span>` : ''}${shared && shared < s.legs.length ? `<span class="live-shared" title="${esc(s.shared.join(', '))}">${shared} shared with another slip</span>` : ''}<span class="live-play-caret" aria-hidden="true"></span>
     </button>`;
   const books = best ? `<div class="live-books-stack" role="group" aria-label="Sportsbooks with this play">
@@ -12638,10 +12638,23 @@ function liveSlip(group, i, elapsed = null, gameId = '', onBets = null) {
   return `<div class="live-play ${i === 0 ? 'is-best' : ''} ${open ? '' : 'is-collapsed'}">
     ${head}
     <div class="live-play-body">
-    <div class="live-legs">${s.legs.map((l) => liveLeg({ ...l, bookId: s.bookId, book: s.book, onSlips: onBets?.get(l.player) ?? 1 }, { elapsed, add: false, showBook: false })).join('')}</div>
+    <div class="live-legs">${s.legs.map((l) => liveLeg({ ...l, ...(s.cross ? { team: [l.team, l.clock].filter(Boolean).join(' · ') } : {}), bookId: s.bookId, book: s.book, onSlips: onBets?.get(l.player) ?? 1 }, { elapsed: l.elapsed ?? elapsed, add: false, showBook: false })).join('')}</div>
+    ${s.cross ? `<p class="row-sub live-cross-why">${esc(s.legs.map((l) => `${liveLastName(l.player)} needs ${Math.max(0, Math.ceil(l.point - l.current))} more${l.hist ? ` and passed ${l.point} in ${l.hist.hits} of his last ${l.hist.games}` : ''}`).join(' · '))}</p>` : ''}
     ${books}
     </div>
   </div>`;
+}
+
+/**
+ * The multi-game parlays (worker/src/live-cross.js; 2026-11-29, the owner: "You may use players from different games ... put together a
+ * safer parlay and unit size accordingly ... These parlays should be posted too"): one player from each of two or three games in play,
+ * each close to a number he usually reaches, on one ticket at one book. They sit above the games, each the same folding card as a
+ * game's play, with its stake, each leg's own game clock, and every book's price for the ticket.
+ */
+function liveCrossHtml(d) {
+  const list = (d?.cross ?? []).filter((p) => liveState.leagues.has(p.league) && Array.isArray(p.legs) && p.legs.length);
+  if (!list.length) return '';
+  return `<section class="live-cross" aria-label="Multi-game parlays"><p class="live-sub">Multi-game parlays <small>one player from each of several games, each close to a number he usually reaches</small></p>${list.map((p, i) => liveSlip({ key: slipKey(p), lead: p, slips: [p] }, i, null, 'cross')).join('')}</section>`;
 }
 
 /** The card's count of what can be played right now, with how long ago the newest was posted. */
@@ -12904,7 +12917,7 @@ function renderLive() {
   const reads = games.reduce((n, g) => n + (g.game ?? []).filter((r) => !liveState.books.size || liveState.showAll || r.lines.some((l) => liveState.books.has(l.bookId))).length, 0);
   const ordered = liveOrder(games);
   const playable = ordered.filter((g) => g.tick?.state === 'in' && g.play?.playable).length;
-  el.liveBody.innerHTML = `<div class="live-top"><span class="live-count ${slips || reads ? 'is-on' : ''}">${slips ? `${slips} live slip${slips === 1 ? '' : 's'} ready${where}` : elsewhere ? `No live slip${where}` : inPlay ? 'No live slip yet: they build from the first minutes and rebuild as the game moves' : 'No live slip'}${reads ? ` · ${reads} game line${reads === 1 ? '' : 's'} with an edge` : ''}</span><span class="row-sub">Today's games still to play · board read ${esc(liveTimeFmt.format(new Date(d.at)))}, re-read every minute while open · ${watcherNote}</span></div>${liveBuilderSwitch()}${liveLeaguePicker(all)}${liveBooksPicker()}<div class="live-list-head"><span class="row-sub">${playable ? `${playable} playable now, most confident first` : inPlay ? `${inPlay} in play, nothing playable yet` : `${games.length} game${games.length === 1 ? '' : 's'} on the slate`} · ${games.length} listed. Tap a game to open it.</span><button type="button" class="link-button" data-live-expand="1">${liveState.expandAll ? 'Collapse all' : 'Expand all'}</button></div>${ordered.map(renderLiveGame).join('')}${tennisHtml}`;
+  el.liveBody.innerHTML = `<div class="live-top"><span class="live-count ${slips || reads ? 'is-on' : ''}">${slips ? `${slips} live slip${slips === 1 ? '' : 's'} ready${where}` : elsewhere ? `No live slip${where}` : inPlay ? 'No live slip yet: they build from the first minutes and rebuild as the game moves' : 'No live slip'}${reads ? ` · ${reads} game line${reads === 1 ? '' : 's'} with an edge` : ''}</span><span class="row-sub">Today's games still to play · board read ${esc(liveTimeFmt.format(new Date(d.at)))}, re-read every minute while open · ${watcherNote}</span></div>${liveBuilderSwitch()}${liveLeaguePicker(all)}${liveBooksPicker()}${liveCrossHtml(d)}<div class="live-list-head"><span class="row-sub">${playable ? `${playable} playable now, most confident first` : inPlay ? `${inPlay} in play, nothing playable yet` : `${games.length} game${games.length === 1 ? '' : 's'} on the slate`} · ${games.length} listed. Tap a game to open it.</span><button type="button" class="link-button" data-live-expand="1">${liveState.expandAll ? 'Collapse all' : 'Expand all'}</button></div>${ordered.map(renderLiveGame).join('')}${tennisHtml}`;
   liveFocusScroll();
 }
 

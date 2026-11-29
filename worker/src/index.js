@@ -88,6 +88,7 @@ import { lineCheck, redFlags, RED_CHECK_LINES } from './line-check.js';
 import { runTrendPicksDaily, runTrendPicksGrading, getTrendPicks } from './trend-picks.js';
 import { runMvpPicksDaily, runMvpPicksGrading, getMvpPicks } from './mvp-picks.js';
 import { runLiveProbe, runLiveFast, liveFastStatus, getLiveProbe, checkLiveLines, liveCheckStatus } from './live-probe.js';
+import { CROSS_ON, runCross, getCrossBoard, crossStatus } from './live-cross.js';
 import { getLiveBoard, getLiveRecap, archiveLiveResults, getLiveResults } from './live-board.js';
 
 /** The Trends build's own cron (must match wrangler.toml's second trigger exactly — Cloudflare hands the string back as written). */
@@ -573,6 +574,8 @@ export default {
     // Then the live NBA plays to the owner's Discord (worker/src/discord-nba.js): the probe has just rebuilt each game's slips.
     // With no webhook set this is a no-op.
     ctx.waitUntil(runLiveProbe(env, ctx, now).catch((e) => console.error('Live probe failed:', e))
+      // The multi-game parlay (worker/src/live-cross.js): looked for right after the read, when every game's odds are fresh.
+      .then(() => Promise.all(CROSS_ON.map((league) => runCross(env, league, now).catch((e) => console.error('Multi-game parlay failed:', String(e?.message ?? e).slice(0, 120))))))
       .then(() => syncBasketballDiscord(env, now))
       .catch((e) => console.error('Basketball Discord sync failed:', String(e?.message ?? e).slice(0, 120)))
       // And the live NFL plays to theirs, by the same rules.
@@ -1713,7 +1716,9 @@ export default {
       // tennisLive: the matches in play read game by game, the live plays and their record (worker/src/tennis-live-plays.js).
       // tennisLower: the Challenger and ITF matches in play at the last metered read, each with its call (worker/src/tennis-lower-live.js).
       const tennisLower = await getLowerLive(env, now).catch(() => null);
-      return json({ ...board, tennis, tennisLive, tennisLower }, { headers: { ...cors, 'Cache-Control': 'no-store' } });
+      // cross: the multi-game parlays still open (worker/src/live-cross.js), each with where its players stand and every book's price.
+      const cross = await getCrossBoard(env, now).catch((e) => { console.error('Multi-game board failed:', String(e?.message ?? e).slice(0, 120)); return []; });
+      return json({ ...board, cross, tennis, tennisLive, tennisLower }, { headers: { ...cors, 'Cache-Control': 'no-store' } });
     }
     // Last night's slips graded against the final box scores (worker/src/live-board.js): read-only.
     if (pathname === '/live/recap' && request.method === 'GET') {
@@ -1733,7 +1738,7 @@ export default {
       // The two ids become the ends of KV keys, so they are held to what an id is: an unchecked one read any key under those prefixes.
       const [event, espn] = [q.get('event'), q.get('espn')];
       if ([event, espn].some((v) => v != null && !/^[A-Za-z0-9_-]{1,64}$/.test(v))) return json({ error: 'event and espn are ids' }, { status: 400, headers: cors });
-      return json({ ...(await getLiveProbe(env, { eventId: event, espnEventId: espn })), fast: await liveFastStatus(env).catch(() => null), check: await liveCheckStatus(env).catch(() => null) }, { headers: { ...cors, 'Cache-Control': 'no-store' } });
+      return json({ ...(await getLiveProbe(env, { eventId: event, espnEventId: espn })), fast: await liveFastStatus(env).catch(() => null), check: await liveCheckStatus(env).catch(() => null), cross: await crossStatus(env).catch(() => null) }, { headers: { ...cors, 'Cache-Control': 'no-store' } });
     }
 
     if (pathname === '/ufc/events' && request.method === 'GET') {
