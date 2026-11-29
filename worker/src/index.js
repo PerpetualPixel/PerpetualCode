@@ -74,7 +74,7 @@ const LOWER_SYNC_MS = 6 * 60e3;
 let lowerSyncUntil = 0;
 import { syncLiveDiscord, discordStatus, bookRedirect, findLivePlay, recordForPlay } from './discord.js';
 import { CARD_VERSION } from './card-svg.js';
-import { syncBasketballDiscord, syncFootballDiscord, basketballStatus, footballStatus } from './discord-nba.js';
+import { syncBasketballDiscord, syncFootballDiscord, basketballStatus, footballStatus, postedPlays } from './discord-nba.js';
 import { runResultsDigest, digestStatus, DIGEST_HOUR as RESULTS_DIGEST_HOUR } from './discord-results-digest.js';
 import { purgeLiveCards } from './discord-purge.js';
 import { syncPicksDiscord, picksStatus } from './discord-picks.js';
@@ -1686,6 +1686,10 @@ export default {
     // The live slips' kept results, month by month (worker/src/live-board.js): read-only, what the Results tab draws.
     if (pathname === '/live/results' && request.method === 'GET') {
       return json(await getLiveResults(env), { headers: { ...cors, 'Cache-Control': 'public, max-age=60' } });
+    }
+    // Every live play posted in the last four days and how it settled (worker/src/discord-nba.js postedPlays): read-only, for studying the record.
+    if (pathname === '/live/posted' && request.method === 'GET') {
+      return json({ at: Date.now(), nba: await postedPlays(env, 'nba'), nfl: await postedPlays(env, 'nfl') }, { headers: { ...cors, 'Cache-Control': 'public, max-age=60' } });
     }
     // The live-props probe's logs (worker/src/live-probe.js): read-only.
     if (pathname === '/live/probe' && request.method === 'GET') {

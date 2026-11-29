@@ -463,3 +463,20 @@ test('a play closed without a grade (its card could not be edited) is graded fro
   const status = await basketballStatus(env);
   assert.deepEqual([status.ungraded, status.repaired, status.resultsPosted], [1, 2, 1]);
 });
+
+test('the posted plays can be read for study: each slip as posted and as it settled, and nothing of the channel', async () => {
+  const { postedPlays } = await import('../worker/src/discord-nba.js');
+  const { env, store } = makeEnv({ DISCORD_LIVE_BASKETBALL_WEBHOOK: HOOK });
+  const post = slipPost(GAME, playOf([slip()]), slip(), 'nba');
+  const graded = gradePost(post, finalTick({ 'Jalen Brunson': { points: 27 }, 'Jayson Tatum': { rebounds: 5 }, 'Karl-Anthony Towns': { rebounds: 12 } }).ticks[0]);
+  store.set(DISCORD_NBA_LEDGER_KEY, JSON.stringify({ games: {}, lastPostAt: NOW, posts: {
+    a: { state: 'done', at: NOW, doneAt: NOW + 1, messageId: '80000000000000001', res: true, post: graded },
+    b: { state: 'open', at: NOW + 5, messageId: '80000000000000002', post: { ...post, id: 'later', postedAt: NOW + 5 } },
+    c: { state: 'skipped', at: NOW, post: { id: 'x', gameId: '401', legs: [] } },
+  } }));
+  const plays = await postedPlays(env, 'nba');
+  assert.deepEqual(plays.map((p) => [p.id, p.state, p.result, p.profit]), [[graded.id, 'done', 'loss', -1], ['later', 'open', null, null]]);
+  assert.deepEqual(plays[0].legs.map((l) => [l.player, l.point, l.price, l.current, l.final, l.hit]), [['Jalen Brunson', 19.5, -180, 14, 27, true], ['Jayson Tatum', 7.5, -200, 5, 5, false], ['Karl-Anthony Towns', 9.5, -160, 7, 12, true]]);
+  assert.ok(!JSON.stringify(plays).includes('8000000000000000') && !JSON.stringify(plays).includes('discord.com'));
+  assert.deepEqual(await postedPlays(makeEnv().env, 'nfl'), []);
+});
