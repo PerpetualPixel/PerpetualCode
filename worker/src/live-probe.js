@@ -275,8 +275,10 @@ export async function runLiveFast(env, ctx, now = Date.now(), { deps = {} } = {}
     const eventId = await env.POTD_KV.get(`live:probe:for:${g.id}`).catch(() => null);
     if (!eventId) continue; // the probe has not found the game on the feed yet
     const latest = await readJson(liveLatestKey(eventId));
-    // A few seconds of grace: a read made at the top of a minute is two minutes old at the top of the next but one.
-    if (latest?.at && now - latest.at < everyMs - 10e3) continue;
+    // Grace of most of a minute. This runs on the minute, and the read before it may have been stamped late in its own (the main
+    // schedule's tick has much else to do first): on the first day a read 97 seconds old was "not due" at two minutes and waited for
+    // three. A read is due on the first minute it is within 45 seconds of the pace.
+    if (latest?.at && now - latest.at < everyMs - Math.min(45e3, everyMs / 2)) continue;
     const markets = FAST_MARKETS[league];
     const got = deps.props ? await deps.props(eventId, markets) : await fetchFastProps(LIVE_SPORT[league], eventId, env, markets);
     const cost = Number.isFinite(got?.cost) ? got.cost : markets.split(',').length;
