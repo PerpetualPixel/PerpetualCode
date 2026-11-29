@@ -1014,10 +1014,12 @@ export function playSummary(slips, reads) {
  * book, american, decimal, pickem, multiple, differs, legs: [{player, stat, label, point, price, link, differs}]}.
  * Nothing is read from the feed for this: the reads already ask every one of these books.
  *
- * A price that is not a price (2026-11-29, the first board with this on it): a book's line can sit in the feed
- * long after the book moved it. Fanatics was carried at +165 and +115 on two legs every other book had near -230
- * and -275, a "best price" of +470 on a play priced -118 everywhere else. So a book's price for a leg is not
- * taken when:
+ * A price that is not a price (2026-11-29): a book's line can sit in the feed after the book has moved it, and
+ * the best price is the one place a stale number does harm, since it leads the card and a Discord post takes it
+ * as its own. (What prompted this was Fanatics at +470 on a play shown at -118. That -118 turned out to be the
+ * play's own price from forty minutes earlier, and the other books were by then at +350 and more, so Fanatics
+ * may well have been right; the guard is kept because the harm is real when a book is not.) So a book's price
+ * for a leg is not taken when:
  *   - its market was last updated more than STALE_MS before the read (the feed stamps each market); or
  *   - it is out of line with the other books by more than OUT_OF_LINE of implied chance, on that same number
  *     (the middle of the others' prices; a pick'em app's flat price is no part of it).
