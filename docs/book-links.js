@@ -90,6 +90,50 @@ export function phoneSlipLink(link) {
   return ids ? hardRockSlipLink(ids, { phone: true }) : link;
 }
 
+/** One link that adds every leg to the slip, where the book's deep link takes a list (DraftKings outcomes, FanDuel indexed pairs, Caesars selectionIds, Hard Rock selections, Fanatics legs); null for other books or when a leg has no link. */
+export function combinedSlipLink(bookId, legLinks) {
+  const links = (legLinks ?? []).filter(Boolean);
+  if (!links.length || links.length !== (legLinks ?? []).length) return null;
+  try {
+    if (bookId === 'draftkings') {
+      const ids = links.map((u) => new URL(u).searchParams.get('outcomes')).filter(Boolean);
+      return ids.length === links.length ? `https://sportsbook.draftkings.com/?outcomes=${ids.map(encodeURIComponent).join('+')}` : null;
+    }
+    if (bookId === 'fanduel') {
+      // FanDuel's addToBetslip takes indexed pairs: marketId[0]/selectionId[0], marketId[1]/selectionId[1], …
+      const pairs = links.map((u) => { const q = new URL(u).searchParams; return [q.get('marketId'), q.get('selectionId')]; });
+      if (!pairs.every(([m, sel]) => m && sel)) return null;
+      // Literal brackets, the way FanDuel reads them (URLSearchParams would percent-encode them).
+      return `https://sportsbook.fanduel.com/addToBetslip?${pairs.map(([m, sel], i) => `marketId[${i}]=${encodeURIComponent(m)}&selectionId[${i}]=${encodeURIComponent(sel)}`).join('&')}`;
+    }
+    if (bookId === 'betmgm') {
+      // BetMGM's options list takes several fixture-market-option triplets joined by commas; type names the slip kind (Single, Multi).
+      const ids = links.map((u) => new URL(u.replace('{state}', 'nj')).searchParams.get('options')).filter(Boolean);
+      return ids.length === links.length ? `https://sports.{state}.betmgm.com/en/sports?options=${ids.join(',')}&type=Multi` : null;
+    }
+    // Hard Rock's slip link takes its selections joined by commas (above); on a phone the tap turns it into the one its app opens.
+    if (bookId === 'hardrock') return hardRockCombined(links);
+    // PrizePicks' pick link takes a lineup's picks joined by commas (above).
+    if (bookId === 'prizepicks') return prizePicksCombined(links);
+    if (bookId === 'fanatics') {
+      // Fanatics' share-a-bet link carries its legs as a list ({"legs": [{eventId, marketId, selectionId}]}): every leg's entry on one link.
+      const legs = [];
+      for (const u of links) { const one = JSON.parse(new URL(u).searchParams.get('deep_link_sub1') ?? 'null'); if (!Array.isArray(one?.legs) || !one.legs.length) return null; legs.push(...one.legs); }
+      const first = new URL(links[0]);
+      first.searchParams.set('deep_link_sub1', JSON.stringify({ legs }));
+      return first.toString();
+    }
+    if (bookId === 'caesars') {
+      const first = new URL(links[0].replace('{state}', 'nj'));
+      const ids = links.map((u) => new URL(u.replace('{state}', 'nj')).searchParams.get('selectionIds')).filter(Boolean);
+      if (ids.length !== links.length) return null;
+      first.searchParams.set('selectionIds', ids.join(','));
+      return first.toString().replace('/us/nj/', '/us/{state}/');
+    }
+  } catch { return null; }
+  return null;
+}
+
 /** Is this a phone or a tablet: where a book's app, not its website, takes the bet. (An iPad says it is a Mac; its touch screen gives it away.) */
 export function isPhone(userAgent, maxTouchPoints = 0) {
   const ua = String(userAgent ?? '');

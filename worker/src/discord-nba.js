@@ -40,8 +40,9 @@
  */
 import { markForPurge, markForDayClear } from './discord-purge.js';
 import { deliver, readJson, markTest, webhookOf, discordConfig } from './discord.js';
-import { readWatchIndex, liveWatchKey } from './live-probe.js';
-import { livePlayKey, boxValue } from './live-board.js';
+import { readWatchIndex, liveWatchKey, liveLatestKey } from './live-probe.js';
+import { livePlayKey, boxValue, slipBooks } from './live-board.js';
+import { combinedSlipLink, withState, phoneSlipLink, isPhone, stateSite } from '../../docs/book-links.js';
 import { SPORTSBOOKS } from '../../docs/engine.js';
 import { liveSlipHash } from '../../docs/live-slips.js';
 import { getSettings } from './settings.js';
@@ -134,6 +135,77 @@ export function slipPost(game, play, slip, league = 'nba') {
 }
 
 /**
+ * Every book on a post (2026-11-29, the owner: "Show the best line but ensure you check and highlight all other
+ * sportsbooks we offer, to include Hard Rock, PrizePicks etc. The user should be able to easily see the other book
+ * links on the app and the Discord posting").
+ *
+ * When a play is sent, its legs are looked for at every book the Live tab lists (worker/src/live-board.js slipBooks)
+ * in the game's last read of the odds. The post keeps each book's price as it was then (`books`), the message lists
+ * them under the best, and each has a button. A book with the same numbers at a better price than the slip's own
+ * takes the post: the price said first is the best there is.
+ *
+ * The buttons go to the site's play page and on to the worker (liveBookRedirect), never straight to a book: the
+ * link is made when it is tapped, from the odds then, written for the reader's state, and a line that has since
+ * come down lands them on the play's card in the app instead of a dead slip. The prices in the message are the
+ * post's, and it says so; the app's are live.
+ */
+const PLAY_PAGE = 'https://perpetualpicks.com/play.html';
+const lastName = (name) => String(name ?? '').trim().split(/\s+/).at(-1) ?? '';
+/** A book's price as a few characters: "+112", "−105", "3x" for a pick'em lineup. */
+export const bookPrice = (b) => (b?.pickem ? `${b.multiple}x` : fmt(b?.american));
+/** The post with every book's version on it, and the best of them as its own book and price. */
+export function withBooks(post, versions) {
+  const list = versions?.books ?? [];
+  if (!list.length) return post;
+  const books = list.map((b) => ({ bookId: b.bookId, book: b.book, american: b.american, decimal: b.decimal, pickem: Boolean(b.pickem), multiple: b.multiple ?? null, differs: Boolean(b.differs),
+    note: b.differs ? b.legs.filter((l) => l.differs).map((l) => `${lastName(l.player)} ${l.point}+`).join(', ') : null }));
+  const top = list[0];
+  const better = top && !top.differs && !top.pickem && top.bookId !== post.bookId && top.decimal > (Number(post.decimal) || 0);
+  const out = better
+    ? { ...post, bookId: top.bookId, book: top.book, american: top.american, decimal: top.decimal, legs: post.legs.map((l, i) => ({ ...l, price: top.legs[i]?.price ?? l.price })) }
+    : post;
+  return { ...out, books, notUp: (versions.notUp ?? []).map((n) => n.book) };
+}
+/** The other books on a post, best first: "FanDuel +105 · BetMGM +118 (Burrow 179.5+) · PrizePicks 3x pick'em". */
+export const alsoLine = (post) => {
+  const others = (post?.books ?? []).filter((b) => b.bookId !== post.bookId);
+  return others.length ? `Also up at: ${others.map((b) => `${md(b.book)} ${bookPrice(b)}${b.pickem ? ' pick\'em' : ''}${b.note ? ` (${md(b.note)})` : ''}`).join(' · ')}` : null;
+};
+/** A book's button on a post: through the site's play page to liveBookRedirect. */
+export const bookButtonUrl = (post, bookId) => `${PLAY_PAGE}?id=${encodeURIComponent(`live:${post.league}:${post.id}`)}&go=${encodeURIComponent(bookId)}`;
+/** The game's last read of the odds and of the box score, for a play's books. */
+async function gameOdds(env, gameId) {
+  const eventId = await env.POTD_KV.get(`live:probe:for:${gameId}`).catch(() => null);
+  const payload = eventId ? await readJson(env, liveLatestKey(eventId)) : null;
+  const tick = (await readJson(env, liveWatchKey(gameId)))?.ticks?.at(-1) ?? null;
+  return { payload, tick };
+}
+/**
+ * Where a book's button on a live post goes (the worker's /go route): that book's slip with the play's legs on it,
+ * made from the odds now, for the reader's state and device. `id` is "live:<league>:<the post's id>". Anything
+ * short of a whole slip (the play is settled, the game is over, the book no longer has every leg, the book takes
+ * legs one at a time) goes to the play's card in the app, where every book is listed with what it has.
+ */
+export async function liveBookRedirect(env, id, bookId, { region = null, userAgent = '', deps = {} } = {}) {
+  const m = String(id ?? '').match(/^live:([a-z]{2,12}):(.{1,100})$/);
+  const league = m?.[1];
+  if (!m || !LEAGUES[league]) return BOARD;
+  const post = (await readJson(env, LEAGUES[league].ledger))?.posts?.[m[2]]?.post;
+  if (!post?.legs?.length || !post.gameId) return BOARD;
+  if (post.status && post.status !== 'pending') return BOARD;
+  const card = `${BOARD}${liveSlipHash(league, post.gameId, post)}`;
+  const { payload, tick } = (await Promise.resolve().then(() => (deps.odds ? deps.odds(post.gameId) : gameOdds(env, post.gameId))).catch(() => null)) ?? {};
+  if (!payload?.bookmakers || tick?.state !== 'in') return card;
+  const mine = slipBooks(payload, tick, league, post.legs).books.find((b) => b.bookId === bookId);
+  const raw = !mine ? null : mine.legs.length === 1 ? mine.legs[0].link : combinedSlipLink(bookId, mine.legs.map((l) => l.link));
+  if (!raw || !/^https:\/\//.test(raw)) return card;
+  let url = withState(raw, region);
+  if (!url || /[{}]|%7B/i.test(url)) return card;
+  url = isPhone(userAgent) ? phoneSlipLink(url) ?? url : stateSite(url, region);
+  return /^https:\/\/[^\s<>]+$/.test(url) ? url : card;
+}
+
+/**
  * Rough weather on a post (2026-11-29, the owner: "ensure that when posting live plays for NFL, that inclement
  * weather could have a factor"). The board builds an NFL slip with the stadium's weather: in wind, rain or snow no
  * quarterback's passing yards go on it and a catch is held to a harder test. So a post made in weather like that
@@ -169,13 +241,16 @@ export function slipLine(post, { role = null } = {}) {
   const price = `${fmt(post.american)} at ${md(post.book)}`;
   if (post.status === 'void') return `⚪ **VOID** · ${md(post.game)} · ${post.legs.length} legs · stake returned`;
   if (post.status === 'graded') return `${post.result === 'win' ? '✅ **WON**' : '❌ **LOST**'} · ${md(post.game)} · ${post.legs.length} legs · ${price} · ${signedUnits(post.profit ?? 0)}`;
-  const head = `${role ? `<@&${role}> ` : ''}${LEAGUES[post.league]?.emoji ?? '🏀'} **LIVE PLAY** · ${price} · 1u`;
+  const head = `${role ? `<@&${role}> ` : ''}${LEAGUES[post.league]?.emoji ?? '🏀'} **LIVE PLAY** · ${(post.books ?? []).length > 1 ? 'best price ' : ''}${price} · 1u`;
   const wx = weatherLine(post);
-  return [head, ...(wx ? [wx] : []), ...playbookLines(post)].join('\n').slice(0, 1900);
+  const also = alsoLine(post);
+  return [head, ...(wx ? [wx] : []), ...playbookLines(post), ...(also ? [also] : [])].join('\n').slice(0, 1900);
 }
 
 /** Under every open post: how a reader gets their slip (the live channels are read-only, so not by replying here). */
 export const REPLY_HINT = 'Tap Add to sportsbook for your slip at your book · perpetualpicks.com';
+/** Under a post that lists its books: what the buttons do, and that its prices are the post's. */
+export const BOOKS_HINT = 'Tap your book for the slip · prices as posted, live in the app · perpetualpicks.com';
 
 /** The written card, for when there is no picture: the same play in words. */
 function slipWritten(post) {
@@ -188,9 +263,9 @@ function slipWritten(post) {
     title: `${mark} ${post.legs.length} legs · ${fmt(post.american)} at ${md(post.book)}`.slice(0, 250),
     url: outcome === 'open' ? `${BOARD}${liveSlipHash(post.league, post.gameId, post)}` : BOARD,
     author: { name: `PERPETUAL PICKS · LIVE ${sport.name}`, url: BOARD, icon_url: LOGO },
-    description: [`${md(post.game)}${points ? ` · ${points}` : ''}`, ...(outcome === 'open' && weatherLine(post) ? [weatherLine(post)] : []), ...legs, outcome === 'open' ? 'Recommended **1u**' : outcome === 'void' ? '**Stake returned**' : `**${signedUnits(post.profit ?? 0)}**`].join('\n').slice(0, 3900),
+    description: [`${md(post.game)}${points ? ` · ${points}` : ''}`, ...(outcome === 'open' && weatherLine(post) ? [weatherLine(post)] : []), ...legs, ...(outcome === 'open' && alsoLine(post) ? [alsoLine(post)] : []), outcome === 'open' ? 'Recommended **1u**' : outcome === 'void' ? '**Stake returned**' : `**${signedUnits(post.profit ?? 0)}**`].join('\n').slice(0, 3900),
     color: COLOR[outcome],
-    footer: { text: outcome === 'open' ? REPLY_HINT : 'Live play · perpetualpicks.com', icon_url: LOGO },
+    footer: { text: outcome === 'open' ? ((post.books ?? []).length ? BOOKS_HINT : REPLY_HINT) : 'Live play · perpetualpicks.com', icon_url: LOGO },
     timestamp: new Date(post.postedAt ?? Date.now()).toISOString(),
   };
 }
@@ -204,10 +279,17 @@ export function slipMessage(post, { png = null, role = null, buttons = true } = 
   // An open play's button lands on this slip with its "Add to sportsbook" picker open (docs/live-slips.js's
   // liveSlipHash): one tap here, one tap on the book. A settled play's goes to the board.
   const target = outcome === 'open' ? `${BOARD}${liveSlipHash(post.league, post.gameId, post)}` : BOARD;
-  const components = [{ type: 1, components: [{ type: 2, style: 5, url: target, label: outcome === 'open' ? 'Add to sportsbook' : 'Live board', emoji: { name: LEAGUES[post.league]?.emoji ?? '🏀' } }] }];
+  // A post that lists its books has a button a book, five to a row, the best first, and one to the play's card in the app, where
+  // every book is stacked with its price now. One without (a test card, a game whose odds could not be read) keeps the one button.
+  const listed = outcome === 'open' ? (post.books ?? []).slice(0, 10) : [];
+  const bookButton = (b, i) => ({ type: 2, style: 5, url: bookButtonUrl(post, b.bookId), label: `${i === 0 ? 'Best: ' : ''}${b.book} ${bookPrice(b)}`.slice(0, 80) });
+  const components = listed.length
+    ? [...[listed.slice(0, 5), listed.slice(5, 10)].filter((row) => row.length).map((row, r) => ({ type: 1, components: row.map((b, i) => bookButton(b, r * 5 + i)) })),
+      { type: 1, components: [{ type: 2, style: 5, url: target, label: 'Every book, live in the app', emoji: { name: LEAGUES[post.league]?.emoji ?? '🏀' } }] }]
+    : [{ type: 1, components: [{ type: 2, style: 5, url: target, label: outcome === 'open' ? 'Add to sportsbook' : 'Live board', emoji: { name: LEAGUES[post.league]?.emoji ?? '🏀' } }] }];
   const plain = { content, allowed_mentions, embeds: [slipWritten(post)] };
   if (!png) return { payload: buttons ? { ...plain, components } : plain, file: null, plain };
-  const picture = { color: COLOR[outcome], image: { url: 'attachment://card.png' }, ...(outcome === 'open' ? { footer: { text: REPLY_HINT, icon_url: LOGO } } : {}) };
+  const picture = { color: COLOR[outcome], image: { url: 'attachment://card.png' }, ...(outcome === 'open' ? { footer: { text: listed.length ? BOOKS_HINT : REPLY_HINT, icon_url: LOGO } } : {}) };
   return { payload: { content, allowed_mentions, embeds: [picture], attachments: [{ id: 0, filename: 'card.png' }], ...(buttons ? { components } : {}) }, file: { name: 'card.png', bytes: png }, plain };
 }
 
@@ -323,9 +405,12 @@ export async function syncLeagueDiscord(env, now = Date.now(), league = 'nba', {
       // In place of a best slip that shares a player: a slip that shares none; failing that the best itself, unless it takes a
       // player again on the same stat, when a slip that does not stands in, or nothing is posted.
       const other = others.find((p) => !shares(p)) ?? (fresh && retakes(best) ? others.find((p) => !retakes(p)) ?? null : null);
-      const post = other ?? (fresh && retakes(best) ? null : best);
+      const chosen = other ?? (fresh && retakes(best) ? null : best);
       // Passing yards in rough weather are not sent (weatherHolds): the board's next build will have replaced the slip.
-      if (fresh && post && !weatherHolds(post)) {
+      if (fresh && chosen && !weatherHolds(chosen)) {
+        // Every book's version of the play, from the game's last read of the odds (withBooks): listed on the post, a button each.
+        const odds = await Promise.resolve().then(() => (deps.odds ? deps.odds(gid) : gameOdds(env, gid))).catch(() => null);
+        const post = odds?.payload?.bookmakers ? withBooks(chosen, slipBooks(odds.payload, odds.tick, league, chosen.legs)) : chosen;
         const card = slipMessage(post, { png: await picture(post), role: cfg.role, buttons: !ledger.noButtons });
         // Marked before it is sent: a run that dies mid-send does not send it again.
         ledger.posts[post.id] = { state: 'sending', at: now, post };

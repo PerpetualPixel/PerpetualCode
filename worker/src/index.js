@@ -75,7 +75,7 @@ const LOWER_SYNC_MS = 6 * 60e3;
 let lowerSyncUntil = 0;
 import { syncLiveDiscord, discordStatus, bookRedirect, findLivePlay, recordForPlay } from './discord.js';
 import { CARD_VERSION } from './card-svg.js';
-import { syncBasketballDiscord, syncFootballDiscord, basketballStatus, footballStatus, postedPlays, channelPlays } from './discord-nba.js';
+import { syncBasketballDiscord, syncFootballDiscord, basketballStatus, footballStatus, postedPlays, channelPlays, liveBookRedirect } from './discord-nba.js';
 import { runResultsDigest, digestStatus, DIGEST_HOUR as RESULTS_DIGEST_HOUR } from './discord-results-digest.js';
 import { purgeLiveCards } from './discord-purge.js';
 import { syncPicksDiscord, picksStatus } from './discord-picks.js';
@@ -1878,7 +1878,9 @@ export default {
     const go = request.method === 'GET' ? pathname.match(/^\/go\/([^/]{1,120})\/([a-z0-9_]{1,40})$/) : null;
     if (go) {
       let playId = ''; try { playId = decodeURIComponent(go[1]); } catch { playId = ''; }
-      const to = await bookRedirect(env, playId, go[2], { region: request.cf?.regionCode ?? null, userAgent: request.headers.get('User-Agent') ?? '' });
+      // A live NFL or NBA post's book ("live:<league>:<post>", worker/src/discord-nba.js): the slip is made now, from the odds now.
+      const who = { region: request.cf?.regionCode ?? null, userAgent: request.headers.get('User-Agent') ?? '' };
+      const to = playId.startsWith('live:') ? await liveBookRedirect(env, playId, go[2], who).catch(() => 'https://perpetualpicks.com/app.html') : await bookRedirect(env, playId, go[2], who);
       return new Response(null, { status: 302, headers: { Location: to, 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' } });
     }
 

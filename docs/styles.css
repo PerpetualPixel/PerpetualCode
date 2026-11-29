@@ -7379,6 +7379,42 @@ a.trend-price:hover { background: rgba(255, 255, 255, 0.06); }
 .live-watch-line.is-none { color: var(--muted); font-family: var(--sans); font-weight: 600; font-size: 0.78rem; }
 .live-play.is-best { border-color: var(--success); box-shadow: 0 0 14px rgba(94, 224, 122, 0.18); }
 .live-play + .live-play { margin-top: 10px; }
+/* A live play folds to its head with one click; under its legs the best price is a block and every other book a row. */
+.live-play-head { width: 100%; border: 0; border-bottom: 1px solid var(--line); color: inherit; font: inherit; font-size: 0.82rem; text-align: left; cursor: pointer; touch-action: manipulation; }
+.live-play-head:hover { filter: brightness(1.12); }
+.live-play-head:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.live-play-who { color: var(--text); font-weight: 700; }
+.live-play-caret { margin-left: auto; width: 0; height: 0; border-left: 6px solid transparent; border-right: 6px solid transparent; border-top: 7px solid var(--muted); transform: rotate(180deg); transition: transform 120ms ease; }
+.live-play-head .pick-result { margin-left: 0; }
+.live-play.is-collapsed .live-play-caret { transform: none; }
+.live-play.is-collapsed .live-play-body { display: none; }
+.live-play.is-collapsed .live-play-head { border-bottom: 0; }
+.live-books-stack { display: grid; gap: 6px; padding: 4px 12px 12px; }
+.live-best { display: grid; gap: 10px; padding: 12px; border-radius: 14px; border: 1.5px solid var(--success); background: color-mix(in srgb, var(--success) 9%, var(--surface)); }
+.live-best-top { display: flex; align-items: center; gap: 10px; }
+.live-best-tag { color: var(--success); font-weight: 700; }
+.live-best-price { margin-left: auto; font-size: 1.5rem; font-weight: 800; color: var(--success); white-space: nowrap; }
+#liveView a.live-best-go, #liveView a.live-best-go:hover, #liveView a.live-best-go:visited { color: #06120a; text-decoration: none; }
+.live-best-go { display: flex; align-items: center; justify-content: center; min-height: 46px; padding: 8px 12px; border-radius: 12px; background: var(--success); font-weight: 800; text-align: center; touch-action: manipulation; }
+.live-best-go:hover { filter: brightness(1.08); }
+.live-best .row-sub { margin: 0; }
+.live-books-also { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin: 6px 2px 0; font-size: 0.82rem; }
+.live-books-also small { color: var(--muted); }
+#liveView a.live-book, #liveView a.live-book:hover, #liveView a.live-book:visited { color: var(--text); text-decoration: none; }
+.live-book { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; min-height: 52px; box-sizing: border-box; padding: 6px 12px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface-2); touch-action: manipulation; }
+a.live-book:hover { border-color: color-mix(in srgb, var(--accent) 60%, var(--line)); }
+.live-book-name { flex: 1 1 0; min-width: 0; display: grid; gap: 1px; }
+.live-book-name strong { font-size: 0.92rem; }
+.live-book-name .live-mine { margin-left: 4px; white-space: nowrap; vertical-align: 1px; }
+.live-book-name small { color: var(--muted); font-size: 0.76rem; line-height: 1.35; }
+.live-book-diff { color: var(--warn); font-weight: 700; }
+.live-book-price { font-size: 1.02rem; font-weight: 800; white-space: nowrap; }
+.live-book-go { color: var(--muted); font-size: 1.2rem; line-height: 1; }
+.live-book-legs { flex: 1 1 100%; display: flex; flex-wrap: wrap; gap: 6px; }
+.live-book-legs a { display: inline-flex; align-items: center; min-height: 36px; padding: 4px 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface); font-size: 0.8rem; font-weight: 700; text-decoration: none; }
+.live-books-not { margin: 4px 0 0; padding: 8px 12px; border-radius: 12px; border: 1px dashed var(--line); color: var(--muted); font-size: 0.8rem; line-height: 1.45; }
+.live-books-not strong { display: block; font-size: 0.74rem; letter-spacing: 0.03em; }
+.live-books-note { margin: 2px 2px 0; font-size: 0.74rem; }
 .live-leg.is-cleared .live-leg-head strong { color: var(--success); }
 .live-bar.is-cleared .live-bar-now { background: #fff; color: var(--success); border-color: var(--success); }
 .live-books-wrap { margin-top: 12px; }
