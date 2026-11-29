@@ -1147,7 +1147,9 @@ export async function getLiveBoard(env, now = Date.now(), { ctx = null, legsBook
     const blowout = blowoutRisk(tick, league);
     const withheld = Boolean(blowout?.blowout);
     // Each slip with every book's version of it (slipBooks), from this read of the odds: the card lists them under the best price.
-    const slipList = plays && !withheld ? refreshSlips(plays.slips, tick, league).map((sl) => (tick?.state === 'in' && payload?.bookmakers ? { ...sl, ...slipBooks(payload, tick, league, sl.legs) } : sl)) : [];
+    // Not a play with a leg already reached: no book has that line any more, and on the first night every book was listed as
+    // "not up" under such a play, the one shown as its best among them. It is shown as it was posted.
+    const slipList = plays && !withheld ? refreshSlips(plays.slips, tick, league).map((sl) => (tick?.state === 'in' && payload?.bookmakers && !sl.legs.some((l) => l.cleared) ? { ...sl, ...slipBooks(payload, tick, league, sl.legs) } : sl)) : [];
     const reads = withheld ? [] : game;
     out.push({
       play: playSummary(slipList, reads),
