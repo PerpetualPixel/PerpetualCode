@@ -913,4 +913,18 @@ test('the weather a game is played in reaches the tick that builds its slips: ro
   const legs = (play) => (play?.slips ?? []).flatMap((s) => s.legs);
   assert.ok(!legs(windy.play).some((l) => l.stat === 'passingYards'), 'no passing yards on a slip built in the wind');
   assert.ok(legs(windy.play).every((l) => l.stat === 'rushingYards' || l.stat === 'receivingYards'));
+  assert.deepEqual([windy.play.weather.rough, fine.play.weather.rough], [true, false], 'the play keeps the weather it was built in, for its post');
+  // The weather turns during the game: the slip built in the sun, with the quarterback on it, does not stand in the wind.
+  const { ensureLivePlays: build } = await import('../worker/src/live-board.js');
+  const m = new Map(); const env = { POTD_KV: { get: async (k) => m.get(k) ?? null, put: async (k, v) => { m.set(k, v); } } };
+  const sunny = await build(env, game, marketPayload, t, { league: 'nfl', now: 100, weather: { roof: 'outdoor', windSpeed: '5 mph', precipChance: 0 } });
+  assert.ok(legs(sunny).some((l) => l.stat === 'passingYards'));
+  const turned = await build(env, game, marketPayload, t, { league: 'nfl', now: 200, weather: wind });
+  assert.deepEqual([legs(turned).some((l) => l.stat === 'passingYards'), turned.weather.rough], [false, true], 'it comes down, and the record says the weather it is now');
+  assert.ok(turned.taken.some((x) => /hurts/i.test(JSON.stringify(x))), 'he is still counted as taken: the slip was somebody\'s bet');
+  // A tick with nothing new in fine weather still leaves the last build standing, as it always did.
+  const m2 = new Map(); const env2 = { POTD_KV: { get: async (k) => m2.get(k) ?? null, put: async (k, v) => { m2.set(k, v); } } };
+  const first = await build(env2, game, marketPayload, t, { league: 'nfl', now: 100 });
+  const empty = await build(env2, game, { bookmakers: [{ key: 'draftkings', markets: [] }] }, t, { league: 'nfl', now: 200 });
+  assert.deepEqual([empty.builtAt, legs(empty).length], [first.builtAt, legs(first).length]);
 });

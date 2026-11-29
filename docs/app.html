@@ -21,12 +21,12 @@
      only page that reads the feed; the other pages' connect-src stays the
      worker alone. -->
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: https:; connect-src 'self' https://pixel-pick-odds.mgbouldering.workers.dev https://perpetualpixel.github.io; object-src 'none'; base-uri 'self'; form-action 'self'">
-<script src="frame-guard.js?v=1.444"></script>
+<script src="frame-guard.js?v=1.445"></script>
 <!-- The first board is asked for here, while the rest of the page is still arriving (docs/early.js). -->
 <link rel="preconnect" href="https://pixel-pick-odds.mgbouldering.workers.dev" crossorigin>
-<script src="early.js?v=1.444"></script>
+<script src="early.js?v=1.445"></script>
 <!-- The loader's animation (docs/loader-fx.js): deferred, it draws the loaders already in the page as soon as the page has arrived. -->
-<script src="loader-fx.js?v=1.444" defer></script>
+<script src="loader-fx.js?v=1.445" defer></script>
 <title>Perpetual Picks - App</title>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#05050A">
@@ -42,7 +42,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Syne:wght@600;700;800&family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="styles.css?v=1.444">
+<link rel="stylesheet" href="styles.css?v=1.445">
 <!-- modulepreload:start (written by update-version.js: every file app.js imports, fetched alongside it rather than one after another) -->
 <link rel="modulepreload" href="config.js">
 <link rel="modulepreload" href="demo.js">
@@ -76,7 +76,7 @@
 <link rel="modulepreload" href="take-or-fade.js">
 <!-- modulepreload:end -->
 <!-- Before first paint: a desktop reader who chose "Fit screen" gets the wide shell without a flash of the narrow one. -->
-<script src="wide.js?v=1.444"></script>
+<script src="wide.js?v=1.445"></script>
 </head>
 <body>
 
@@ -755,7 +755,7 @@
       <p>The games and matches in play or about to start. Tap a game to open it: the slips come first, one card for each bet, with each leg showing what the player has now, his pace, and where he projects to finish. The game lines sit under the slips and the box score is folded below them.</p>
       <p><strong>No repeats.</strong> A player is taken once on a stat in a game. If a slip has a player over a number of receiving yards, a later slip in that game will not have him over a higher number of receiving yards. The same player on a different stat can still appear.</p>
       <p><strong>NBA plays</strong> are two legs, made from the second quarter on. A leg is a number the player is within four of, on a team that is not far ahead. A game gets one play at a time and two at most, the same play at every sportsbook that has it, and a play stays on the board until the game ends, whatever happens to it.</p>
-      <p><strong>NFL slips</strong> are held to a stricter test than the rest. A slip is two legs, both on yards (passing, rushing or receiving). Each leg has to be likelier than its price says on what the player still has time to do, and each has to be priced better at that sportsbook than the other sportsbooks have it. Most of a game has no NFL slip, and that is intended. The weather at the stadium counts too: in wind of 15 mph or more, a likely rain, or snow, a quarterback's passing yards stay off the slips and a receiver's yards are held to a harder test. A dome has no weather, and a roof that can close is treated as closed.</p>
+      <p><strong>NFL slips</strong> are held to a stricter test than the rest. A slip is two legs, both on yards (passing, rushing or receiving). Each leg has to be likelier than its price says on what the player still has time to do, and each has to be priced better at that sportsbook than the other sportsbooks have it. Most of a game has no NFL slip, and that is intended. The weather at the stadium counts too: in wind of 15 mph or more, a likely rain, or snow, a quarterback's passing yards stay off the slips and a receiver's yards are held to a harder test. A dome has no weather, and a roof that can close is treated as closed. A play posted to Discord in rough weather says so, and a slip built before the weather turned comes down if it holds passing yards.</p>
       <p>Each slip has one button, <strong>Add to sportsbook</strong>. Tap it and a bubble lists every sportsbook that has the bet, with its own price, best first. Pick your app and the slip opens there with the legs on it. A sportsbook that takes legs one at a time lists them in the bubble.</p>
       <p><strong>Custom parlay mode</strong> is a switch at the top of the Live tab. Turn it on, pick one sportsbook, and the tab lists every live line that sportsbook has up, one a row, each with where the player is now, the pace and the price. <strong>Sort</strong> orders them by pace, by how close the player is to the number, by the shortest or the longest odds, by our picks, or by player. A line marked <strong>Our pick</strong> clears the bar our own live slips are built from; the rest are simply what the sportsbook is offering. Tick one leg for a straight bet or more for a parlay, and the builder shows your legs, the odds, and one button that opens that sportsbook with them on the slip. Legs are one sportsbook's only: picking another sportsbook starts a new ticket. A sportsbook sets its own price when two legs are from the same game, so the estimate can differ from the slip. A leg that is no longer offered is marked on your ticket and left off the link.</p>
       <p>Slips build from the first minutes of a game and are rebuilt as it moves. In a blowout, or very late in a game, there may be none, and the card says why. A game leaves the list when it ends.</p>
@@ -1261,6 +1261,6 @@
   </div>
 </aside>
 
-<script type="module" src="app.js?v=1.444"></script>
+<script type="module" src="app.js?v=1.445"></script>
 </body>
 </html>

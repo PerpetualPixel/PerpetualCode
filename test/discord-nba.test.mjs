@@ -480,3 +480,42 @@ test('the posted plays can be read for study: each slip as posted and as it sett
   assert.ok(!JSON.stringify(plays).includes('8000000000000000') && !JSON.stringify(plays).includes('discord.com'));
   assert.deepEqual(await postedPlays(makeEnv().env, 'nfl'), []);
 });
+
+
+test('an NFL play built in rough weather says so on its post, and one that still holds passing yards in it is not sent', async () => {
+  const { weatherLine, weatherHolds } = await import('../worker/src/discord-nba.js');
+  const { weatherNote } = await import('../worker/src/live-board.js');
+  const wind = weatherNote({ roof: 'outdoor', windSpeed: '15 to 25 mph', precipChance: 60, shortForecast: 'Rain And Windy', temperatureF: 41 });
+  assert.deepEqual(wind, { rough: true, text: 'wind 15 to 25 mph, 60% chance of rain, Rain And Windy, 41°F' });
+  assert.deepEqual(weatherNote({ roof: 'outdoor', windSpeed: '5 mph', precipChance: 10, shortForecast: 'Sunny', temperatureF: 68 }), { rough: false, text: 'wind 5 mph, Sunny, 68°F' });
+  assert.equal(weatherNote(null), null, 'a dome has no weather');
+  const ground = { bookId: 'draftkings', book: 'DraftKings', american: 104, decimal: 2.04, postedAt: NOW - 60e3, legs: [
+    { bookId: 'draftkings', player: 'Saquon Barkley', team: 'PHI', stat: 'rushingYards', label: 'Rush Yds', point: 79.5, price: -170, decimal: 1.59, current: 52 },
+    { bookId: 'draftkings', player: 'Javonte Williams', team: 'DAL', stat: 'rushingYards', label: 'Rush Yds', point: 49.5, price: -150, decimal: 1.67, current: 33 }] };
+  const play = (slips, weather) => ({ espnEventId: '901', name: NFL_GAME.name, builtAt: NOW - 30e3, score: { DAL: 10, PHI: 14 }, detail: '8:40 - 2nd Quarter', slips, ...(weather ? { weather } : {}) });
+  // The post carries the weather, and says it when it is rough; in fine weather, or with none, the post is as it was.
+  const post = slipPost(NFL_GAME, play([ground], wind), ground, 'nfl');
+  assert.equal(weatherLine(post), '🌧️ Rough weather (wind 15 to 25 mph, 60% chance of rain, Rain And Windy, 41°F): no passing yards on this play');
+  assert.equal(slipLine(post).split('\n')[1], weatherLine(post));
+  assert.ok(slipMessage(post).plain.embeds[0].description.includes('Rough weather'));
+  assert.equal(weatherLine(slipPost(NFL_GAME, play([ground], { rough: false, text: 'wind 5 mph, Sunny' }), ground, 'nfl')), null);
+  assert.equal(slipPost(NFL_GAME, play([ground]), ground, 'nfl').weather, undefined);
+  assert.ok(!slipLine(slipPost(NFL_GAME, play([ground]), ground, 'nfl')).includes('weather'));
+  assert.deepEqual([weatherHolds(post), weatherHolds(slipPost(NFL_GAME, play([nflSlip()], wind), nflSlip(), 'nfl')), weatherHolds(slipPost(NFL_GAME, play([nflSlip()]), nflSlip(), 'nfl'))], [false, true, false]);
+
+  // In the channel: the slip with the quarterback's passing yards is held back in the wind, and goes out in fine weather.
+  const d = fakeDiscord();
+  const { env, store } = makeEnv({ DISCORD_FOOTBALL_WEBHOOK: FOOT, DISCORD_LIVE_ROLE_ID: ROLE });
+  const deps = (p) => ({ deps: { fetch: d.fetch, games: async () => [NFL_GAME], play: async () => p, watch: async () => null, render: async () => PNG, testId: '' } });
+  assert.deepEqual(await syncFootballDiscord(env, NOW, deps(play([nflSlip()], wind))), { posted: 0, settled: 0, failed: 0 });
+  assert.equal(d.calls.length, 0);
+  assert.equal(Object.keys(JSON.parse(store.get(LEAGUES.nfl.ledger) ?? '{"posts":{}}').posts ?? {}).length, 0, 'nothing is marked as sent');
+  // The board's next build is the ground game: it goes out, with the weather on it.
+  assert.deepEqual(await syncFootballDiscord(env, NOW + 60e3, deps(play([{ ...ground, postedAt: NOW + 30e3 }], wind))), { posted: 1, settled: 0, failed: 0 });
+  assert.match(d.calls[0].body.content, /\n🌧️ Rough weather \(wind 15 to 25 mph/);
+  assert.match(d.calls[0].body.content, /Saquon Barkley Over 79\.5 Rushing Yards/);
+  const fine = makeEnv({ DISCORD_FOOTBALL_WEBHOOK: FOOT, DISCORD_LIVE_ROLE_ID: ROLE });
+  const d2 = fakeDiscord();
+  assert.equal((await syncFootballDiscord(fine.env, NOW, { deps: { fetch: d2.fetch, games: async () => [NFL_GAME], play: async () => play([nflSlip()], { rough: false, text: 'wind 5 mph, Sunny' }), watch: async () => null, render: async () => PNG, testId: '' } })).posted, 1);
+  assert.ok(!d2.calls[0].body.content.includes('weather'));
+});
