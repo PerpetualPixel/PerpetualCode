@@ -405,5 +405,18 @@ export async function leagueStatus(env, league = 'nba') {
     repaired: Object.values(ledger.posts ?? {}).filter((e) => e.repairedAt).length,
   };
 }
+/**
+ * Every play a league's channel was sent and how it settled, for studying the record (2026-11-29, the owner, of the
+ * NBA's: "we might wanna look at how these lives are made"): the slip as posted (the book, the price, the score and
+ * the clock then, each leg's number, price and where the player stood) and each leg's final number. The channel's
+ * ledger keeps a play four days. Nothing of the channel itself: no address, no message id.
+ */
+export async function postedPlays(env, league = 'nba') {
+  const ledger = (await readJson(env, LEAGUES[league].ledger)) ?? {};
+  return Object.values(ledger.posts ?? {})
+    .filter((e) => e?.post?.legs?.length && (e.state === 'done' || e.state === 'open'))
+    .map((e) => ({ ...e.post, state: e.state }))
+    .sort((a, b) => (a.postedAt ?? 0) - (b.postedAt ?? 0));
+}
 export const basketballStatus = (env) => leagueStatus(env, 'nba');
 export const footballStatus = (env) => leagueStatus(env, 'nfl');
