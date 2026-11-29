@@ -12612,7 +12612,9 @@ function liveBestBlock(v, n) {
 }
 function liveSlip(group, i, elapsed = null, gameId = '', onBets = null) {
   const s = group.lead;
-  const versions = liveVersions(group);
+  // The worker looked and no book has the play up right now (a line pulled between reads): said plainly, with no slip offered.
+  const noneUp = Array.isArray(s.books) && !s.books.length && Array.isArray(s.notUp) && s.notUp.length > 0;
+  const versions = noneUp ? [] : liveVersions(group);
   const best = versions[0] ?? null;
   const rest = versions.slice(1);
   const many = versions.length > 1;
@@ -12621,18 +12623,18 @@ function liveSlip(group, i, elapsed = null, gameId = '', onBets = null) {
   const newest = Math.max(0, ...group.slips.map((x) => Number(x.postedAt) || 0));
   const key = `play:${gameId}:${group.key}`;
   const open = liveState.open[key] ?? i === 0;
-  const notUp = Array.isArray(s.notUp) ? s.notUp : [];
+  const notUp = !noneUp && Array.isArray(s.notUp) ? s.notUp : [];
   const price = best ? liveVersionPrice(best) : formatAmerican(s.american);
   const head = `<button type="button" class="pick-bet-head live-play-head" data-live-play="${esc(key)}" aria-expanded="${open}" title="Show or hide this play">
       <span class="pick-bet-type">${i === 0 ? 'Best slip' : s.diversified ? 'Slip · different players' : 'Slip'} · ${s.legs.length} legs</span><span class="live-play-who">${esc(s.legs.map((l) => liveLastName(l.player)).join(' + '))}</span>
-      <span class="pick-bet-book">${many ? `<span class="live-add-count">${versions.length} books</span>` : best ? `${bookBadge(best.bookId, best.book)}${esc(best.book)}` : ''}</span><span class="pick-bet-price" title="${best ? `The best price, at ${esc(best.book)}` : ''}">${many ? '<small>best</small> ' : ''}${esc(price)}</span>${postedTag(newest || s.postedAt)}${Number.isFinite(s.postedAmerican) && s.postedAmerican !== s.american ? `<span class="live-move" title="The slip's price when it was posted, and now">${esc(formatAmerican(s.postedAmerican))} → <b>${esc(formatAmerican(s.american))}</b></span>` : ''}${done ? `<span class="pick-result is-win">${done} of ${s.legs.length} cleared</span>` : ''}${shared && shared < s.legs.length ? `<span class="live-shared" title="${esc(s.shared.join(', '))}">${shared} shared with another slip</span>` : ''}<span class="live-play-caret" aria-hidden="true"></span>
+      <span class="pick-bet-book">${many ? `<span class="live-add-count">${versions.length} books</span>` : best ? `${bookBadge(best.bookId, best.book)}${esc(best.book)}` : noneUp ? 'not up now' : ''}</span><span class="pick-bet-price" title="${best ? `The best price, at ${esc(best.book)}` : ''}">${many ? '<small>best</small> ' : ''}${esc(price)}</span>${postedTag(newest || s.postedAt)}${Number.isFinite(s.postedAmerican) && s.postedAmerican !== s.american ? `<span class="live-move" title="The slip's price when it was posted, and now">${esc(formatAmerican(s.postedAmerican))} → <b>${esc(formatAmerican(s.american))}</b></span>` : ''}${done ? `<span class="pick-result is-win">${done} of ${s.legs.length} cleared</span>` : ''}${shared && shared < s.legs.length ? `<span class="live-shared" title="${esc(s.shared.join(', '))}">${shared} shared with another slip</span>` : ''}<span class="live-play-caret" aria-hidden="true"></span>
     </button>`;
   const books = best ? `<div class="live-books-stack" role="group" aria-label="Sportsbooks with this play">
       ${liveBestBlock(best, s.legs.length)}
       ${rest.length ? `<p class="live-books-also"><strong>Also up at ${rest.length} more book${rest.length === 1 ? '' : 's'}</strong><small>Tap one to add the slip</small></p>${rest.map(liveBookRow).join('')}` : ''}
       ${notUp.length ? `<p class="live-books-not"><strong>Not up right now</strong> ${esc(notUp.map((n) => `${n.book}${n.has ? ` (no ${n.missing.map(liveLastName).join(', ')} line)` : ''}`).join(' · '))}</p>` : ''}
       <p class="row-sub live-books-note">Prices are from the last read of the odds. Live prices move: look at the slip before you place it.</p>
-    </div>` : '';
+    </div>` : noneUp ? '<div class="live-books-stack"><p class="live-books-not"><strong>Not up at any sportsbook right now</strong> The lines for this play are down. Prices are read again every couple of minutes.</p></div>' : '';
   return `<div class="live-play ${i === 0 ? 'is-best' : ''} ${open ? '' : 'is-collapsed'}">
     ${head}
     <div class="live-play-body">

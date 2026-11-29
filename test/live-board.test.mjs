@@ -949,3 +949,24 @@ test('wantsBuild: the fast lane spends a read of the odds only on a game that co
   assert.equal(wantsBuild('nba', one, nba(3, '4:00')), true, 'a fifth of the game on, the second play can be made');
   assert.equal(wantsBuild('nba', { slips: [{ playId: 'a' }, { playId: 'b' }], lastPlayElapsed: 0.6 }, nba(4, '9:00')), false, 'two plays made: the game has had its plays');
 });
+
+test('the board lists every book under a play, and none under a play with a leg already reached', async () => {
+  const { getLiveBoard } = await import('../worker/src/live-board.js');
+  const now = Date.UTC(2026, 10, 3, 2, 45);
+  const m = new Map(); const env = { POTD_KV: { get: async (k) => m.get(k) ?? null, put: async (k, v) => { m.set(k, v); } } };
+  m.set('live:watch:index', JSON.stringify({ games: [{ id: 'mnf', name: 'Philadelphia Eagles at Washington Commanders', date: '2026-11-03T01:15Z', league: 'nfl' }] }));
+  m.set('live:watch:mnf', JSON.stringify({ ticks: [tick({ at: now - 60e3, score: { PHI: 14, WSH: 10 } })] }));
+  m.set('live:probe:for:mnf', 'ev1');
+  m.set('live:probe:ev1:latest', JSON.stringify(payload));
+  const L = (player, team, stat, label, point, price, current) => ({ bookId: 'draftkings', book: 'DraftKings', player, team, stat, label, point, price, current, pace: 120, cushion: 0.3, link: null });
+  const open = { bookId: 'draftkings', book: 'DraftKings', american: 105, decimal: 2.05, postedAt: now - 5 * 60e3, legs: [L('Saquon Barkley', 'PHI', 'rushingYards', 'Rush Yds', 89.5, -140, 60), L('Terry McLaurin', 'WSH', 'receivingYards', 'Rec Yds', 79.5, -150, 50)] };
+  const reached = { bookId: 'draftkings', book: 'DraftKings', american: -120, decimal: 1.83, postedAt: now - 40 * 60e3, legs: [L('Saquon Barkley', 'PHI', 'rushingYards', 'Rush Yds', 59.5, -400, 40), L('Jalen Hurts', 'PHI', 'passingYards', 'Pass Yds', 199.5, -250, 120)] };
+  m.set(livePlayKey('mnf'), JSON.stringify({ espnEventId: 'mnf', builtAt: now - 60e3, firstBuiltAt: now - 40 * 60e3, builds: 4, slips: [open, reached] }));
+  const board = await getLiveBoard(env, now);
+  const [a, b] = board.games[0].slips.list;
+  assert.deepEqual(a.books.map((x) => [x.bookId, x.differs, x.legs.map((l) => l.point)]), [['draftkings', false, [89.5, 79.5]]], 'DraftKings has both legs at the play\'s numbers');
+  assert.deepEqual(a.notUp.find((n) => n.bookId === 'fanduel'), { bookId: 'fanduel', book: 'FanDuel', missing: ['Terry McLaurin'], has: 1 }, 'FanDuel prices only Barkley: named as not having the play');
+  assert.equal(a.notUp.length, 9, 'the other nine books the tab lists');
+  assert.equal(b.legs[0].cleared, true, 'Barkley has 68 against 59.5');
+  assert.equal('books' in b || 'notUp' in b, false, 'a play with a leg already reached is shown as it was posted: no book has that line any more');
+});
