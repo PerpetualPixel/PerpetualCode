@@ -58,8 +58,8 @@ export const RESEARCH_SPAN_DAYS = 7;
 /** The most pages read of one span before it is taken as done. */
 const MAX_PAGES = 12;
 const TOURS = ['atp', 'wta'];
-/** The reader's version: a state kept by an older reader is begun again by this one. */
-const VERSION = 1;
+/** The reader's version: a state kept by an older reader is begun again by this one (2: the source's prices are kept with each result). */
+const VERSION = 2;
 const STATE_TTL = 60 * 86400;
 const INCLUDE = 'round,tournament,tournament.court,tournament.rank,tournament.country';
 /**
@@ -107,8 +107,11 @@ export const SURFACE_WORD = { hard: 'hard', clay: 'clay', grass: 'grass' };
  * One completed match as the database keeps it, or null for a row that is
  * not one (a doubles pair, a row without two players' ids, a match not
  * played): {id, tour, day, tid, tname, tier, court, courtName, country,
- * round, roundName, wId, wName, wC, lId, lName, lC, score, kind}. `kind`
- * is 'ret' for a retirement and null for a match played out.
+ * round, roundName, wId, wName, wC, lId, lName, lC, score, kind, wOdd,
+ * lOdd}. `kind` is 'ret' for a retirement and null for a match played
+ * out. The odds are the source's own decimal prices for the two players
+ * before the match, where it has them: what a read is tested against
+ * (backtest, below).
  *
  * The winner is the source's own word for it where it gives one (the
  * winner's id); else the player with more sets in the score as written
@@ -139,6 +142,8 @@ export function parseResult(r, tour) {
   const p = (which) => ({ id: which === 1 ? id1 : id2, name: which === 1 ? n1 : n2, c: textOf((which === 1 ? r.player1 : r.player2)?.countryAcr, (which === 1 ? r.player1 : r.player2)?.country?.acronym) });
   const w = p(first ? 1 : 2); const l = p(first ? 2 : 1);
   const rid = numOf(r.id, r.matchId, r.match_id);
+  const price = (v) => { const n = numOf(v); return n != null && n > 1 && n < 200 ? n : null; };
+  const o1 = price(r.odd1 ?? r.odds1); const o2 = price(r.odd2 ?? r.odds2);
   return {
     id: `${tour}:${rid ?? `${day}:${Math.min(id1, id2)}:${Math.max(id1, id2)}`}`, tour, day,
     tid: numOf(r.tournamentId, t.id, keyed?.[2]), tname: textOf(t.name, r.tournamentName, r.league), tier: numOf(t.rankId, t.rank?.id, r.rankId), court, courtName,
@@ -148,6 +153,7 @@ export function parseResult(r, tour) {
     // The score is kept the winner's games first, whoever the source listed first.
     score: (first ? sets : sets.map(([a, b]) => [b, a])).map(([a, b]) => `${a}-${b}`).join(' '),
     kind: /ret|aband|default|disq/i.test(type) ? 'ret' : null,
+    wOdd: o1 != null && o2 != null ? (first ? o1 : o2) : null, lOdd: o1 != null && o2 != null ? (first ? o2 : o1) : null,
     said: said != null, first,
   };
 }
@@ -177,6 +183,8 @@ export async function ensureResearchTables(env) {
     env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_tennis_matches_l ON tennis_matches(tour, l_id, day)'),
     env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_tennis_matches_day ON tennis_matches(day)'),
   ]);
+  // The prices came after the table was first made: a column that is already there says so, and that is all it says.
+  for (const col of ['w_odd', 'l_odd']) await env.DB.prepare(`ALTER TABLE tennis_matches ADD COLUMN ${col} REAL`).run().catch(() => {});
   tablesReady = true;
 }
 /** For tests: make the table again. */
@@ -185,11 +193,11 @@ export const forgetResearchTables = () => { tablesReady = false; };
 /** The rows written to the database, a row read twice written once. */
 export async function storeMatches(env, rows, now = Date.now()) {
   await ensureResearchTables(env);
-  const sql = `INSERT OR REPLACE INTO tennis_matches (id, tour, day, tid, tname, tier, court, court_name, country, round, round_name, w_id, w_name, w_c, l_id, l_name, l_c, score, kind, at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+  const sql = `INSERT OR REPLACE INTO tennis_matches (id, tour, day, tid, tname, tier, court, court_name, country, round, round_name, w_id, w_name, w_c, l_id, l_name, l_c, score, kind, at, w_odd, l_odd)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
   for (let i = 0; i < rows.length; i += 50) {
     await env.DB.batch(rows.slice(i, i + 50).map((m) => env.DB.prepare(sql).bind(m.id, m.tour, m.day, m.tid ?? null, m.tname ?? null, m.tier ?? null, m.court ?? null, m.courtName ?? null, m.country ?? null,
-      m.round ?? null, m.roundName ?? null, m.wId, m.wName ?? null, m.wC ?? null, m.lId, m.lName ?? null, m.lC ?? null, m.score ?? null, m.kind ?? null, now)));
+      m.round ?? null, m.roundName ?? null, m.wId, m.wName ?? null, m.wC ?? null, m.lId, m.lName ?? null, m.lC ?? null, m.score ?? null, m.kind ?? null, now, m.wOdd ?? null, m.lOdd ?? null)));
   }
   return rows.length;
 }
@@ -318,7 +326,7 @@ export function findPlayer(ratings, tour, name) {
 async function allRows(env, since) {
   const out = [];
   for (let offset = 0; ; offset += 20000) {
-    const { results } = await env.DB.prepare('SELECT tour, day, tier, court, court_name, w_id, w_name, w_c, l_id, l_name, l_c, kind FROM tennis_matches WHERE day >= ? ORDER BY day, id LIMIT 20000 OFFSET ?').bind(since, offset).all();
+    const { results } = await env.DB.prepare('SELECT tour, day, tid, tier, court, court_name, country, w_id, w_name, w_c, l_id, l_name, l_c, score, kind, w_odd, l_odd FROM tennis_matches WHERE day >= ? ORDER BY day, id LIMIT 20000 OFFSET ?').bind(since, offset).all();
     out.push(...(results ?? []));
     if (!results || results.length < 20000) break;
   }
@@ -450,7 +458,7 @@ export async function runResearchTick(env, now = Date.now(), { deps = {} } = {})
 export async function researchStatus(env, now = Date.now()) {
   const [state, ratings] = await Promise.all([readJson(env, RESEARCH_STATE_KEY), readJson(env, RESEARCH_RATINGS_KEY)]);
   let onFile = null;
-  try { await ensureResearchTables(env); onFile = (await env.DB.prepare('SELECT tour, COUNT(*) AS matches, MIN(day) AS first, MAX(day) AS last, SUM(CASE WHEN court IS NOT NULL OR court_name IS NOT NULL THEN 1 ELSE 0 END) AS with_court, SUM(CASE WHEN tier IS NOT NULL THEN 1 ELSE 0 END) AS with_tier FROM tennis_matches GROUP BY tour').all()).results ?? []; } catch (e) { onFile = `unread: ${String(e?.message ?? e).slice(0, 100)}`; }
+  try { await ensureResearchTables(env); onFile = (await env.DB.prepare('SELECT tour, COUNT(*) AS matches, MIN(day) AS first, MAX(day) AS last, SUM(CASE WHEN court IS NOT NULL OR court_name IS NOT NULL THEN 1 ELSE 0 END) AS with_court, SUM(CASE WHEN tier IS NOT NULL THEN 1 ELSE 0 END) AS with_tier, SUM(CASE WHEN w_odd IS NOT NULL THEN 1 ELSE 0 END) AS with_odds FROM tennis_matches GROUP BY tour').all()).results ?? []; } catch (e) { onFile = `unread: ${String(e?.message ?? e).slice(0, 100)}`; }
   const { daily, days } = researchBudget(env);
   return {
     at: state?.at ?? null, budget: { daily, days, used: state?.day === etDay(now) ? state.calls ?? 0 : 0 }, form: state ? CALL_FORMS[state.form] : null, formOk: state?.formOk ?? false, tried: state?.tried ?? [],
@@ -458,3 +466,170 @@ export async function researchStatus(env, now = Date.now()) {
     onFile, ratings: ratings ? { at: ratings.at, players: Object.keys(ratings.players ?? {}).length, matches: ratings.matches ?? null, from: ratings.from ?? null, to: ratings.to ?? null } : null, shape: state?.shape ?? null,
   };
 }
+
+/* ---------------------------------------------------------------- the deep dive */
+
+export const RESEARCH_READS_KEY = 'tennis:research:reads';
+const READS_VERSION = 1;
+const READS_TTL = 3 * 86400;
+/** A player's latest matches read for a match. */
+export const HISTORY_ROWS = 40;
+/** The matches each player needs on file in the last READ_WINDOW_DAYS for a read: fewer than the first is no read, fewer than the second a partial one. */
+export const READ_PARTIAL = 4;
+export const READ_FULL = 8;
+export const READ_WINDOW_DAYS = 120;
+/**
+ * What is set on a rating for the match itself, in rating points (twenty
+ * is about three points of win share between even players). They are
+ * small on purpose: the results are the read, and these are the things a
+ * results table cannot see. Each is said on the card when it applies.
+ */
+export const READ_ADJUST = { home: 20, rust: -30, load: -15, retired: -40, h2h: 15, h2hCap: 30 };
+/** No match in this many days is rust; a retirement inside RETIRED_DAYS is still a doubt. */
+export const RUST_DAYS = 35;
+export const RETIRED_DAYS = 14;
+
+const daysBetween = (from, to) => Math.round((Date.parse(`${to}T12:00:00Z`) - Date.parse(`${from}T12:00:00Z`)) / 864e5);
+const STOP = new Set(['itf', 'atp', 'wta', 'men', 'mens', 'women', 'womens', 'challenger', 'ch', 'singles', 'open', 'de', 'the', 'tour', 'world', 'tennis', 'cup', 'trophy', 'international', '125', '125k']);
+const eventWords = (name) => String(name ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9 ]+/g, ' ').split(/\s+/).filter((w) => w && !STOP.has(w) && !/^\d+$/.test(w));
+const levelWord = (name) => /\b([mw])\s?(\d{2,3})\b/i.exec(String(name ?? ''))?.slice(1).join('').toLowerCase() ?? null;
+
+/**
+ * The source's tournament for a sportsbook's name of one ("ITF M15
+ * Madrid" is the source's "M15 Madrid"): the one event of that tour, from
+ * the last days' results, whose place is named in the book's name, the
+ * one with the same level (M15, W75) where two share a place. Null when
+ * none or more than one fits.
+ */
+export function eventFor(comp, tour, events) {
+  const want = new Set(eventWords(comp)); const level = levelWord(comp);
+  const place = (e) => eventWords(e.tname).filter((w) => !/^[mw]\d{2,3}$/.test(w));
+  const fits = (events ?? []).filter((e) => e.tour === tour && place(e).length && place(e).every((w) => want.has(w)));
+  if (fits.length <= 1) return fits[0] ?? null;
+  const same = fits.filter((e) => levelWord(e.tname) === level);
+  return same.length === 1 ? same[0] : null;
+}
+
+/** A player's rows as their own matches, the latest first: {day, won, opp, oppId, oppC, sets, dropped, surface, tid, tname, tier, round, ret}. */
+export function historyOf(id, rows) {
+  return [...(rows ?? [])].sort((x, y) => (x.day < y.day ? 1 : x.day > y.day ? -1 : (y.round ?? 0) - (x.round ?? 0))).map((m) => {
+    const won = m.w_id === id;
+    const sets = setsOf(m.score);
+    return { id: m.id, day: m.day, won, opp: won ? m.l_name : m.w_name, oppId: won ? m.l_id : m.w_id, oppC: won ? m.l_c : m.w_c, score: m.score ?? '', sets: sets.length, dropped: sets.filter(([a, b]) => (won ? b > a : a > b)).length, surface: surfaceOf(m.court, m.court_name), tid: m.tid, tname: m.tname, tier: m.tier, round: m.round, ret: m.kind === 'ret' };
+  });
+}
+
+/**
+ * One player's side of a match from their history: the form, the surface,
+ * who they beat and lost to, the week so far, the rest. `ctx` is {day (the
+ * match's), surface, event, rankOfName(name), ratingOfId(id)}.
+ */
+export function dossier(player, history, ctx) {
+  const { day, surface = null, event = null, rankOfName = () => null, ratingOfId = () => null } = ctx;
+  const since = (n) => addDays(day, -n);
+  const rec = (rows) => [rows.filter((m) => m.won).length, rows.filter((m) => !m.won).length];
+  const past = history.filter((m) => m.day <= day);
+  const tag = (m) => ({ n: m.opp, rk: rankOfName(m.opp)?.rank ?? null, day: m.day, sc: m.score });
+  const strength = (m) => ratingOfId(m.oppId) ?? 0;
+  const here = event?.tid != null ? past.filter((m) => m.tid === event.tid && m.day >= since(9)) : [];
+  const last3 = past.filter((m) => m.day >= since(3));
+  const latest = past[0] ?? null;
+  const off = latest ? daysBetween(latest.day, day) : null;
+  const flags = [];
+  if (off != null && off > RUST_DAYS) flags.push('rust');
+  if (latest && !latest.won && latest.ret && off <= RETIRED_DAYS) flags.push('retired');
+  if (last3.length >= 3 && last3.reduce((n, m) => n + m.sets, 0) >= 7) flags.push('load');
+  return {
+    id: player.id, name: player.name, c: player.c ?? null, rank: rankOfName(player.name)?.rank ?? null,
+    r: Math.round(ratingOn(player, surface)), base: Math.round(player.r), trend: Math.round(player.r - (player.r30 ?? player.r)),
+    n: past.filter((m) => m.day >= since(READ_WINDOW_DAYS)).length,
+    last10: rec(past.slice(0, 10)), l5: past.slice(0, 5).map((m) => (m.won ? 'W' : 'L')).join(''),
+    month: rec(past.filter((m) => m.day >= since(30))),
+    sv: surface ? rec(past.filter((m) => m.surface === surface)) : null,
+    beat: past.filter((m) => m.won && m.day >= since(45)).sort((x, y) => strength(y) - strength(x)).slice(0, 3).map(tag),
+    lost: past.filter((m) => !m.won).slice(0, 2).map(tag),
+    here: here.length ? { w: here.filter((m) => m.won).length, n: here.length, dropped: here.reduce((n, m) => n + m.dropped, 0) } : null,
+    week: past.filter((m) => m.day >= since(7)).length, off,
+    level: event?.tier != null ? past.slice(0, 20).filter((m) => (m.tier ?? 0) >= event.tier).length : null,
+    home: Boolean(event?.country && player.c && String(event.country).toUpperCase() === String(player.c).toUpperCase()),
+    flags,
+  };
+}
+
+/**
+ * The read of one match from the two players' ratings and histories:
+ * {v, at, depth: 'full'|'partial'|'thin', surface, indoor, event: {name,
+ * country}, a, b (each a dossier), h2h, adjust: [{side, points, what}],
+ * pModel (player A's share by the research alone)}. A 'thin' read has no
+ * share: too little is on file for one of the two.
+ */
+export function matchRead(m, { playerA, playerB, rowsA, rowsB, event = null, now = Date.now(), rankOfName = () => null, ratingOfId = () => null } = {}) {
+  const day = dayStr(Math.max(m.start ?? now, now));
+  const surface = event ? surfaceOf(event.court, event.court_name) : null;
+  const base = { v: READS_VERSION, at: now, surface, indoor: event ? isIndoor(event.court, event.court_name) : false, event: event ? { name: event.tname ?? null, country: event.country ?? null, tier: event.tier ?? null } : null };
+  if (!playerA || !playerB) return { ...base, depth: 'thin', missing: [playerA ? null : m.a, playerB ? null : m.b].filter(Boolean), a: null, b: null, pModel: null };
+  const ctx = { day, surface, event, rankOfName, ratingOfId };
+  const hA = historyOf(playerA.id, rowsA); const hB = historyOf(playerB.id, rowsB);
+  const a = dossier(playerA, hA, ctx); const b = dossier(playerB, hB, ctx);
+  // The two players' meetings on file, from either one's rows, each once.
+  const met = [...new Map([...hA.filter((x) => x.oppId === playerB.id).map((x) => [x.id, { day: x.day, won: x.won ? 'a' : 'b', sc: x.score, surface: x.surface }]), ...hB.filter((x) => x.oppId === playerA.id).map((x) => [x.id, { day: x.day, won: x.won ? 'b' : 'a', sc: x.score, surface: x.surface }])]).values()].sort((x, y) => (x.day < y.day ? 1 : -1));
+  const h2h = met.length ? { a: met.filter((x) => x.won === 'a').length, b: met.filter((x) => x.won === 'b').length, last: met[0] } : null;
+  const least = Math.min(a.n, b.n);
+  const depth = least >= READ_FULL ? 'full' : least >= READ_PARTIAL ? 'partial' : 'thin';
+  const adjust = [];
+  for (const [side, p] of [['a', a], ['b', b]]) {
+    if (p.home) adjust.push({ side, points: READ_ADJUST.home, what: 'home' });
+    if (p.flags.includes('rust')) adjust.push({ side, points: READ_ADJUST.rust, what: 'rust' });
+    if (p.flags.includes('load')) adjust.push({ side, points: READ_ADJUST.load, what: 'load' });
+    if (p.flags.includes('retired')) adjust.push({ side, points: READ_ADJUST.retired, what: 'retired' });
+  }
+  if (h2h && h2h.a !== h2h.b) { const net = h2h.a - h2h.b; adjust.push({ side: net > 0 ? 'a' : 'b', points: Math.min(READ_ADJUST.h2hCap, Math.abs(net) * READ_ADJUST.h2h), what: 'h2h' }); }
+  const plus = (side) => adjust.filter((x) => x.side === side).reduce((n, x) => n + x.points, 0);
+  const pModel = depth === 'thin' ? null : Math.round(shareFromRatings(ratingOn(playerA, surface) + plus('a'), ratingOn(playerB, surface) + plus('b')) * 1000) / 1000;
+  return { ...base, depth, ...(depth === 'thin' ? { missing: [a.n < READ_PARTIAL ? m.a : null, b.n < READ_PARTIAL ? m.b : null].filter(Boolean) } : {}), a, b, h2h, adjust, pModel };
+}
+
+const lowerTour = (comp) => { const n = String(comp ?? ''); return /\bitf\s+w\d|women|ladies|\bwta\b/i.test(n) || (/\b125k?\b/i.test(n) && !/challenger|\batp\b/i.test(n)) ? 'wta' : 'atp'; };
+
+/**
+ * The reads for the lower board's matches still to come, kept for the
+ * board (KV tennis:research:reads, by the board's match id). A match is
+ * read when it has no read, or its read is older than the ratings. One
+ * query a player, a batch a few matches. Returns how many were read.
+ * `log` is the lower board's log (KV tennis:lower).
+ */
+export async function buildResearchReads(env, log, now = Date.now(), { force = false } = {}) {
+  const upcoming = Object.values(log?.matches ?? {}).filter((m) => !m.result && m.start > now - 4 * 3600e3 && m.a && m.b);
+  const kept = (await readJson(env, RESEARCH_READS_KEY)) ?? { reads: {} };
+  const ratings = await getResearchRatings(env);
+  if (!ratings?.players) return { read: 0, kept: 0, reason: 'no ratings yet' };
+  const due = upcoming.filter((m) => force || !kept.reads?.[m.id] || kept.reads[m.id].v !== READS_VERSION || kept.reads[m.id].at < ratings.at);
+  const reads = Object.fromEntries(upcoming.map((m) => [m.id, kept.reads?.[m.id]]).filter(([, r]) => r));
+  if (!due.length) { if (Object.keys(reads).length !== Object.keys(kept.reads ?? {}).length) await env.POTD_KV.put(RESEARCH_READS_KEY, JSON.stringify({ at: kept.at ?? now, ratingsAt: ratings.at, reads }), { expirationTtl: READS_TTL }); return { read: 0, kept: Object.keys(reads).length }; }
+  await ensureResearchTables(env);
+  const ranks = await getLowerRanks(env).catch(() => null);
+  const events = (await env.DB.prepare('SELECT tour, tid, tname, MAX(court) AS court, MAX(court_name) AS court_name, MAX(country) AS country, MAX(tier) AS tier FROM tennis_matches WHERE day >= ? AND tid IS NOT NULL GROUP BY tour, tid, tname').bind(dayStr(now - 9 * 864e5)).all()).results ?? [];
+  const history = env.DB.prepare(`SELECT id, day, tid, tname, tier, court, court_name, round, w_id, w_name, w_c, l_id, l_name, l_c, score, kind FROM tennis_matches WHERE tour = ? AND (w_id = ? OR l_id = ?) ORDER BY day DESC LIMIT ${HISTORY_ROWS}`);
+  for (let i = 0; i < due.length; i += 20) {
+    const chunk = due.slice(i, i + 20).map((m) => { const tour = m.tour ?? lowerTour(m.comp); return { m, tour, a: findPlayer(ratings, tour, m.a), b: findPlayer(ratings, tour, m.b) }; });
+    const asks = chunk.flatMap((x) => [x.a, x.b].filter(Boolean).map((p) => ({ x, p })));
+    const got = asks.length ? await env.DB.batch(asks.map(({ x, p }) => history.bind(x.tour, p.id, p.id))) : [];
+    const rowsFor = new Map(asks.map(({ p }, k) => [p.key, got[k]?.results ?? []]));
+    for (const x of chunk) {
+      const rowsA = x.a ? rowsFor.get(x.a.key) : []; const rowsB = x.b ? rowsFor.get(x.b.key) : [];
+      // The event: the one both played in this week; else the one the book's name for it fits.
+      const lately = (rows) => new Set((rows ?? []).filter((r) => r.day >= dayStr(now - 9 * 864e5) && r.tid != null).map((r) => r.tid));
+      const la = lately(rowsA); const shared = [...lately(rowsB)].filter((t) => la.has(t));
+      const event = (shared.length === 1 ? events.find((e) => e.tour === x.tour && e.tid === shared[0]) : null) ?? eventFor(x.m.comp, x.tour, events);
+      reads[x.m.id] = matchRead(x.m, {
+        playerA: x.a, playerB: x.b, rowsA, rowsB, event, now,
+        rankOfName: (name) => rankOf(ranks?.[x.tour] ?? null, name),
+        ratingOfId: (id) => ratings.players[`${x.tour}:${id}`]?.[2] ?? null,
+      });
+    }
+  }
+  await env.POTD_KV.put(RESEARCH_READS_KEY, JSON.stringify({ at: now, ratingsAt: ratings.at, reads }), { expirationTtl: READS_TTL });
+  return { read: due.length, kept: Object.keys(reads).length };
+}
+/** The reads on file: {at, ratingsAt, reads: {matchId: read}}, or null. */
+export const getResearchReads = (env) => readJson(env, RESEARCH_READS_KEY);
