@@ -10140,8 +10140,13 @@ const roiText = (roi) => (roi == null ? 'ROI n/a' : `ROI ${roi < 0 ? '' : '+'}${
 const signedUnits = (units) => `${units < 0 ? '' : '+'}${units.toFixed(2)}`;
 const betMatches = (bet) => trendPicksState.filter === 'all' || bet.sportKey === trendPicksState.filter || (trendPicksState.filter === 'soccer' && String(bet.sportKey).startsWith('soccer_'));
 const betTypeLabel = (bet) => `${bet.play ? bet.play.replace(/^PrizePicks /, '') : bet.type === 'parlay' ? `${bet.legs.length}-leg parlay` : 'Straight'}${bet.leagues?.length > 1 ? ` · ${bet.leagues.join(' + ')}` : ''}`;
-/** A ticket from the wider look (worker/src/trend-picks.js PICK_STRONG_RATE): strong, not perfect, and it says so. */
-const betTierNote = (bet) => (bet.tier === 'strong' ? `<p class="pick-note pick-tier"><strong>Strong, not perfect.</strong> No perfect line made a ticket today, so this is the best of the strong ones: each leg has landed in 90% or more of the last 20 and of the last 10, at a price that rate beats. Tracked like any ticket.</p>` : '');
+/**
+ * How a ticket qualified, when it is not the perfect test (worker/src/trend-picks.js): on current form (every game this
+ * season, most of the last 20: PICK_FORM_MIN_GAMES), or from the wider look (strong, not perfect: PICK_STRONG_RATE).
+ */
+const betTierNote = (bet) => (bet.tier === 'form'
+  ? `<p class="pick-note pick-tier"><strong>Current form.</strong> A leg here has landed in every game this season and in most of the last 20, where the perfect test asks for all 20. The misses are from before this season. Tracked like any ticket.</p>`
+  : bet.tier === 'strong' ? `<p class="pick-note pick-tier"><strong>Strong, not perfect.</strong> No perfect line made a ticket today, so this is the best of the strong ones: each leg has landed in 90% or more of the last 20 and of the last 10, at a price that rate beats. Tracked like any ticket.</p>` : '');
 
 function betResultBadge(bet) {
   if (bet.status === 'graded' || bet.status === 'void') {
@@ -10169,6 +10174,7 @@ function renderPickLeg(leg, bet) {
       <div>
         <p class="trend-player">${esc(leg.playerName)}${leg.team ? `<small>${esc(leg.team)}</small>` : ''}</p>
         <p class="trend-line">${esc(lineText(leg))}</p>
+        ${leg.form ? `<p class="row-sub pick-form">This season ${esc(String(leg.form.hits))} of ${esc(String(leg.form.games))}${leg.form.low != null ? ` · ${leg.side === 'under' ? 'most' : 'fewest'} in a game ${esc(String(leg.form.low))}` : ''}${leg.periods?.l20?.games ? ` · last 20: ${esc(String(leg.periods.l20.hits))} of ${esc(String(leg.periods.l20.games))}` : ''}</p>` : ''}
         ${injuryTag(leg.injury)}
       </div>
       ${bet.type === 'parlay' && !leg.link ? `<span class="pick-leg-price">${esc(formatAmerican(leg.american))}</span>` : pricePill(bet.bookId, bet.book, leg.american, leg.link)}

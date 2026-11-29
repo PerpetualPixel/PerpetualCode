@@ -10,6 +10,7 @@ import assert from 'node:assert/strict';
 import {
   qualifyingRows, researchPick, runTrendPicksDaily, runTrendPicksGrading, getTrendPicks, settle, settleBet, parseVerdict, buildBets, pickQuotes, refreshLegs,
   PICK_MIN_GAMES, PICK_MAX_BETS, PICK_BOOKS, TICKET_UNITS, bestOnBoard, PICK_RULES, wideLookOpen, strongEdge, PICK_STRONG_EDGE, vettedBoard, BOARD_CHECKS,
+  currentForm, formEdge, scriptRisk, allowedLastFive, matchWinProb, PICK_FORM_MIN_GAMES, PICK_FORM_EDGE, PARLAY_BAND, SCRIPT_PASS,
 } from '../worker/src/trend-picks.js';
 
 const NOW = Date.parse('2026-10-27T15:00:00Z'); // 11am ET Oct 27
@@ -381,8 +382,8 @@ test('bestOnBoard: the highest-scoring line a listed book prices in range per le
   assert.equal(s.bookId, 'fanduel');
   assert.equal(s.american, -115);
   assert.ok(s.score > 3);
-  assert.deepEqual(s.shortOf, ['landed 19 of the last 20; the test is every one']);
-  assert.deepEqual(bestOnBoard([row('y', { rate: 0.9, h2h: period(0.5, 2) })], NOW).basketball_nba.shortOf, ['landed 18 of the last 20; the test is every one', '1 of 2 against ORL; the test is every one']);
+  assert.deepEqual(s.shortOf, ['landed 19 of the last 20; the test is every one, or every game this season']);
+  assert.deepEqual(bestOnBoard([row('y', { rate: 0.9, h2h: period(0.5, 2) })], NOW).basketball_nba.shortOf, ['landed 18 of the last 20; the test is every one, or every game this season', '1 of 2 against ORL; the test is every one']);
   assert.equal(bestOnBoard([row('z', { rate: 1 })], NOW).basketball_nba.shortOf[0], 'it qualified, but the research or the price kept it off a ticket');
 });
 
@@ -637,4 +638,140 @@ test('the same traps keep a line off a tracked ticket: a teammate back, or a rec
   assert.equal(rec.showcase.basketball_nba.playerName, 'Clean Line');
   assert.equal(rec.showcase.basketball_nba.check.verdict, 'fair');
   assert.deepEqual(rec.boardSkipped.map((x) => [x.selection, x.flag]), [['Flagged Star Over 9.5 Pts', 'Marcus Smart is back']]);
+});
+
+
+// --- the reference profile: current form, the +100 to +110 band, the risk checks ---
+
+/** A row whose last 20 run over two seasons: `now` games this season, all landed, and `before` games before it with `beforeHits` landed. */
+function formRow(id, { now = 10, before = 10, beforeHits = 7, low = 61, point = 49.5, american = -350, player = 'Bijan Robinson', statKey = 'rushYds', sportKey = 'americanfootball_nfl', team = 'ATL', home = 'Kansas City Chiefs', away = 'Atlanta Falcons', lastGame = NOW - 6 * 864e5, h2h = period(null, 0), books, eventId = `e-${id}` } = {}) {
+  const games = now + before; const hits = now + beforeHits;
+  const series = [
+    ...Array.from({ length: now }, (_, i) => ({ value: i === 3 ? low : low + 30, hit: true, date: lastGame - i * 7 * 864e5, season: 2026 })),
+    ...Array.from({ length: before }, (_, i) => ({ value: i < beforeHits ? 70 : 20, hit: i < beforeHits, date: lastGame - (now + 30 + i) * 7 * 864e5, season: 2025 })),
+  ];
+  const base = row(id, { rate: hits / games, games, h2h, american, player, point, statKey, sportKey, team, books: books ?? { draftkings: american }, eventId, l10: period(1, 10) });
+  return { ...base, home, away, opponent: 'KC', selection: `${player} Over ${point} ${statKey}`, seasons: [2026, 2025], periods: { ...base.periods, l20: { ...period(hits / games, games), hits }, s2026: period(1, now), s2025: { rate: beforeHits / before, hits: beforeHits, games: before, avg: 50, median: 50 } }, series };
+}
+
+test('current form qualifies a line: every game this season, most of the last 20, the worst game clear of the number, a price the record beats', () => {
+  // The owner's two examples: 17 of 20 and 10 of 10 this season, lowest 61 against 50; 13 of 20 and 11 of 11.
+  const bijan = formRow('bijan');
+  const f = currentForm(bijan, NOW);
+  assert.deepEqual([f.year, f.hits, f.games, f.rate, f.low, f.cushion], [2026, 10, 10, 1, 61, 0.23]);
+  const wing = formRow('wing', { now: 11, before: 9, beforeHits: 2, low: 1, point: 0.5, american: -250, player: 'Samuele Birindelli', statKey: 'shots', sportKey: 'soccer_italy_serie_a', team: 'MON' });
+  assert.deepEqual([wing.periods.l20.hits, currentForm(wing, NOW).games, currentForm(wing, NOW).cushion], [13, 11, 0.5]);
+  // The games before this season count for half: 13 of 20 is short of a -250 price as it stands, and clear of it weighed by the season.
+  assert.ok(strongEdge(wing.periods.l20, -250) < 0 && formEdge(wing.periods.l20, currentForm(wing, NOW), -250) >= PICK_FORM_EDGE);
+  const q = qualifyingRows([bijan, wing, row('perfect', { player: 'Collin Sexton', american: -300 })], '2026-10-27', NOW);
+  assert.deepEqual(q.map((g) => [g.playerName, g.tier]), [['Collin Sexton', 'perfect'], ['Samuele Birindelli', 'form'], ['Bijan Robinson', 'form']], 'the perfect line leads, then the form line with the most floor');
+  assert.deepEqual([q[2].best.tier, q[2].best.form.low], ['form', 61]);
+  // What does not pass.
+  const no = (over) => currentForm(formRow('x', over), NOW);
+  assert.equal(no({ now: PICK_FORM_MIN_GAMES - 1, before: 13, beforeHits: 13 - 1 }), null, 'too few games this season');
+  assert.equal(no({ now: 8, before: 12, beforeHits: 4 }), null, 'under 65% of the last 20');
+  assert.equal(no({ lastGame: NOW - 60 * 864e5 }), null, 'not playing now: the season on file ended two months ago');
+  assert.equal(no({ h2h: period(0.5, 2) }), null, 'this opponent has stopped him');
+  const missed = formRow('m'); missed.periods.s2026 = { ...period(0.9, 10), hits: 9 };
+  assert.equal(currentForm(missed, NOW), null, 'one miss this season');
+  assert.equal(currentForm({ ...formRow('o'), injury: { level: 'out' } }, NOW), null);
+  // A price past what the record carries is no leg: -450 is the longest a leg goes, and 9 of 20 before this season does not beat -420.
+  assert.equal(qualifyingRows([formRow('dear', { now: 8, before: 12, beforeHits: 5, american: -420 })], '2026-10-27', NOW).length, 0);
+});
+
+test('a ticket is aimed at even money to +110, two legs before three', () => {
+  assert.deepEqual(PARLAY_BAND, [100, 110]);
+  const q = (rows) => qualifyingRows(rows, '2026-10-27', NOW);
+  // -260 with -280 pays -113 and -260 with -240 pays +96; -240 with -220 pays +106: inside the band, so it is the ticket.
+  const bets = buildBets(q([
+    row('a', { american: -260, player: 'One', books: { draftkings: -260 }, eventId: 'e-1' }),
+    row('b', { american: -240, player: 'Two', books: { draftkings: -240 }, eventId: 'e-2' }),
+    row('c', { american: -220, player: 'Three', books: { draftkings: -220 }, eventId: 'e-3' }),
+    row('d', { american: -280, player: 'Four', books: { draftkings: -280 }, eventId: 'e-4' }),
+  ]), { maxBets: 1 });
+  assert.deepEqual([bets[0].legs.map((l) => l.group.playerName).sort(), bets[0].american], [['Three', 'Two'], 106]);
+  // Three short legs land in the band; two of them alone pay -159, outside the ticket's range, so three is what fits.
+  const three = buildBets(q(['One', 'Two', 'Three'].map((p, i) => row(`s${i}`, { american: -420, player: p, books: { draftkings: -420 }, eventId: `e-s${i}` }))), { maxBets: 1 });
+  assert.equal(three[0].legs.length, 3);
+});
+
+test('the risk checks: away to a heavy favourite on a stat that needs volume is a pass, a lesser one a note; a stingy defence is said', async () => {
+  const shots = { sportKey: 'soccer_italy_serie_a', statKey: 'shots', side: 'over' };
+  assert.deepEqual(scriptRisk(shots, { theirs: 0.811, away: true }).level, 'pass', 'the owner\'s example: away at an 81% home favourite');
+  assert.match(scriptRisk(shots, { theirs: 0.811, away: true }).text, /^away to a 81% favourite: a side pinned back/);
+  assert.equal(scriptRisk(shots, { theirs: 0.65, away: true }).level, 'note');
+  assert.equal(scriptRisk(shots, { theirs: 0.65, away: false }).level, 'note', 'at home against a strong side still loses the ball');
+  assert.equal(scriptRisk(shots, { theirs: 0.811, away: false }).level, 'note', 'a pass only on the road');
+  assert.equal(scriptRisk(shots, { theirs: 0.45, away: true }), null);
+  assert.equal(scriptRisk({ ...shots, side: 'under' }, { theirs: 0.9, away: true }), null, 'an under is not hurt by it');
+  assert.equal(scriptRisk({ ...shots, statKey: 'saves' }, { theirs: 0.9, away: true }), null);
+  const rush = { sportKey: 'americanfootball_nfl', statKey: 'rushYds', side: 'over' };
+  assert.equal(scriptRisk(rush, { theirs: SCRIPT_PASS.americanfootball_nfl, away: true }).level, 'pass');
+  assert.equal(scriptRisk(rush, { theirs: 0.66, away: true }).level, 'note');
+  assert.equal(scriptRisk(rush, { theirs: 0.66, away: false }), null, 'a home underdog keeps running');
+  assert.equal(scriptRisk({ ...rush, statKey: 'recYds' }, { theirs: 0.8, away: true }), null, 'a team that trails throws');
+  assert.equal(scriptRisk(rush, { theirs: null, away: true }), null);
+  assert.equal(allowedLastFive([{ result: 'W', score: '27-13' }, { result: 'L', score: '17-20' }, { result: 'W', score: '16-24' }, { result: 'W', score: '31-10' }]), 14.8);
+  assert.equal(allowedLastFive([{ result: 'W', score: '27-13' }]), null);
+
+  // In the research: an NFL back on the road against a 78% favourite is passed; at 66% it posts with the warning and the defence said.
+  // The line as the day's draw hands it to the research: with the form it qualified on.
+  const back = qualifyingRows([formRow('bijan')], '2026-10-27', NOW)[0].best;
+  const side = (name, lastFive = []) => ({ name, injuries: [], lastFive });
+  const stingy = [{ result: 'W', score: '27-13' }, { result: 'W', score: '20-16' }, { result: 'L', score: '17-20' }, { result: 'W', score: '24-10' }];
+  const prompts = [];
+  const deps = (home, awayPct) => ({ minutes: async () => [], lineup: async () => [], model: async (p) => { prompts.push(p); return '{"verdict":"post","reason":"ok","note":"none"}'; },
+    context: async () => ({ home: side('Kansas City Chiefs', stingy), away: { ...side('Atlanta Falcons'), injuries: [{ name: 'Jake Matthews', status: 'Out' }] }, projection: { home, away: awayPct } }) });
+  const steep = await researchPick(back, {}, ctx, { now: NOW, deps: deps(78, 22) });
+  assert.equal(steep.verdict, 'pass');
+  assert.ok(steep.flags.some((f) => /^pass: away to a 78% favourite: a team playing from behind stops running the ball/.test(f)));
+  const close = await researchPick(back, {}, ctx, { now: NOW, deps: deps(66, 34) });
+  assert.equal(close.verdict, 'post');
+  assert.match(close.note, /Away to a 66% favourite/);
+  assert.match(close.note, /Kansas City Chiefs have allowed 14\.8 points a game over their last five/);
+  const asked = prompts.at(-1);
+  assert.match(asked, /This season: landed 10 of 10; his fewest in a game 61\. The line qualified on this season/);
+  assert.match(asked, /He is away; the opponent is given 66% to win/);
+  assert.match(asked, /Kansas City Chiefs: record unknown, last five W 27-13, W 20-16, L 17-20, W 24-10\./, 'the results in words, not as objects');
+  assert.match(asked, /Out or doubtful for his own team: Jake Matthews \(Out\)/);
+  assert.match(asked, /a running back's offensive linemen/);
+  assert.match(asked, /a heavy home favourite does to an away side's attackers/);
+});
+
+test('soccer has no projection, so the books\' moneyline with the cut out is read once for the league and kept', async () => {
+  const { env, store } = makeKvStore();
+  env.ODDS_API_KEY = 'k';
+  const calls = [];
+  const fetcher = async (url) => { calls.push(url); return { ok: true, json: async () => [{ id: 'e-roma', home_team: 'AS Roma', away_team: 'Monza', bookmakers: [{ markets: [{ key: 'h2h', outcomes: [{ name: 'AS Roma', price: -450 }, { name: 'Monza', price: 1200 }, { name: 'Draw', price: 550 }] }] }] }] }; };
+  const wing = { ...formRow('wing', { now: 11, before: 9, beforeHits: 2, low: 1, point: 0.5, american: -250, player: 'Samuele Birindelli', statKey: 'shots', sportKey: 'soccer_italy_serie_a', team: 'MON', eventId: 'e-roma' }), home: 'AS Roma', away: 'Monza' };
+  const p = await matchWinProb(env, wing, { now: NOW, fetcher });
+  assert.ok(p.home > 0.75 && p.home < 0.82 && Math.abs(p.home + p.away + p.draw - 1) < 0.01);
+  assert.match(calls[0], /\/sports\/soccer_italy_serie_a\/odds\?apiKey=k&regions=us&markets=h2h/);
+  await matchWinProb(env, wing, { now: NOW + 3600e3, fetcher });
+  assert.equal(calls.length, 1, 'kept: one call, one credit');
+  await matchWinProb(env, wing, { now: NOW + 9 * 3600e3, fetcher });
+  assert.equal(calls.length, 2, 'read again after eight hours');
+  assert.equal(await matchWinProb(env, { ...wing, eventId: 'other' }, { now: NOW, fetcher }), null);
+  assert.ok(!JSON.stringify([...store.values()]).includes('apiKey'), 'the key is not kept');
+  // In the research the wing-back away at the heavy favourite is a pass, with no model call spent.
+  let modelCalls = 0;
+  const r = await researchPick(wing, env, ctx, { now: NOW, deps: { minutes: async () => [], lineup: async () => [], context: async () => null, injuries: async () => [], winProb: async () => p, model: async () => { modelCalls += 1; return '{"verdict":"post","reason":"ok","note":"none"}'; } } });
+  assert.equal(r.verdict, 'pass');
+  assert.ok(r.flags.some((f) => /^pass: away to a \d+% favourite: a side pinned back gets few touches/.test(f)));
+  assert.equal(modelCalls, 0);
+});
+
+test('a ticket made with a form leg is marked form, and its leg keeps the season\'s record', async () => {
+  const rows = [formRow('bijan', { american: -240, books: { draftkings: -240 } }), row('perfect', { player: 'Collin Sexton', american: -230, books: { draftkings: -230 }, eventId: 'e-p' })];
+  const deps = { rowsFor: async (k) => rows.filter((r) => r.sportKey === k), context: async () => null, lineup: async () => [], injuries: async () => [], model: async () => '{"verdict":"post","reason":"ok","note":"none"}', minutes: async () => Array(20).fill(32) };
+  const { env, store } = makeKvStore();
+  const out = await runTrendPicksDaily(env, ctx, NOW, { deps, enabled: ['basketball_nba', 'americanfootball_nfl'] });
+  assert.equal(out.posted, 1);
+  const rec = JSON.parse(store.get('trendpicks:2026-10-27'));
+  const bet = rec.bets[0];
+  assert.deepEqual([bet.tier, bet.type, bet.legs.length, rec.wide], ['form', 'parlay', 2, false], 'in the day\'s first look, not the wider one');
+  assert.ok(bet.american >= 100 && bet.american <= 110, String(bet.american));
+  const leg = bet.legs.find((l) => l.playerName === 'Bijan Robinson');
+  assert.deepEqual([leg.tier, leg.form.hits, leg.form.games, leg.form.low], ['form', 10, 10, 61]);
+  assert.equal(bet.legs.find((l) => l.playerName === 'Collin Sexton').tier, 'perfect');
 });
