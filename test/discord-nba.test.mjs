@@ -615,7 +615,7 @@ test('the post lists every book under the best price, with a button a book throu
 test('a price long out of date, or far out of line with every other book, is never offered as a book\'s price for a play', async () => {
   const { slipBooks, OUT_OF_LINE, STALE_MS } = await import('../worker/src/live-board.js');
   const base = BOOKS_ODDS.payload.bookmakers;
-  // Fanatics carried at +165 and +115 on two legs every other book has near -165 and -145 (2026-11-29: a "best price" of +470 on a -118 play).
+  // A book carried at +165 and +115 on two legs every other book has near -165 and -145: far better than anyone, so not taken as a price.
   const fanatics = { key: 'fanatics', markets: [{ key: 'player_rush_yds_alternate', outcomes: [o('Saquon Barkley', 79.5, 165, 'https://fanatics.example/1'), o('Javonte Williams', 49.5, 115, 'https://fanatics.example/2')] }] };
   const withIt = { at: NOW - 40e3, bookmakers: [...base, fanatics] };
   const a = slipBooks(withIt, BOOKS_ODDS.tick, 'nfl', GROUND.legs, { own: 'draftkings' });

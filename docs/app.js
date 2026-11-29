@@ -12608,7 +12608,7 @@ function liveBestBlock(v, n) {
   const go = to.all ? `<a class="live-best-go" href="${escUrl(to.all)}" target="_blank" rel="noopener" data-live-add-go>Add ${word} at ${esc(v.book)} ↗</a>`
     : to.legs ? `<p class="row-sub">${esc(v.book)} takes legs one at a time:</p><span class="live-book-legs">${to.legs.map((l) => `<a href="${escUrl(l.link)}" target="_blank" rel="noopener" data-live-add-go>${esc(liveLastName(l.player))} ${esc(String(l.point))}+ ↗</a>`).join('')}</span>`
       : to.home ? `<a class="live-best-go" href="${escUrl(to.home)}" target="_blank" rel="noopener" data-live-add-go>Open ${esc(v.book)} ↗</a>` : '';
-  return `<div class="live-best"><div class="live-best-top">${bookBadge(v.bookId, v.book, 'book-badge is-large')}<span class="live-book-name"><strong>${esc(v.book)}</strong><small class="live-best-tag">Best price${mine ? ' · your book' : ''}</small></span><b class="live-best-price">${esc(liveVersionPrice(v))}</b></div>${go}</div>`;
+  return `<div class="live-best"><div class="live-best-top">${bookBadge(v.bookId, v.book, 'book-badge is-large')}<span class="live-book-name"><strong>${esc(v.book)}</strong>${v.legs.some((l) => l.differs) ? `<small class="live-book-diff">Nearest line: ${esc(v.legs.filter((l) => l.differs).map((l) => `${liveLastName(l.player)} is ${l.point}+ here`).join(', '))}${mine ? ' · your book' : ''}</small>` : `<small class="live-best-tag">Best price${mine ? ' · your book' : ''}</small>`}</span><b class="live-best-price">${esc(liveVersionPrice(v))}</b></div>${go}</div>`;
 }
 function liveSlip(group, i, elapsed = null, gameId = '', onBets = null) {
   const s = group.lead;
