@@ -127,9 +127,21 @@ export function slipPost(game, play, slip, league = 'nba') {
     american: slip.american, decimal: slip.decimal, units: 1,
     postedAt: slip.postedAt ?? play.builtAt, score: play.score ?? null, detail: play.detail ?? null,
     legs: (slip.legs ?? []).map((l) => ({ player: l.player, team: l.team ?? null, stat: l.stat, label: l.label ?? l.stat, point: l.point, price: l.price, current: l.current ?? null })),
+    // The weather the board built it in (worker/src/live-board.js weatherNote): an NFL game outdoors, null otherwise.
+    ...(play.weather ? { weather: play.weather } : {}),
     status: 'pending', result: null, profit: null,
   };
 }
+
+/**
+ * Rough weather on a post (2026-11-29, the owner: "ensure that when posting live plays for NFL, that inclement
+ * weather could have a factor"). The board builds an NFL slip with the stadium's weather: in wind, rain or snow no
+ * quarterback's passing yards go on it and a catch is held to a harder test. So a post made in weather like that
+ * says so (weatherLine), and a slip that still holds passing yards in it is not sent (weatherHolds): it was built
+ * before the weather turned, and the board's next build replaces it.
+ */
+export const weatherLine = (post) => (post?.weather?.rough ? `🌧️ Rough weather${post.weather.text ? ` (${post.weather.text})` : ''}: no passing yards on this play` : null);
+export const weatherHolds = (post) => Boolean(post?.weather?.rough) && (post.legs ?? []).some((l) => l.stat === 'passingYards');
 
 /**
  * A posted slip against the game's final box score: each leg's final number and whether it cleared. Won when
@@ -158,7 +170,8 @@ export function slipLine(post, { role = null } = {}) {
   if (post.status === 'void') return `⚪ **VOID** · ${md(post.game)} · ${post.legs.length} legs · stake returned`;
   if (post.status === 'graded') return `${post.result === 'win' ? '✅ **WON**' : '❌ **LOST**'} · ${md(post.game)} · ${post.legs.length} legs · ${price} · ${signedUnits(post.profit ?? 0)}`;
   const head = `${role ? `<@&${role}> ` : ''}${LEAGUES[post.league]?.emoji ?? '🏀'} **LIVE PLAY** · ${price} · 1u`;
-  return [head, ...playbookLines(post)].join('\n').slice(0, 1900);
+  const wx = weatherLine(post);
+  return [head, ...(wx ? [wx] : []), ...playbookLines(post)].join('\n').slice(0, 1900);
 }
 
 /** Under every open post: how a reader gets their slip (the live channels are read-only, so not by replying here). */
@@ -175,7 +188,7 @@ function slipWritten(post) {
     title: `${mark} ${post.legs.length} legs · ${fmt(post.american)} at ${md(post.book)}`.slice(0, 250),
     url: outcome === 'open' ? `${BOARD}${liveSlipHash(post.league, post.gameId, post)}` : BOARD,
     author: { name: `PERPETUAL PICKS · LIVE ${sport.name}`, url: BOARD, icon_url: LOGO },
-    description: [`${md(post.game)}${points ? ` · ${points}` : ''}`, ...legs, outcome === 'open' ? 'Recommended **1u**' : outcome === 'void' ? '**Stake returned**' : `**${signedUnits(post.profit ?? 0)}**`].join('\n').slice(0, 3900),
+    description: [`${md(post.game)}${points ? ` · ${points}` : ''}`, ...(outcome === 'open' && weatherLine(post) ? [weatherLine(post)] : []), ...legs, outcome === 'open' ? 'Recommended **1u**' : outcome === 'void' ? '**Stake returned**' : `**${signedUnits(post.profit ?? 0)}**`].join('\n').slice(0, 3900),
     color: COLOR[outcome],
     footer: { text: outcome === 'open' ? REPLY_HINT : 'Live play · perpetualpicks.com', icon_url: LOGO },
     timestamp: new Date(post.postedAt ?? Date.now()).toISOString(),
@@ -311,7 +324,8 @@ export async function syncLeagueDiscord(env, now = Date.now(), league = 'nba', {
       // player again on the same stat, when a slip that does not stands in, or nothing is posted.
       const other = others.find((p) => !shares(p)) ?? (fresh && retakes(best) ? others.find((p) => !retakes(p)) ?? null : null);
       const post = other ?? (fresh && retakes(best) ? null : best);
-      if (fresh && post) {
+      // Passing yards in rough weather are not sent (weatherHolds): the board's next build will have replaced the slip.
+      if (fresh && post && !weatherHolds(post)) {
         const card = slipMessage(post, { png: await picture(post), role: cfg.role, buttons: !ledger.noButtons });
         // Marked before it is sent: a run that dies mid-send does not send it again.
         ledger.posts[post.id] = { state: 'sending', at: now, post };

@@ -294,6 +294,16 @@ const windOf = (w) => Math.max(0, ...(String(w?.windSpeed ?? '').match(/\d+/g) ?
 const WET_WORDS = /snow|sleet|freezing|blizzard|thunder|wintry|heavy rain/i;
 export const roughWeather = (w) => Boolean(w) && w.roof !== 'retractable' && (windOf(w) >= 15 || (Number(w.precipChance) || 0) >= 50 || WET_WORDS.test(String(w.shortForecast ?? '')));
 /**
+ * The weather a play was built in, as its record keeps it and its post says it: {rough, text}, or null with no
+ * forecast (a dome, another league). `text` is the forecast in a few words ("wind 15 to 25 mph, Light Snow, 28°F").
+ */
+export function weatherNote(w) {
+  if (!w) return null;
+  const rain = Number(w.precipChance);
+  const parts = [w.windSpeed ? `wind ${w.windSpeed}` : null, Number.isFinite(rain) && rain >= 30 ? `${rain}% chance of rain` : null, w.shortForecast || null, Number.isFinite(Number(w.temperatureF)) && w.temperatureF != null ? `${w.temperatureF}°F` : null].filter(Boolean);
+  return { rough: roughWeather(w), text: parts.join(', ') };
+}
+/**
  * The conditions an NFL game is being played in, for its plays: the forecast for the hour it is now (the hour of
  * kick-off before then), at the home team's stadium. Null for another league, a dome, or no forecast. The forecast
  * is the weather service's, free and kept an hour (worker/src/weather.js).
@@ -751,13 +761,21 @@ export async function ensureLivePlays(env, game, payload, tick, { league = 'nfl'
   const taken = takenLegs(stored);
   const open = candidates.filter((c) => !taken.has(takenKey(c)));
   const built = buildLiveSlips(slipCandidates(open, league), { league });
-  const slips = carrySlips(stored?.slips, built, candidates, tick, { now, league });
-  if (!slips.length) return stored;
+  let slips = carrySlips(stored?.slips, built, candidates, tick, { now, league });
+  if (!slips.length) {
+    // Nothing built and nothing carried: the last build stands. Unless the weather has turned on it: a slip from before, with a
+    // quarterback's passing yards on it, comes down in the wind or the rain, whether or not there is another to put in its place.
+    const passes = (s) => (s.legs ?? []).some((l) => l.stat === 'passingYards');
+    if (!(roughWeather(weather) && (stored?.slips ?? []).some(passes))) return stored;
+    slips = stored.slips.filter((s) => !passes(s));
+  }
   const record = {
     espnEventId: game.id, name: game.name, builtAt: now, firstBuiltAt: stored?.firstBuiltAt ?? now, builds: (stored?.builds ?? 0) + 1,
     score: tick.score ?? null, detail: tick.detail ?? null, period: tick.period ?? null, clock: tick.clock ?? null, elapsed, slips,
     // Everything taken so far in the game, the slips just kept or built included: a slip that is replaced later leaves its players here.
     taken: [...takenLegs({ taken: [...taken.values()], slips }).values()],
+    // The weather this build was made in (the NFL, outdoors): what is posted of it says so when it is rough.
+    ...(weather ? { weather: weatherNote(weather) } : {}),
   };
   await env.POTD_KV.put(key, JSON.stringify(record), { expirationTtl: 3 * 86400 }).catch(() => {});
   return record;
