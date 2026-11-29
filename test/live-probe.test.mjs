@@ -137,6 +137,12 @@ test('the fast lane reads a game in play once its last read is two minutes old, 
   assert.deepEqual([play.builtAt, play.slips[0].postedAt, play.slips[0].bookId], [at(24), at(24), 'draftkings']);
 
   assert.deepEqual([(await runLiveFast(env, {}, at(25), { deps })).read, calls], [[], 1], 'a minute on: the read is a minute old, not due');
+  // The read before was stamped late in its minute (a main tick with much else to do): it is still due at the two-minute mark.
+  const lateKey = liveLatestKey('e1'); const kept = m.get(lateKey);
+  m.set(lateKey, JSON.stringify({ ...JSON.parse(kept), at: at(24, 23) }));
+  assert.equal((await runLiveFast(env, {}, at(25), { deps })).read.length, 0, '37 seconds old: not due');
+  m.set(lateKey, kept);
+  m.set(lateKey, JSON.stringify({ ...JSON.parse(kept), at: at(24, 23) }));
   const second = await runLiveFast(env, {}, at(26), { deps });
   assert.deepEqual([second.built, second.read[0].made, second.read[0].plays, second.credits, calls], [[], 0, 1, 6, 2], 'two minutes on: read again, the same play standing on new prices, nothing new to send');
   assert.equal(JSON.parse(m.get(livePlayKey('g1'))).builtAt, at(26), 'the play follows the read');
