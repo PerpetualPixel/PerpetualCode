@@ -29,7 +29,7 @@
  * old as the last read, and every lean says how old.
  */
 import { nameKey } from './tennis-card-parse.js';
-import { TENNIS_LOWER_KEY, lowerShares } from './tennis-lower.js';
+import { TENNIS_LOWER_KEY, LOWER_READS_KEY, lowerShares, liveEdgeOf } from './tennis-lower.js';
 import { samePlayer } from './tennis-fanduel.js';
 import { advanceTimeline, liveRead, liveCall, serveFromMarket, LIVE_LEAN_UNITS } from './tennis-live-model.js';
 
@@ -202,8 +202,17 @@ const lineOf = (sets) => (sets ?? []).map(([a, b]) => `${a}-${b}`).join(' ') || 
  * forward, the model's read and call, and a lean when the call is one
  * and none is open; an open lean is settled when the score, the draw or
  * the match's end decides it. Returns {matches, tally}.
+ *
+ * `edge(m)` is the research's word on a match going in (2026-11-29, the
+ * owner: "find the edge on each match and post those leans ... filter out
+ * those pick'em matches"): the player it had clear of a coin flip, or
+ * null. With it, a lean is made only on that player (the score has to
+ * agree with the research, not just with the price), the model's serve
+ * numbers come from the research's read where there is one, and a match
+ * with no edge found gets no lean at all. Without it (the tests of the
+ * score alone) every match is read off its price as before.
  */
-export function advanceLower(prevMatches, prevTally, log, events, now = Date.now()) {
+export function advanceLower(prevMatches, prevTally, log, events, now = Date.now(), { edge = null } = {}) {
   const tally = { wins: 0, losses: 0, voids: 0, units: 0, ...(prevTally ?? {}) };
   const matches = {};
   const board = Object.values(log?.matches ?? {}).filter((m) => m.start <= now + 30 * 60e3 && now - m.start <= MATCH_KEEP_MS);
@@ -226,7 +235,8 @@ export function advanceLower(prevMatches, prevTally, log, events, now = Date.now
     const sets = e ? e.sets : prev.sets ?? [];
     const live = Boolean(e) && !ENDED.test(e.status) && !matchWinner(sets);
     const timeline = e ? advanceTimeline(prev?.timeline, sets) : prev.timeline ?? { sets: [], games: [] };
-    const share = lowerShares(m.ml)?.a ?? null;
+    const pre = edge ? edge(m) ?? null : null;
+    const share = pre?.shareA ?? lowerShares(m.ml)?.a ?? null;
     const serve = prev?.serve ?? serveFromMarket(share ?? 0.5, { tour: m.tour });
     const names = { a: m.a, b: m.b };
     let lean = prev?.lean ?? null;
@@ -246,11 +256,13 @@ export function advanceLower(prevMatches, prevTally, log, events, now = Date.now
     if (live) {
       const r = liveRead({ sets, games: timeline.games, serve, market: null, bestOf: 3, names });
       call = liveCall(r, { names, gamesSeen: timeline.games.length, thin: share == null });
+      // The research's gate: a lean only on the player it had clear going in.
+      if (edge && call.kind === 'lean' && call.side !== pre?.side) call = { kind: 'pass', text: pre ? `No call: the score has ${names[call.side]} ahead, and the research had ${names[pre.side]}.` : 'No call: the research found no clear edge on this match.' };
       read = { prob: round3(r.prob), set: round3(r.model.set), setNumber: r.state.setNumber, inSet: r.state.inSet, why: r.why.slice(0, 4) };
       if (call.kind === 'lean' && (!lean || lean.result)) {
         // The lean that has settled gives way to the new one and is kept beside it: Discord still has its result to say.
         if (lean) past = [...past, lean].slice(-PAST_LEANS);
-        const fresh = { market: call.market, side: call.side, set: call.set ?? null, selection: call.selection, prob: call.prob, playable: call.playable, basis: call.basis, score: lineOf(sets), at: now, why: r.why.slice(0, 4), stats: leanStats(r) };
+        const fresh = { market: call.market, side: call.side, set: call.set ?? null, selection: call.selection, prob: call.prob, playable: call.playable, basis: call.basis, score: lineOf(sets), at: now, why: [...(pre?.line ? [pre.line] : []), ...r.why.slice(0, 4)], stats: leanStats(r) };
         lean = { id: leanIdOf(m.id, fresh), ...fresh };
       }
     }
@@ -299,8 +311,11 @@ export async function runLowerLiveTick(env, now = Date.now(), { deps = {} } = {}
   } catch (e) { error = String(e?.message ?? e).slice(0, 120); }
   const events = body ? parseLiveEvents(body) : [];
   const raw = liveRows(body);
+  // The research's reads of the board's matches: a lean in play is made only where one found a player clear of a coin flip.
+  const reads = (await readJson(env, LOWER_READS_KEY))?.reads ?? {};
+  const edge = (m) => (m.source ? null : liveEdgeOf(m, reads[m.id] ?? null));
   // The scores folded into the matches on file; a read that did not come leaves them as they were.
-  const folded = body ? advanceLower(state.matches, state.tally, log, events, now) : { matches: state.matches ?? {}, tally: state.tally ?? null };
+  const folded = body ? advanceLower(state.matches, state.tally, log, events, now, { edge }) : { matches: state.matches ?? {}, tally: state.tally ?? null };
   const next = {
     at: now, fetchedAt: now, day, calls: calls + 1, error, matches: folded.matches, tally: folded.tally,
     events: body ? events : state.events ?? [], eventsAt: body ? now : state.eventsAt ?? null,

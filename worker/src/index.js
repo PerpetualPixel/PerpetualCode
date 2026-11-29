@@ -69,7 +69,7 @@ import { getTennisLive } from './tennis-live.js';
 import { runTennisLiveTick, getTennisLivePlays, TENNIS_LIVE_CRON } from './tennis-live-plays.js';
 import { runLowerLiveTick, getLowerLive } from './tennis-lower-live.js';
 import { runLowerRanksTick, lowerRanksStatus } from './tennis-lower-ranks.js';
-import { runResearchTick, researchStatus, getResearchBacktest } from './tennis-research.js';
+import { runResearchTick, runResearchReadsTick, researchStatus, getResearchBacktest } from './tennis-research.js';
 // After a read of the Challenger and ITF scores the Discord sync runs each minute for this long, so every lean it opened is posted and a refused post is tried again.
 const LOWER_SYNC_MS = 6 * 60e3;
 let lowerSyncUntil = 0;
@@ -553,7 +553,9 @@ export default {
       // The week's world rankings for the Challenger and ITF leans (worker/src/tennis-lower-ranks.js): a page a minute once a week, resting in memory otherwise.
       ctx.waitUntil(runLowerRanksTick(env, now).catch((e) => console.error('Lower-tier rankings tick failed:', String(e?.message ?? e).slice(0, 120))));
       // The results behind the Challenger and ITF reads (worker/src/tennis-research.js): at most one metered call a tick, a few a day, resting in memory otherwise.
-      ctx.waitUntil(runResearchTick(env, now).catch((e) => console.error('Tennis research tick failed:', String(e?.message ?? e).slice(0, 120))));
+      // Then the read of each match on the board from them, for the matches that have none or an old one: database reads only, no call to the source.
+      ctx.waitUntil(runResearchTick(env, now).catch((e) => console.error('Tennis research tick failed:', String(e?.message ?? e).slice(0, 120)))
+        .then(() => runResearchReadsTick(env, now)).catch((e) => console.error('Tennis research reads failed:', String(e?.message ?? e).slice(0, 120))));
       return;
     }
 

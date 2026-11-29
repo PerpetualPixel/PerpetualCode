@@ -13,18 +13,19 @@
  * singles match with its moneyline. So that page is the match list and
  * the price here.
  *
- * What a lean is here, and is not. No serve numbers, ranking or results
- * are on file for these players, so the only read is the price itself:
- * the two prices with the book's cut taken out give each player's share,
- * and the price as first seen against the price now says which way the
- * money has gone. A match gets a lean on the favourite when that share is
- * clear of a coin flip and the money has not gone against it: to take
- * alone at a price that pays, as a parlay piece at a shorter one, and
- * named with no bet in it when the favourite is priced as all but won. A
- * match is left with no lean, and the reason, when the book has it near
- * even, when the favourite's price has drifted, or when the book's cut is
- * too wide to bet into. A lean is never a tracked play and never counts
- * in the day's units.
+ * What a lean is here (2026-11-29, the owner: "the picks for tennis are
+ * just looking at the favorites, based off of odds ... find the edge on
+ * each match and post those leans ... filter out those pick'em matches").
+ * A lean was the price with the week's ranking set against it: the book's
+ * own favourite, nearly every time. Now every match is researched
+ * (worker/src/tennis-research.js: both players' results, who they beat,
+ * the surface, the week so far, the head to head, a rating from all of
+ * it), and a match gets a lean only where that finds an edge the price
+ * leaves room on, or a price the facts do not bear out (edgeCall, below).
+ * A pick'em gets none; nor does a match the price has right, one the
+ * research cannot read, one where the money has gone against the side,
+ * or one the book's cut is too wide on. Each says which. A lean is never
+ * a tracked play and never counts in the day's units.
  *
  * Whether the leans are any good is kept as a tally of their own. FanDuel
  * shows no results, but a knockout draw does: the player who is listed
@@ -45,9 +46,7 @@ export const LOWER_KEEP_MS = 8 * 864e5;
 export const LOWER_GIVE_UP_MS = 4 * 864e5;
 /** The most matches kept in the log. */
 export const LOWER_MAX = 600;
-/** Under this share for the favourite the match is near even: no lean. Anything that reads as 57% on the page is over it. */
-export const LOWER_CLOSE = 0.565;
-/** A favourite shorter than the first is a parlay piece, not a bet alone; shorter than the second is named with no bet in it (the Tennis tab's own floors). */
+/** A price shorter than the first is a parlay piece, not a bet alone; shorter than the second has no bet in it (the Tennis tab's own floors). */
 export const LOWER_STRAIGHT_FLOOR = -250;
 export const LOWER_SHORT = -700;
 /** The favourite's share fallen this far since the price was first seen: the money is against it, no lean. */
@@ -82,32 +81,14 @@ export function lowerShares(ml) {
   return { a: ia / (ia + ib), b: ib / (ia + ib), cut: ia + ib - 1 };
 }
 
-/** A player's points count for this much against the other's: the win share is each side's points to this power, over the two together. */
+/**
+ * The ranking's own share of a match, kept for what it started: a player's points count for this much against the
+ * other's (the win share is each side's points to this power, over the two together). A rating in the research
+ * starts from the same curve (worker/src/tennis-research.js ratingFromPoints).
+ */
 export const LOWER_RANK_POWER = 0.85;
 /** Points added to both players before that: a handful of points apart says little, and a player with none is not nothing. */
 export const LOWER_RANK_PRIOR = 10;
-/**
- * The ranking's say against the price's in the read, where both players
- * are ranked: half where the ranking is surer of the price's favourite
- * than the price is, a fifth where it is less sure. A price is the
- * sharper of the two on a favourite, and players this low have few
- * points to tell them apart (the first read against the real lists,
- * 2026-11-27: favourites priced at 80% to 91% stood at 57% to 67% on
- * points, the same player each time).
- */
-export const LOWER_RANK_WEIGHT = 0.5;
-export const LOWER_RANK_WEIGHT_UNDER = 0.2;
-/**
- * The ranking points the other way: the price makes one player a
- * favourite of LOWER_APART_PRICE or better and the ranking gives that
- * player LOWER_APART_RANK or less. The price knows something the ranking
- * does not, and there is no lean.
- */
-export const LOWER_APART_PRICE = 0.55;
-export const LOWER_APART_RANK = 0.45;
-/** A lean the read gives this much more than its price asks is marked as having room. */
-export const LOWER_VALUE = 0.02;
-
 /**
  * The rule for a lean from the research (2026-11-29, the owner: "find the
  * edge on each match and post those leans. If there's no clear edge, it's
@@ -157,72 +138,133 @@ export function rankShare(pointsA, pointsB) {
   return a / (a + b);
 }
 
+/** Where the research's reads of the board's matches are kept (worker/src/tennis-research.js writes them): {at, reads: {matchId: read}}. */
+export const LOWER_READS_KEY = 'tennis:research:reads';
+
+const rec = (r) => `${r[0]}-${r[1]}`;
+const plural = (n, word) => `${n} ${word}${n === 1 ? '' : /(ch|s|x)$/.test(word) ? 'es' : 's'}`;
 /**
- * The call on one match: {kind: 'lean', side, name, opponent, american,
- * share, implied, edge, how: 'straight'|'parlay'|'short', basis:
- * 'rank'|'price', value, moved, ranks, why} or {kind: 'none', reason,
- * text, why}. `m` is a logged match: {tour, a, b, ml: {a, b}, open: {a,
- * b}}, the prices American. `ranks` is the week's rankings
- * (worker/src/tennis-lower-ranks.js), or null.
- *
- * Where both players are ranked the read is the price's share moved
- * toward the ranking's (`basis: 'rank'`; LOWER_RANK_WEIGHT), a lean it
- * gives more than its price asks has `value`, and a ranking that points
- * the other way from a clear price is no lean. Where one is not ranked,
- * the price is the whole read (`basis: 'price'`). A 'short' lean is the
- * winner named at a price with no bet in it.
+ * The deep dive on a match as the card's lines: where it is played, each
+ * player's form and record on the surface, who they beat and lost to, the
+ * week so far, the head to head, what counts for or against a player on
+ * the day, and the two ratings. Empty when the match has no read.
  */
-export function lowerCall(m, ranks = null) {
+export function researchWhy(m, read) {
+  if (!read) return [];
+  const { a, b } = read;
+  const out = [];
+  if (!a || !b) return read.missing?.length ? [`No results on file for ${read.missing.join(' or ')}: nothing to read this match from`] : [];
+  const where = [read.event?.name, read.event?.country ? `(${read.event.country})` : null].filter(Boolean).join(' ');
+  if (read.surface || where) out.push(`Where: ${[where || null, read.surface ? `${read.indoor ? 'indoor ' : ''}${read.surface}` : null].filter(Boolean).join(', ')}`);
+  const form = (p, name) => { const n = p.last10[0] + p.last10[1]; if (!n) return `${name} has no match on file`; const onIt = p.sv && p.sv[0] + p.sv[1] ? `, ${rec(p.sv)} on ${read.surface}` : ''; return `${name} ${rec(p.last10)} in the last ${n}${p.l5 ? ` (${p.l5.split('').join(' ')}, latest first)` : ''}${onIt}`; };
+  out.push(`Form: ${form(a, m.a)}; ${form(b, m.b)}`);
+  const opp = (x) => `${x.n}${x.rk ? ` (#${x.rk})` : ''}`;
+  for (const [p, name] of [[a, m.a], [b, m.b]]) {
+    if (!p.beat.length && !p.lost.length) continue;
+    out.push(`${name}${p.rank ? ` (#${p.rank})` : ''}: ${p.beat.length ? `beat ${p.beat.map(opp).join(', ')} in the last six weeks` : 'no win in the last six weeks'}${p.lost.length ? `; last lost to ${p.lost.map(opp).join(' and ')}` : ''}`);
+  }
+  const week = (p, name) => (p.here ? `${name} ${plural(p.here.w, 'win')} here${p.here.w ? (p.here.dropped ? `, ${plural(p.here.dropped, 'set')} dropped` : ', no set dropped') : ''}` : p.off != null ? `${name} last played ${p.off === 0 ? 'today' : p.off === 1 ? 'yesterday' : `${p.off} days ago`}` : null);
+  const weeks = [week(a, m.a), week(b, m.b)].filter(Boolean);
+  if (weeks.length) out.push(`This week: ${weeks.join('; ')}`);
+  if (read.h2h) out.push(`Head to head on file: ${m.a} ${read.h2h.a}, ${m.b} ${read.h2h.b}${read.h2h.last ? `. The last went to ${read.h2h.last.won === 'a' ? m.a : m.b}, ${read.h2h.last.sc}` : ''}`);
+  const said = { home: (p, name) => `${name} is playing at home`, rust: (p, name) => `${name} has not played in ${p.off} days`, load: (p, name) => `${name} has played ${plural(p.week, 'match')} in the last week, three of them in three days`, retired: (p, name) => `${name} retired from the last match, ${p.off === 0 ? 'today' : `${plural(p.off, 'day')} ago`}` };
+  for (const x of read.adjust ?? []) if (said[x.what]) out.push(`${said[x.what](x.side === 'a' ? a : b, x.side === 'a' ? m.a : m.b)} (${x.points > 0 ? 'for' : 'against'}: ${Math.abs(x.points)} rating points)`);
+  // A step up in level: the event is above the lowest tier and the player has hardly played there.
+  for (const [p, name] of [[a, m.a], [b, m.b]]) if ((read.event?.tier ?? 0) >= 1 && p.level != null && p.level <= 1 && p.last10[0] + p.last10[1] >= 6) out.push(`${name} has ${p.level ? 'one match' : 'no match'} at this level in the last twenty: a step up`);
+  if (Number.isFinite(read.pModel)) {
+    const trend = [[a, m.a], [b, m.b]].filter(([p]) => Math.abs(p.trend) >= 40).map(([p, name]) => `${name} ${p.trend > 0 ? 'up' : 'down'} ${Math.abs(p.trend)} in a month`).join(', ');
+    const fav = read.pModel >= 0.5 ? m.a : m.b;
+    out.push(`Ratings from results${read.surface ? ` (${read.surface})` : ''}: ${m.a} ${a.r}, ${m.b} ${b.r}${trend ? ` (${trend})` : ''}. By the research alone: ${fav} ${pct(Math.max(read.pModel, 1 - read.pModel))}`);
+  } else if (read.missing?.length) out.push(`Too few recent matches on file for ${read.missing.join(' and ')} to rate this match`);
+  return out;
+}
+
+/**
+ * The call on one match: {kind: 'lean', find: 'edge'|'price', side, name,
+ * opponent, american, share, model, market, implied, edge, how:
+ * 'straight'|'parlay', basis: 'research', value: true, moved, ranks, why}
+ * or {kind: 'none', reason, text, why}. `m` is a logged match: {tour, a,
+ * b, ml: {a, b}, open: {a, b}}, the prices American. `ranks` is the
+ * week's rankings, `read` the research's read of the match
+ * (worker/src/tennis-research.js matchRead), or null.
+ *
+ * A lean is the rule's (edgeCall, above): the research finds a player
+ * clear of a coin flip and the price leaves room, or the research has it
+ * near even and the price does not. Everything else is no lean, and says
+ * which it is: a pick'em on the facts, a price that already charges for
+ * the edge, the research and the price too far apart, a match with too
+ * little on file to read, the money gone against the side, a player who
+ * retired from the last match, a book's cut too wide. A price alone is
+ * never a lean: with nothing set against it, it is the book's own
+ * favourite.
+ */
+export function lowerCall(m, ranks = null, read = null) {
   const list = ranks?.[m?.tour] ?? null;
-  const ra = rankOf(list, m?.a); const rb = rankOf(list, m?.b);
-  const ranked = Boolean(ra && rb);
-  const pRankA = ranked ? rankShare(ra.points, rb.points) : null;
-  const rankLine = ranked ? `Rankings: ${m.a} #${ra.rank} (${ra.points} points), ${m.b} #${rb.rank} (${rb.points})` : null;
+  const ranked = { a: rankOf(list, m?.a), b: rankOf(list, m?.b) };
+  const researched = Boolean(read && (read.depth === 'full' || read.depth === 'partial') && Number.isFinite(read.pModel));
+  const basis = researched ? 'research' : 'price';
+  const dive = researchWhy(m, read);
   const now = lowerShares(m?.ml);
   if (!now) {
-    const fav = ranked ? (pRankA >= 0.5 ? m.a : m.b) : null;
-    return { kind: 'none', reason: 'unpriced', text: fav ? `No price up yet. The rankings favour ${fav}` : 'No price up yet', ranks: { a: ra, b: rb }, why: rankLine ? [rankLine] : [] };
+    const fav = researched ? (read.pModel >= 0.5 ? 'a' : 'b') : null;
+    return { kind: 'none', reason: 'unpriced', text: fav ? `No price up yet. The research has ${m[fav]} ${pct(Math.max(read.pModel, 1 - read.pModel))}` : 'No price up yet', basis, depth: read?.depth ?? null, ranks: ranked, why: dive };
   }
-  // Read from the price's favourite: the ranking moves the price's share half the way where it is surer of that player (or the price is
-  // near even and it favours the other), a fifth where it is less sure.
-  const fav = now.a >= now.b ? 'a' : 'b';
-  const favMarket = Math.max(now.a, now.b); const favRank = !ranked ? null : fav === 'a' ? pRankA : 1 - pRankA;
-  const against = ranked && favRank <= LOWER_APART_RANK;
-  const weight = !ranked ? 0 : favRank >= favMarket || (against && favMarket < LOWER_APART_PRICE) ? LOWER_RANK_WEIGHT : LOWER_RANK_WEIGHT_UNDER;
-  const favRead = ranked ? favMarket + weight * (favRank - favMarket) : favMarket;
-  const pA = fav === 'a' ? favRead : 1 - favRead;
-  const side = pA >= 0.5 ? 'a' : 'b'; const other = side === 'a' ? 'b' : 'a';
-  const name = m[side]; const opponent = m[other];
-  const of = (p) => (side === 'a' ? p : 1 - p);
-  const share = of(pA); const market = of(now.a); const rankP = ranked ? of(pRankA) : null;
-  const american = m.ml[side];
-  const implied = 1 / decimalOf(american);
-  const edge = share - implied;
+  const priceLine = `FanDuel: ${m.a} ${signed(m.ml.a)}, ${m.b} ${signed(m.ml.b)}. With the book's cut out that is ${m.a} ${pct(now.a)}, ${m.b} ${pct(now.b)}`;
   const open = lowerShares(m.open);
-  const moved = open ? round3(market - open[side]) : null;
-  const prices = `${m.a} ${signed(m.ml.a)}, ${m.b} ${signed(m.ml.b)}`;
-  const missing = [ra ? null : m.a, rb ? null : m.b].filter(Boolean);
-  const base = [
-    ranked ? `${rankLine}. On points alone that is ${name} ${pct(rankP)}` : list ? `No ranking on file for ${missing.join(' or ')}: the price is the only read` : `The price is the only read here: no rankings are on file yet`,
-    `FanDuel: ${prices}. With the book's cut out that is ${name} ${pct(market)}, ${opponent} ${pct(1 - market)}`,
-  ];
-  const facts = { side, name, opponent, share: round3(share), market: round3(market), rankShare: rankP == null ? null : round3(rankP), basis: ranked ? 'rank' : 'price', moved, ranks: { a: ra, b: rb } };
-  const none = (reason, text, extra = []) => ({ kind: 'none', reason, text, ...facts, why: [...base, ...extra] });
-  if (now.cut > LOWER_CUT_MAX) return none('cut', `Poorly priced: the book keeps ${pct(now.cut)} on this match`);
-  if (against && favMarket >= LOWER_APART_PRICE) {
-    const byRank = fav === 'a' ? 'b' : 'a';
-    return none('apart', `The price and the rankings disagree: the price has ${m[fav]} ${pct(favMarket)}, the rankings ${m[byRank]} ${pct(1 - favRank)}`, [`When they point at different players the price usually knows something the ranking does not: an injury, a player back from a long break, a junior on the way up`]);
+  const movedFor = (side) => (open ? round3(now[side] - open[side]) : null);
+  if (!researched) {
+    const side = now.a >= now.b ? 'a' : 'b'; const other = side === 'a' ? 'b' : 'a';
+    const facts = { side, name: m[side], opponent: m[other], share: round3(now[side]), market: round3(now[side]), model: null, basis, depth: read?.depth ?? null, moved: movedFor(side), ranks: ranked };
+    if (now.cut > LOWER_CUT_MAX) return { kind: 'none', reason: 'cut', text: `Poorly priced: the book keeps ${pct(now.cut)} on this match`, ...facts, why: [...dive, priceLine] };
+    const text = read?.depth === 'thin' ? `Too little on file for ${read.missing?.length ? read.missing.join(' and ') : 'these players'} to find an edge` : 'Not researched yet: the results for this match are still being read';
+    return { kind: 'none', reason: 'unread', text, ...facts, why: [...dive, priceLine, 'With nothing to set against it a price is only the book\'s own favourite: no lean'] };
   }
-  if (moved != null && moved <= -LOWER_DRIFT) return none('drift', `The money is against ${name}: ${signed(m.open[side])} when first seen, ${signed(american)} now`, [`A side whose price lengthens this far before the start is one to leave alone`]);
-  if (share < LOWER_CLOSE) return none('close', `Too close to call: ${pct(share)} to ${pct(1 - share)} by ${ranked ? 'the read' : 'the price'}`);
-  const how = american >= LOWER_STRAIGHT_FLOOR ? 'straight' : american >= LOWER_SHORT ? 'parlay' : 'short';
-  const value = ranked && how !== 'short' && edge >= LOWER_VALUE;
-  const why = [...base];
-  const room = Math.round(Math.abs(edge) * 100);
-  if (ranked) why.push(`${rankP >= market ? 'The rankings are surer of this side than the price is' : rankP >= 0.5 ? 'The rankings agree on the side and are less sure than the price' : 'The rankings have it nearer level than the price'}: the read is ${name} ${pct(share)}. ${signed(american)} asks for ${pct(implied)}${edge >= LOWER_VALUE ? `, so the read leaves ${room} point${room === 1 ? '' : 's'} of room` : edge >= 0 ? ', about what the read gives' : `, ${room} point${room === 1 ? '' : 's'} more than the read gives${room <= 5 ? ": that is the book's cut" : ': no room at this price'}`}`);
+  const implied = { a: 1 / decimalOf(m.ml.a), b: 1 / decimalOf(m.ml.b) };
+  const c = edgeCall({ pModel: read.pModel, market: { a: now.a, b: now.b }, implied, depth: read.depth });
+  const side = c.side; const other = side === 'a' ? 'b' : 'a';
+  const name = m[side]; const opponent = m[other]; const american = m.ml[side];
+  const moved = movedFor(side);
+  const facts = { side, name, opponent, share: round3(c.share), market: round3(c.market), model: round3(c.model), implied: round3(c.implied), edge: round3(c.edge), basis, depth: read.depth, moved, ranks: ranked };
+  const weight = Math.round((LOWER_RULE.weight[read.depth] ?? 0) * 100);
+  const room = Math.round(Math.abs(c.edge) * 100);
+  const readLine = `The read (${weight}% research, ${100 - weight}% price${read.depth === 'partial' ? ': few matches on file, so the research counts for less' : ''}): ${name} ${pct(c.share)}. ${signed(american)} asks for ${pct(c.implied)}, ${c.edge >= 0 ? `${plural(room, 'point')} of room` : `${plural(room, 'point')} more than the read gives`}`;
+  const none = (reason, text, extra = []) => ({ kind: 'none', reason, text, ...facts, why: [...dive, priceLine, readLine, ...extra] });
+  if (now.cut > LOWER_CUT_MAX) return none('cut', `Poorly priced: the book keeps ${pct(now.cut)} on this match`);
+  if (c.kind !== 'lean') {
+    if (c.reason === 'apart') return none('apart', `The research and the price are far apart: ${name} ${pct(c.model)} by the research, ${pct(c.market)} by the price`, ['A gap this wide is usually the price knowing what results cannot show: an injury, a player back from a long break, a junior on the way up. No lean']);
+    if (c.reason === 'pickem') return none('pickem', `A pick'em on the facts: ${name} ${pct(c.model)}, ${opponent} ${pct(1 - c.model)} by the research`, ['No clear edge either way, and no price missed by enough to take: no lean']);
+    return none('priced', `${name} has the edge on the facts (${pct(c.model)}), and the price already charges for it: no value at ${signed(american)}`);
+  }
+  const dossier = read[side];
+  if (dossier?.flags?.includes('retired')) return none('doubt', `${name} has the numbers but retired from the last match: no lean`);
+  if (moved != null && moved <= -LOWER_DRIFT) return none('drift', `The money is against ${name}: ${signed(m.open[side])} when first seen, ${signed(american)} now`, ['A side whose price lengthens this far before the start is one to leave alone']);
+  if (american < LOWER_SHORT) return none('short', `Priced as all but won at ${signed(american)}: no bet in it`);
+  const how = american >= LOWER_STRAIGHT_FLOOR ? 'straight' : 'parlay';
+  const lead = c.find === 'edge'
+    ? `The edge: ${name} is ${pct(c.model)} on the facts, and the price has ${pct(c.market)}`
+    : `A missed price: the book has ${name} at ${pct(c.market)}, and the facts make this near even (${name} ${pct(c.model)})`;
+  const why = [lead, ...dive, priceLine, readLine];
   if (moved != null && moved >= LOWER_STEAM) why.push(`The price has shortened since it was first seen, ${signed(m.open[side])} to ${signed(american)}: the money agrees`);
-  why.push(how === 'straight' ? `Playable alone at ${signed(american)} or better, half a unit at most: a lean, not a tracked play` : how === 'parlay' ? `Too short to take alone at ${signed(american)}: a parlay piece` : `Priced as all but won at ${signed(american)}: the lean is plain, and there is no bet in it, alone or in a parlay`);
-  return { kind: 'lean', ...facts, american, implied: round3(implied), edge: round3(edge), how, value, why };
+  why.push(how === 'straight' ? `Playable alone at ${signed(american)} or better, half a unit at most: a lean, not a tracked play` : `Too short to take alone at ${signed(american)}: a parlay piece`);
+  return { kind: 'lean', find: c.find, ...facts, american, how, value: true, why };
+}
+
+/**
+ * The player the research has clear of a coin flip going into a match,
+ * for the leans made while it is in play: {side, model, shareA, line}, or
+ * null where there is none (no read, a pick'em on the facts, a player who
+ * retired from the last match, the research and the price far apart).
+ * `shareA` is player A's share by the read, for the live model's serve
+ * numbers; `line` says it on a card.
+ */
+export function liveEdgeOf(m, read) {
+  if (!read || !(read.depth === 'full' || read.depth === 'partial') || !Number.isFinite(read.pModel)) return null;
+  const side = read.pModel >= 0.5 ? 'a' : 'b'; const model = Math.max(read.pModel, 1 - read.pModel);
+  if (model < LOWER_RULE.pickem || read[side]?.flags?.includes('retired')) return null;
+  const mk = lowerShares(m?.ml)?.a ?? null;
+  if (mk != null && Math.abs(read.pModel - mk) > LOWER_RULE.apart) return null;
+  const shareA = mk == null ? read.pModel : mk + LOWER_RULE.weight[read.depth] * (read.pModel - mk);
+  return { side, model: round3(model), shareA: round3(shareA), line: `Before the match the research had ${m[side]} ${pct(model)}${mk != null ? `, the price ${pct(side === 'a' ? mk : 1 - mk)}` : ''}` };
 }
 
 const compKey = (m) => String(m.compId ?? m.comp ?? '');
@@ -246,7 +288,7 @@ export function winnerFromDraw(m, all) {
   return a === b ? null : a ? 'a' : 'b';
 }
 
-const emptyTally = () => ({ straight: { wins: 0, losses: 0, units: 0 }, parlay: { wins: 0, losses: 0 }, short: { wins: 0, losses: 0 }, value: { wins: 0, losses: 0, units: 0 }, since: null });
+const emptyTally = () => ({ straight: { wins: 0, losses: 0, units: 0 }, parlay: { wins: 0, losses: 0 }, short: { wins: 0, losses: 0 }, value: { wins: 0, losses: 0, units: 0 }, research: { wins: 0, losses: 0, units: 0 }, missed: { wins: 0, losses: 0, units: 0 }, since: null });
 
 /**
  * The log with one read of the page folded in.
@@ -257,12 +299,15 @@ const emptyTally = () => ({ straight: { wins: 0, losses: 0, units: 0 }, parlay: 
  * start, keeps the last price it had before (that is the price a lean is
  * graded at). Then every started match without a result is read against
  * the draw, a graded lean goes on the tally, and old matches fall off.
- * Returns the new log: {at, matches: {id: match}, tally}.
+ * `reads` is the research's reads by match id. Returns the new log: {at,
+ * matches: {id: match}, tally}. The leans made from the research are
+ * tallied on their own (`research`, and the missed prices among them
+ * again under `missed`): the older tallies are the leans off the price.
  */
-export function mergeLower(log, board, now = Date.now(), ranks = null) {
+export function mergeLower(log, board, now = Date.now(), ranks = null, reads = null) {
   const matches = { ...(log?.matches ?? {}) };
   const tally = { ...emptyTally(), ...(log?.tally ?? {}) };
-  tally.straight = { ...emptyTally().straight, ...tally.straight }; tally.parlay = { ...emptyTally().parlay, ...tally.parlay }; tally.short = { ...emptyTally().short, ...tally.short }; tally.value = { ...emptyTally().value, ...tally.value };
+  for (const k of ['straight', 'parlay', 'short', 'value', 'research', 'missed']) tally[k] = { ...emptyTally()[k], ...tally[k] };
   for (const e of board ?? []) {
     if (!e?.id || !e.a || !e.b || !Number.isFinite(e.start)) continue;
     const tier = lowerTierOf(e.comp); if (!tier) continue;
@@ -274,8 +319,8 @@ export function mergeLower(log, board, now = Date.now(), ranks = null) {
     const ml = e.ml && Number.isFinite(e.ml.a) && Number.isFinite(e.ml.b) ? e.ml : prev?.ml ?? null;
     const open = prev?.open ?? (ml ? { a: ml.a, b: ml.b } : null);
     const m = { ...base, ml, open };
-    const call = lowerCall(m, ranks);
-    m.call = call.kind === 'lean' ? { kind: 'lean', side: call.side, how: call.how, american: call.american, basis: call.basis, ...(call.value ? { value: true } : {}) } : { kind: 'none', reason: call.reason };
+    const call = lowerCall(m, ranks, reads?.[e.id] ?? null);
+    m.call = call.kind === 'lean' ? { kind: 'lean', side: call.side, how: call.how, american: call.american, basis: call.basis, find: call.find ?? null, ...(call.value ? { value: true } : {}) } : { kind: 'none', reason: call.reason };
     matches[e.id] = m;
   }
   const all = Object.values(matches);
@@ -289,7 +334,9 @@ export function mergeLower(log, board, now = Date.now(), ranks = null) {
     m.call = { ...m.call, result: won ? 'win' : 'loss' };
     tally.since = tally.since ?? now;
     const count = (t) => { if (won) { t.wins += 1; t.units = Math.round((t.units + decimalOf(m.call.american) - 1) * 100) / 100; } else { t.losses += 1; t.units = Math.round((t.units - 1) * 100) / 100; } };
-    // The leans the rankings gave room on, whatever their price, counted apart: they are the ones with a view of their own.
+    // A lean from the research goes on the research's own tally, at a unit each whatever its price; a missed price among them again on its own.
+    if (m.call.basis === 'research') { count(tally.research); if (m.call.find === 'price') count(tally.missed); continue; }
+    // The older leans, off the price and the ranking: the ones the rankings gave room on counted apart.
     if (m.call.value) count(tally.value);
     if (m.call.how === 'straight') count(tally.straight); else { const t = m.call.how === 'short' ? tally.short : tally.parlay; if (won) t.wins += 1; else t.losses += 1; }
   }
@@ -305,17 +352,19 @@ const winsHere = (name, m, all) => { const k = nameKey(name); return all.filter(
  * its call, the soonest first; the leans' tally; and the leans graded in
  * the last few days. {at, matches, tally, recent}.
  */
-export function lowerBoard(log, now = Date.now(), ranks = null) {
+export function lowerBoard(log, now = Date.now(), ranks = null, reads = null) {
   const all = Object.values(log?.matches ?? {});
   const matches = all.filter((m) => !m.live && !m.result && m.start > now).sort((x, y) => x.start - y.start || String(x.comp).localeCompare(String(y.comp)) || String(x.a).localeCompare(String(y.a))).map((m) => {
-    const call = lowerCall(m, ranks);
+    const read = reads?.[m.id] ?? null;
+    const call = lowerCall(m, ranks, read);
+    // The week so far is in the research's own lines; a match with no read still says it from the draw.
     const run = { a: winsHere(m.a, m, all), b: winsHere(m.b, m, all) };
-    if (call.why.length >= 2 && (run.a || run.b)) call.why.splice(2, 0, `Here this week: ${m.a} ${run.a} win${run.a === 1 ? '' : 's'}, ${m.b} ${run.b}`);
+    if (!read?.a && (run.a || run.b)) call.why.unshift(`Here this week: ${m.a} ${run.a} win${run.a === 1 ? '' : 's'}, ${m.b} ${run.b}`);
     const link = call.kind === 'lean' && m.ml?.market && m.ml[call.side === 'a' ? 'selA' : 'selB'] != null ? fanduelSlipLink(m.ml.market, m.ml[call.side === 'a' ? 'selA' : 'selB']) : null;
     return { id: m.id, tour: m.tour, tier: m.tier, comp: m.comp, a: m.a, b: m.b, start: m.start, ml: m.ml ? { a: m.ml.a, b: m.ml.b } : null, open: m.open ?? null, pricedAt: m.seenAt ?? null, call: { ...call, link } };
   });
-  const recent = all.filter((m) => m.call?.result).sort((x, y) => (y.gradedAt ?? 0) - (x.gradedAt ?? 0)).slice(0, 12).map((m) => ({ id: m.id, comp: m.comp, tour: m.tour, a: m.a, b: m.b, start: m.start, name: m[m.call.side], american: m.call.american, how: m.call.how, result: m.call.result }));
-  return { at: log?.at ?? null, ranksAt: ranks?.at ?? null, matches, tally: { ...emptyTally(), ...(log?.tally ?? {}) }, recent };
+  const recent = all.filter((m) => m.call?.result).sort((x, y) => (y.gradedAt ?? 0) - (x.gradedAt ?? 0)).slice(0, 12).map((m) => ({ id: m.id, comp: m.comp, tour: m.tour, a: m.a, b: m.b, start: m.start, name: m[m.call.side], american: m.call.american, how: m.call.how, basis: m.call.basis ?? null, result: m.call.result }));
+  return { at: log?.at ?? null, ranksAt: ranks?.at ?? null, researchAt: reads ? Math.max(0, ...Object.values(reads).map((r) => r?.at ?? 0)) || null : null, matches, tally: { ...emptyTally(), ...(log?.tally ?? {}) }, recent };
 }
 
 /** The Tennis tab's lower-tier board from KV; an empty one when the runner has not written it. */
@@ -323,5 +372,6 @@ export async function getTennisLower(env, now = Date.now()) {
   const raw = await env.POTD_KV.get(TENNIS_LOWER_KEY).catch(() => null);
   let log = null;
   try { log = raw ? JSON.parse(raw) : null; } catch { log = null; }
-  return lowerBoard(log, now, await getLowerRanks(env).catch(() => null));
+  const reads = await env.POTD_KV.get(LOWER_READS_KEY).then((v) => (v ? JSON.parse(v).reads ?? null : null)).catch(() => null);
+  return lowerBoard(log, now, await getLowerRanks(env).catch(() => null), reads);
 }

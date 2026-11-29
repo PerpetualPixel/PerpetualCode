@@ -13385,21 +13385,24 @@ function tennisLeansShown() {
  * Challenger and ITF matches: "I'd like all the matches to have a lean
  * unless it's a truly unpredictable match"): every Challenger and ITF
  * singles match FanDuel lists, by tournament, each with its call
- * (worker/src/tennis-lower.js). The price is the only read there is at
- * this level, so a lean is the favourite when the price is clear of a coin
- * flip, and a match with none says why. Never tracked, never in the day's
- * units; the leans keep a tally of their own.
+ * (worker/src/tennis-lower.js). Every match is researched (2026-11-29, the
+ * owner: "find the edge on each match and post those leans ... filter out
+ * those pick'em matches"): both players' results, who they beat, the
+ * surface, the week so far, set against the price. A lean is a match
+ * where that finds an edge the price leaves room on, or a missed price;
+ * a pick'em has none, and every match with none says why. Never tracked,
+ * never in the day's units; the leans keep a tally of their own.
  */
 function renderTennisLower() {
   const lower = tennisState.data?.lower;
   if (!tennisState.tiers.size) return '';
   const all = (lower?.matches ?? []).filter((m) => tennisState.tiers.has(tennisTierChip(m)) && m.start > Date.now());
   const t = lower?.tally;
-  const graded = ['straight', 'parlay', 'short'].reduce((n, k) => n + (t?.[k]?.wins ?? 0) + (t?.[k]?.losses ?? 0), 0);
+  const graded = ['research', 'straight', 'parlay', 'short'].reduce((n, k) => n + (t?.[k]?.wins ?? 0) + (t?.[k]?.losses ?? 0), 0);
   const which = [...tennisState.tiers].map((k) => TENNIS_TIER_LABEL[k]).join(' and ');
   if (!all.length && !graded) return `<h3 class="tennis-h3">${esc(which)}</h3><p class="empty">No ${esc(which)} match is listed in the next day and a half.</p>`;
-  // The leans, the strongest first: the ones the rankings leave room on, then by how much the read gives over the price, a bet to take alone ahead of a parlay piece.
-  const rank = (m) => (m.call.value ? 0 : 1) * 10 + ({ straight: 0, parlay: 1, short: 2 }[m.call.how] ?? 3);
+  // The leans, the strongest first: a clear edge to take alone, then a missed price, then a parlay piece; inside each by how much the read gives over the price.
+  const rank = (m) => (m.call.how === 'straight' ? (m.call.find === 'price' ? 1 : 0) : 2);
   const leans = all.filter((m) => m.call?.kind === 'lean').sort((x, y) => rank(x) - rank(y) || (y.call.edge ?? -1) - (x.call.edge ?? -1) || y.call.share - x.call.share || x.start - y.start);
   const rankTag = (r) => (r ? `#${r.rank}` : 'not listed');
   const row = (m, { withComp = false } = {}) => {
@@ -13407,12 +13410,13 @@ function renderTennisLower() {
     const lean = c.kind === 'lean';
     const prices = m.ml ? `${formatAmerican(m.ml.a)} / ${formatAmerican(m.ml.b)}` : '';
     const ranks = c.ranks && (c.ranks.a || c.ranks.b) ? `${rankTag(c.ranks.a)} v ${rankTag(c.ranks.b)}` : '';
-    const read = c.basis === 'rank' ? `${pct(c.share)} by the read <span class="tennis-lower-split">rank ${pct(c.rankShare)} · price ${pct(c.market)}</span>` : `${pct(c.share ?? 0)} by the price`;
-    const how = c.how === 'straight' ? 'half a unit at most' : c.how === 'parlay' ? 'parlay piece, too short alone' : 'priced as all but won: no bet in it';
+    const read = c.basis === 'research' ? `${pct(c.share)} by the read <span class="tennis-lower-split">research ${pct(c.model)} · price ${pct(c.market)}</span>` : `${pct(c.share ?? 0)} by the price`;
+    const how = c.how === 'straight' ? 'half a unit at most' : 'parlay piece, too short alone';
+    const found = c.find === 'price' ? `<span class="tennis-tag is-tracked" title="The book has this player a clear underdog and the research makes the match near even">Missed price +${Math.round((c.edge ?? 0) * 100)}</span>` : `<span class="tennis-tag is-tracked" title="The research has this player clear of a coin flip, and the read gives more than the price asks for">Edge +${Math.round((c.edge ?? 0) * 100)}</span>`;
     const call = lean
-      ? `<span class="tennis-lower-call"><b>Lean</b> <strong>${esc(c.name)}</strong> ${pricePill('fanduel', 'FanDuel', c.american, c.link)}${c.value ? `<span class="tennis-tag is-tracked" title="The read gives this side more than its price asks for">Room +${Math.round(c.edge * 100)}</span>` : ''} <small>${read} · ${how}</small></span>`
+      ? `<span class="tennis-lower-call"><b>Lean</b> <strong>${esc(c.name)}</strong> ${pricePill('fanduel', 'FanDuel', c.american, c.link)}${found} <small>${read} · ${how}</small></span>`
       : `<span class="tennis-lower-call is-none"><b>No lean</b> <small>${esc(c.text ?? 'No price up yet')}</small></span>`;
-    return `<div class="tennis-lower-row ${lean ? (c.how === 'short' ? 'is-short' : 'is-lean') : ''}">
+    return `<div class="tennis-lower-row ${lean ? 'is-lean' : ''}">
       <span class="tennis-lower-match"><strong>${esc(m.a)} vs ${esc(m.b)}</strong><small>${withComp ? `${esc(m.comp ?? '')} · ` : ''}${esc(tennisTimeFmt.format(new Date(m.start)))}${ranks ? ` · ${esc(ranks)}` : ''}${prices ? ` · ${esc(prices)}` : ''}</small></span>
       ${call}
       ${c.why?.length ? `<button type="button" class="parlay-btn tennis-why" data-tennis-why="${esc(key)}" data-tennis-why-default="shut" aria-expanded="${open}">${open ? 'Hide' : 'Why'}</button>` : ''}
@@ -13421,18 +13425,19 @@ function renderTennisLower() {
   };
   const comps = [];
   for (const m of all) { let g = comps.find((x) => x.comp === m.comp); if (!g) { g = { comp: m.comp, rows: [] }; comps.push(g); } g.rows.push(m); }
-  const s = t?.straight ?? { wins: 0, losses: 0, units: 0 }; const p = t?.parlay ?? { wins: 0, losses: 0 }; const w = t?.short ?? { wins: 0, losses: 0 }; const v = t?.value ?? { wins: 0, losses: 0, units: 0 };
-  const parts = [v.wins + v.losses ? `${v.wins}-${v.losses} with room, ${signedUnits(v.units ?? 0)}u` : '', s.wins + s.losses ? `${s.wins}-${s.losses} taken alone, ${signedUnits(s.units ?? 0)}u at a unit each` : '', p.wins + p.losses ? `${p.wins}-${p.losses} as parlay pieces` : '', w.wins + w.losses ? `${w.wins}-${w.losses} priced as all but won` : ''].filter(Boolean);
-  const tally = graded ? `<p class="row-sub tennis-lower-tally"><b>The leans so far</b> ${esc(parts.join(' · '))}. A result is read from the draw: the player listed in the next round went through, so a final is never counted.</p>` : '';
-  const ranked = all.filter((m) => m.call?.basis === 'rank').length;
-  const note = lower?.ranksAt
-    ? `Each price is read against the two players' world rankings. Where the rankings point at the other player there is no lean. "Room" marks a lean the rankings are surer of than the price is. Leans, not tracked plays: half a unit at most.`
-    : `Below the tours the price is the only read: no serve numbers or results are on file. Each match gets a lean on the favourite, or the reason there is none. These are leans off the price, not tracked plays: half a unit at most.`;
+  const s = t?.straight ?? { wins: 0, losses: 0, units: 0 }; const p = t?.parlay ?? { wins: 0, losses: 0 }; const w = t?.short ?? { wins: 0, losses: 0 };
+  const r = t?.research ?? { wins: 0, losses: 0, units: 0 }; const mp = t?.missed ?? { wins: 0, losses: 0, units: 0 };
+  // The researched leans are the record now; the leans made off the price and the ranking before them are said apart, as what they were.
+  const now = r.wins + r.losses ? `${r.wins}-${r.losses}, ${signedUnits(r.units ?? 0)}u at a unit each${mp.wins + mp.losses ? ` (missed prices ${mp.wins}-${mp.losses}, ${signedUnits(mp.units ?? 0)}u)` : ''}` : 'none graded yet';
+  const before = [s.wins + s.losses ? `${s.wins}-${s.losses} taken alone, ${signedUnits(s.units ?? 0)}u` : '', p.wins + p.losses ? `${p.wins}-${p.losses} as parlay pieces` : '', w.wins + w.losses ? `${w.wins}-${w.losses} priced as all but won` : ''].filter(Boolean);
+  const tally = graded ? `<p class="row-sub tennis-lower-tally"><b>The researched leans so far</b> ${esc(now)}.${before.length ? ` Before the research, the leans off the price went ${esc(before.join(' · '))}.` : ''} A result is read from the draw: the player listed in the next round went through, so a final is never counted.</p>` : '';
+  const researched = all.filter((m) => m.call?.basis === 'research').length;
+  const note = `Every match is researched: both players' recent results, who they beat and lost to, their record on the surface, the week so far and the head to head, set against the price. A lean is listed only where that finds an edge the price leaves room on, or a missed price. A pick'em gets no lean, and neither does a price that already charges for the edge. Leans, not tracked plays: half a unit at most.`;
   const list = tennisState.lowerLeans
     ? (leans.length ? `<section class="tennis-lower" aria-label="Leans, the strongest first">${leans.map((m) => row(m, { withComp: true })).join('')}</section>` : '<p class="empty">No match with a lean right now. Every match shows the reason.</p>')
     : comps.map((g) => `<section class="tennis-lower" aria-label="${esc(g.comp ?? 'Tournament')}"><h4 class="tennis-lower-h">${esc(g.comp ?? 'Tournament')} <small>${g.rows.length} match${g.rows.length === 1 ? '' : 'es'}</small></h4>${g.rows.map((m) => row(m)).join('')}</section>`).join('');
-  return `<h3 class="tennis-h3">${esc(which)} <small>${all.length} match${all.length === 1 ? '' : 'es'} to come · ${leans.length} lean${leans.length === 1 ? '' : 's'}${lower?.ranksAt ? ` · ${ranked} read against the rankings` : ''}${lower?.at ? ` · prices read ${esc(ago(lower.at))}` : ''}</small></h3>
-    <p class="row-sub tennis-bar">${esc(note)} Tap Why for the numbers.</p>
+  return `<h3 class="tennis-h3">${esc(which)} <small>${all.length} match${all.length === 1 ? '' : 'es'} to come · ${researched} researched · ${leans.length} lean${leans.length === 1 ? '' : 's'}${lower?.at ? ` · prices read ${esc(ago(lower.at))}` : ''}</small></h3>
+    <p class="row-sub tennis-bar">${esc(note)} Tap Why for the deep dive on any match.</p>
     ${tally}
     ${all.length ? `<div class="tennis-actions tennis-lower-pick"><button type="button" class="parlay-btn" data-tennis-lower="leans" aria-pressed="${tennisState.lowerLeans}">Leans, best first (${leans.length})</button><button type="button" class="parlay-btn" data-tennis-lower="all" aria-pressed="${!tennisState.lowerLeans}">Every match (${all.length})</button></div>` : ''}
     ${list}`;
