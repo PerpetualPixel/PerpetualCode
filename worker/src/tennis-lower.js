@@ -156,7 +156,8 @@ export function researchWhy(m, read) {
   if (!a || !b) return read.missing?.length ? [`No results on file for ${read.missing.join(' or ')}: nothing to read this match from`] : [];
   const where = [read.event?.name, read.event?.country ? `(${read.event.country})` : null].filter(Boolean).join(' ');
   if (read.surface || where) out.push(`Where: ${[where || null, read.surface ? `${read.indoor ? 'indoor ' : ''}${read.surface}` : null].filter(Boolean).join(', ')}`);
-  const form = (p, name) => { const n = p.last10[0] + p.last10[1]; if (!n) return `${name} has no match on file`; const onIt = p.sv && p.sv[0] + p.sv[1] ? `, ${rec(p.sv)} on ${read.surface}` : ''; return `${name} ${rec(p.last10)} in the last ${n}${p.l5 ? ` (${p.l5.split('').join(' ')}, latest first)` : ''}${onIt}`; };
+  // The record on the surface is over every match on file (up to forty), so it can be more matches than the last ten: it says so when it is.
+  const form = (p, name) => { const n = p.last10[0] + p.last10[1]; if (!n) return `${name} has no match on file`; const on = p.sv ? p.sv[0] + p.sv[1] : 0; const onIt = on ? `, ${rec(p.sv)} on ${read.surface}${on > n ? ` in the last ${on} there` : ''}` : ''; return `${name} ${rec(p.last10)} in the last ${n}${p.l5 ? ` (${p.l5.split('').join(' ')}, latest first)` : ''}${onIt}`; };
   out.push(`Form: ${form(a, m.a)}; ${form(b, m.b)}`);
   const opp = (x) => `${x.n}${x.rk ? ` (#${x.rk})` : ''}`;
   for (const [p, name] of [[a, m.a], [b, m.b]]) {
@@ -233,7 +234,10 @@ export function lowerCall(m, ranks = null, read = null) {
   if (c.kind !== 'lean') {
     if (c.reason === 'apart') return none('apart', `The research and the price are far apart: ${name} ${pct(c.model)} by the research, ${pct(c.market)} by the price`, ['A gap this wide is usually the price knowing what results cannot show: an injury, a player back from a long break, a junior on the way up. No lean']);
     if (c.reason === 'pickem') return none('pickem', `A pick'em on the facts: ${name} ${pct(c.model)}, ${opponent} ${pct(1 - c.model)} by the research`, ['No clear edge either way, and no price missed by enough to take: no lean']);
-    return none('priced', `${name} has the edge on the facts (${pct(c.model)}), and the price already charges for it: no value at ${signed(american)}`);
+    // The price asks for more than the read gives, or leaves a point or two: either way not enough to take.
+    return c.edge < 0
+      ? none('priced', `${name} has the edge on the facts (${pct(c.model)}), and the price already charges for it: no value at ${signed(american)}`)
+      : none('priced', `${name} has the edge on the facts (${pct(c.model)}), and the price is about right: ${plural(room, 'point')} of room at ${signed(american)}, not enough to take`);
   }
   const dossier = read[side];
   if (dossier?.flags?.includes('retired')) return none('doubt', `${name} has the numbers but retired from the last match: no lean`);

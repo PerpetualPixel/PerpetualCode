@@ -118,6 +118,12 @@ test('a pick\'em gets no lean, nor does a price that already charges for the edg
   const priced = lowerCall(mm('A One', 'B Two', [-230, 175]), null, rd('A One', 'B Two', 0.68));
   assert.deepEqual([priced.kind, priced.reason, priced.side], ['none', 'priced', 'a']);
   assert.match(priced.text, /^A One has the edge on the facts \(68%\), and the price already charges for it: no value at -230$/);
+  // A point or two of room is said as what it is: about right, not enough to take.
+  const near = lowerCall(mm('A One', 'B Two', [-150, 120]), null, rd('A One', 'B Two', 0.66));
+  assert.deepEqual([near.kind, near.reason], ['none', 'priced']);
+  assert.match(near.text, /^A One has the edge on the facts \(66%\), and the price is about right: 1 point of room at -150, not enough to take$/);
+  // The surface's record is over every match on file: when that is more than the last ten, the card says how many.
+  assert.ok(lowerCall(mm('A One', 'B Two', [-150, 120]), null, rd('A One', 'B Two', 0.66, { pa: { sv: [10, 3] } })).why.some((w) => /A One 7-3 in the last 10 \(W W L W W, latest first\), 10-3 on clay in the last 13 there/.test(w)));
   assert.ok(priced.why.some((w) => /more than the read gives/.test(w)));
 });
 
