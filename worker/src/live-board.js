@@ -954,6 +954,20 @@ export async function archiveLiveResults(env, now = Date.now(), { posted = null 
     else book.games.push(entry);
     written++; touched.add(m);
   }
+  // The multi-game parlays a channel was sent (worker/src/live-cross.js) belong to no watched game: each settled one is kept as
+  // an entry of its own, under its own id, so the site's record has every play the channel had.
+  if (posted) for (const lg of LIVE_ON) {
+    const list = await Promise.resolve(posted(lg)).catch(() => null);
+    for (const p of list ?? []) {
+      if (!p.cross || !['graded', 'void'].includes(p.status) || !Number.isFinite(p.postedAt)) continue;
+      const date = new Date(p.postedAt).toISOString();
+      const m = monthOf(date); if (!m) continue;
+      const book = await ledger(m);
+      if (book.games.some((x) => String(x.id) === String(p.id))) continue;
+      book.games.push({ id: p.id, name: p.game, league: lg, date, basis: 'posted', cross: true, slips: [{ bookId: p.bookId, book: p.book, american: p.american, result: p.result === 'void' ? 'open' : p.result, units: p.profit ?? 0, stake: Number(p.units) || 1, postedAt: p.postedAt, legs: p.legs.map((l) => ({ player: l.player, label: l.label, point: l.point, hit: l.hit ?? null })) }] });
+      written++; touched.add(m);
+    }
+  }
   for (const m of touched) await env.POTD_KV.put(liveResultsKey(m), JSON.stringify({ ...months.get(m), at: now }), { expirationTtl: LEDGER_TTL });
   if (touched.size) {
     const index = JSON.parse((await env.POTD_KV.get(LIVE_RESULTS_INDEX).catch(() => null)) ?? 'null') ?? { months: [] };
@@ -1030,34 +1044,42 @@ export const PLAY_BOOKS = ['draftkings', 'fanduel', 'caesars', 'betmgm', 'hardro
 export const NEAR_NUMBER = 0.1;
 export const STALE_MS = 20 * 60e3;
 export const OUT_OF_LINE = 0.12;
-export function slipBooks(payload, tick, league, legs, { own = null } = {}) {
+export function slipBooks(payload, tick, league, legs, { own = null, sources = null } = {}) {
   const lower = (s) => String(s ?? '').toLowerCase();
-  const stats = LIVE_STAT[league] ?? {};
-  const want = (legs ?? []).map((l) => ({ player: l.player, stat: l.stat, label: l.label ?? LIVE_LABEL[l.stat] ?? l.stat, point: Number(l.point), key: `${lower(l.player)}|${l.stat}` }));
-  if (!want.length || want.some((w) => !Number.isFinite(w.point) || !w.stat)) return { books: [], notUp: [] };
+  // A play across games (worker/src/live-cross.js): `sources` is each game's {payload, tick, league} by its id, and every leg
+  // names its game (`gameId`). A leg is then looked for in its own game's odds and box score; one whose game has no source
+  // leaves the play with no books.
+  const srcOf = (l) => (sources ? sources.get(String(l?.gameId)) ?? null : { payload, tick, league });
+  const gameOf = (l) => (sources ? String(l?.gameId) : '');
+  const want = (legs ?? []).map((l) => ({ player: l.player, stat: l.stat, label: l.label ?? LIVE_LABEL[l.stat] ?? l.stat, point: Number(l.point), game: gameOf(l), src: srcOf(l), key: `${gameOf(l)}|${lower(l.player)}|${l.stat}` }));
+  if (!want.length || want.some((w) => !Number.isFinite(w.point) || !w.stat || !w.src)) return { books: [], notUp: [] };
   const wanted = new Set(want.map((w) => w.key));
-  const box = new Map((tick?.box ?? []).map((p) => [lower(p.name), p]));
+  const boxes = new Map();
+  const boxOf = (w) => { if (!boxes.has(w.game)) boxes.set(w.game, new Map((w.src.tick?.box ?? []).map((p) => [lower(p.name), p]))); return boxes.get(w.game); };
   // book -> leg -> number -> the book's best price for it (a number can be in the main market and on the ladder).
   const have = new Map();
-  const readAt = Number(payload?.fullAt ?? payload?.at);
   const old = new Set();
-  for (const b of payload?.bookmakers ?? []) {
-    const id = bookIdFor(b.key) ?? b.key;
-    if (!PLAY_BOOKS.includes(id)) continue;
-    for (const m of b.markets ?? []) {
-      const stat = stats[m.key]; if (!stat) continue;
-      // A market the feed last updated long before the read is not the book's price now.
-      const updated = Date.parse(m.last_update);
-      if (id !== own && Number.isFinite(updated) && Number.isFinite(readAt) && readAt - updated > STALE_MS) { old.add(id); continue; }
-      for (const o of m.outcomes ?? []) {
-        if (o.name !== 'Over' || !Number.isFinite(o.point) || !Number.isFinite(o.price)) continue;
-        const key = `${lower(o.description)}|${stat}`;
-        if (!wanted.has(key)) continue;
-        if (!have.has(id)) have.set(id, new Map());
-        const lines = have.get(id);
-        if (!lines.has(key)) lines.set(key, new Map());
-        const had = lines.get(key).get(o.point);
-        if (!had || o.price > had.price) lines.get(key).set(o.point, { price: o.price, link: o.link ?? null });
+  for (const [game, src] of new Map(want.map((w) => [w.game, w.src]))) {
+    const stats = LIVE_STAT[src.league] ?? {};
+    const readAt = Number(src.payload?.fullAt ?? src.payload?.at);
+    for (const b of src.payload?.bookmakers ?? []) {
+      const id = bookIdFor(b.key) ?? b.key;
+      if (!PLAY_BOOKS.includes(id)) continue;
+      for (const m of b.markets ?? []) {
+        const stat = stats[m.key]; if (!stat) continue;
+        // A market the feed last updated long before the read is not the book's price now.
+        const updated = Date.parse(m.last_update);
+        if (id !== own && Number.isFinite(updated) && Number.isFinite(readAt) && readAt - updated > STALE_MS) { old.add(id); continue; }
+        for (const o of m.outcomes ?? []) {
+          if (o.name !== 'Over' || !Number.isFinite(o.point) || !Number.isFinite(o.price)) continue;
+          const key = `${game}|${lower(o.description)}|${stat}`;
+          if (!wanted.has(key)) continue;
+          if (!have.has(id)) have.set(id, new Map());
+          const lines = have.get(id);
+          if (!lines.has(key)) lines.set(key, new Map());
+          const had = lines.get(key).get(o.point);
+          if (!had || o.price > had.price) lines.get(key).set(o.point, { price: o.price, link: o.link ?? null });
+        }
       }
     }
   }
@@ -1083,7 +1105,7 @@ export function slipBooks(payload, tick, league, legs, { own = null } = {}) {
       if (!byPoint) return null;
       const exact = byPoint.get(w.point);
       if (exact) return { player: w.player, stat: w.stat, label: w.label, point: w.point, price: exact.price, link: exact.link, differs: false };
-      const current = num(boxValue(box.get(lower(w.player)), w.stat)) ?? 0;
+      const current = num(boxValue(boxOf(w).get(lower(w.player)), w.stat)) ?? 0;
       const near = [...byPoint.entries()].filter(([pt]) => pt > current && Math.abs(pt - w.point) <= Math.abs(w.point) * NEAR_NUMBER)
         .sort((a, c) => Math.abs(a[0] - w.point) - Math.abs(c[0] - w.point) || a[0] - c[0])[0];
       return near ? { player: w.player, stat: w.stat, label: w.label, point: near[0], price: near[1].price, link: near[1].link, differs: true } : null;

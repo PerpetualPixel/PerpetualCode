@@ -43,6 +43,7 @@ import { deliver, readJson, markTest, webhookOf, discordConfig } from './discord
 import { readWatchIndex, liveWatchKey, liveLatestKey } from './live-probe.js';
 import { livePlayKey, boxValue, slipBooks } from './live-board.js';
 import { combinedSlipLink, withState, phoneSlipLink, isPhone, stateSite } from '../../docs/book-links.js';
+import { CROSS_ON, readCross } from './live-cross.js';
 import { SPORTSBOOKS } from '../../docs/engine.js';
 import { liveSlipHash } from '../../docs/live-slips.js';
 import { getSettings } from './settings.js';
@@ -194,15 +195,73 @@ export async function liveBookRedirect(env, id, bookId, { region = null, userAge
   if (!post?.legs?.length || !post.gameId) return BOARD;
   if (post.status && post.status !== 'pending') return BOARD;
   const card = `${BOARD}${liveSlipHash(league, post.gameId, post)}`;
-  const { payload, tick } = (await Promise.resolve().then(() => (deps.odds ? deps.odds(post.gameId) : gameOdds(env, post.gameId))).catch(() => null)) ?? {};
-  if (!payload?.bookmakers || tick?.state !== 'in') return card;
-  const mine = slipBooks(payload, tick, league, post.legs, { own: post.bookId }).books.find((b) => b.bookId === bookId);
+  let mine = null;
+  if (post.cross) {
+    // Each leg from its own game: every one of them still has to be in play.
+    const sources = await Promise.resolve().then(() => (deps.crossOdds ? deps.crossOdds(post) : crossSources(env, post))).catch(() => null);
+    if (!sources) return card;
+    mine = slipBooks(null, null, league, post.legs, { own: post.bookId, sources }).books.find((b) => b.bookId === bookId);
+  } else {
+    const { payload, tick } = (await Promise.resolve().then(() => (deps.odds ? deps.odds(post.gameId) : gameOdds(env, post.gameId))).catch(() => null)) ?? {};
+    if (!payload?.bookmakers || tick?.state !== 'in') return card;
+    mine = slipBooks(payload, tick, league, post.legs, { own: post.bookId }).books.find((b) => b.bookId === bookId);
+  }
   const raw = !mine ? null : mine.legs.length === 1 ? mine.legs[0].link : combinedSlipLink(bookId, mine.legs.map((l) => l.link));
   if (!raw || !/^https:\/\//.test(raw)) return card;
   let url = withState(raw, region);
   if (!url || /[{}]|%7B/i.test(url)) return card;
   url = isPhone(userAgent) ? phoneSlipLink(url) ?? url : stateSite(url, region);
   return /^https:\/\/[^\s<>]+$/.test(url) ? url : card;
+}
+
+/**
+ * The multi-game parlay in the channel (worker/src/live-cross.js; 2026-11-29, the owner: "These parlays should be
+ * posted too"). It goes to its league's live channel like any play: the same card, the same book list and
+ * buttons, its stake said (a shorter ticket carries more than a unit), and a line under the legs for why each
+ * leg is on it. It belongs to no one game: its `gameId` is "cross", each leg names its own game, and it is
+ * settled leg by leg from each game's final box (gradeCross): lost as soon as a finished game leaves a leg
+ * short, won when every game is over and every leg cleared.
+ */
+export function crossPost(play) {
+  const teams = [...new Set((play.legs ?? []).map((l) => l.team).filter(Boolean))];
+  return {
+    id: play.id, gameId: 'cross', cross: true, game: `Multi-game parlay${teams.length ? ` · ${teams.join(', ')}` : ''}`, league: play.league,
+    bookId: play.bookId, book: SPORTSBOOKS[play.bookId]?.name ?? play.book ?? play.bookId,
+    american: play.american, decimal: play.decimal, units: Number(play.units) || 1, postedAt: play.postedAt, score: null, detail: null,
+    legs: (play.legs ?? []).map((l) => ({ player: l.player, team: l.team ?? null, stat: l.stat, label: l.label ?? l.stat, point: l.point, price: l.price, current: l.current ?? null, gameId: String(l.gameId), game: l.game ?? '', need: l.need ?? null, hist: l.hist ?? null })),
+    status: 'pending', result: null, profit: null,
+  };
+}
+/** Why the legs are on a multi-game ticket, in a line: what each still needs and how often he has reached the number lately. */
+export const crossWhy = (post) => (post?.cross ? `Why: each needs only a little more and is on pace · ${post.legs.map((l) => `${md(lastName(l.player))} needs ${l.need ?? '?'}${l.hist ? `, ${l.hist.hits} of last ${l.hist.games}` : ''}`).join(' · ')}` : null);
+/**
+ * A multi-game ticket against the final boxes of the games that are over (`finals`: game id to its last tick).
+ * Null while it cannot be called: no leg has missed and a game is still on.
+ */
+export function gradeCross(post, finals) {
+  const legs = post.legs.map((l) => {
+    const fin = finals.get(String(l.gameId));
+    if (!fin) return { ...l, final: null, hit: null, over: false };
+    const p = (fin.box ?? []).find((x) => String(x.name ?? '').toLowerCase() === String(l.player).toLowerCase());
+    const final = p ? num(boxValue(p, l.stat)) : null;
+    return { ...l, final, hit: final == null ? null : final >= l.point, over: true };
+  });
+  const lost = legs.some((l) => l.hit === false);
+  if (!lost && !legs.every((l) => l.over)) return null;
+  const result = lost ? 'loss' : legs.every((l) => l.hit === true) ? 'win' : 'void';
+  const decimal = Number(post.decimal) || (post.american > 0 ? 1 + post.american / 100 : 1 + 100 / -post.american);
+  const units = Number(post.units) || 1;
+  return { ...post, legs: legs.map(({ over, ...l }) => { void over; return l; }), status: result === 'void' ? 'void' : 'graded', result, profit: result === 'win' ? Math.round((decimal - 1) * units * 100) / 100 : result === 'loss' ? -units : 0, gradedAt: Math.max(0, ...[...finals.values()].map((t) => t?.at ?? 0)) || null };
+}
+/** Each of a multi-game ticket's games with its odds and box score now, by game id; null when one of them is not in play. */
+async function crossSources(env, play) {
+  const out = new Map();
+  for (const gid of new Set((play.legs ?? []).map((l) => String(l.gameId)))) {
+    const { payload, tick } = await gameOdds(env, gid);
+    if (!payload?.bookmakers || tick?.state !== 'in') return null;
+    out.set(gid, { payload, tick, league: play.league });
+  }
+  return out.size ? out : null;
 }
 
 /**
@@ -224,13 +283,14 @@ export function gradePost(post, tick) {
   const legs = post.legs.map((l) => { const p = box.get(String(l.player).toLowerCase()); const final = p ? num(boxValue(p, l.stat)) : null; return { ...l, final, hit: final == null ? null : final >= l.point }; });
   const result = legs.some((l) => l.hit === false) ? 'loss' : legs.every((l) => l.hit === true) ? 'win' : 'void';
   const decimal = Number(post.decimal) || (post.american > 0 ? 1 + post.american / 100 : 1 + 100 / -post.american);
-  return { ...post, legs, status: result === 'void' ? 'void' : 'graded', result, profit: result === 'win' ? Math.round((decimal - 1) * 100) / 100 : result === 'loss' ? -1 : 0, finalScore: tick?.score ?? null, gradedAt: tick?.at ?? null };
+  const units = Number(post.units) || 1;
+  return { ...post, legs, status: result === 'void' ? 'void' : 'graded', result, profit: result === 'win' ? Math.round((decimal - 1) * units * 100) / 100 : result === 'loss' ? -units : 0, finalScore: tick?.score ?? null, gradedAt: tick?.at ?? null };
 }
 
 /** A name as it is written into a line the bot reads: nothing that Discord would style, and no backslashes put in to stop it. */
 const bare = (s) => String(s ?? '').replace(/[\\*_~`|<>]/g, '').replace(/\s+/g, ' ').trim().slice(0, 120);
 /** The legs as Playbook reads them: the player, Over and the number, the stat in full, and the game in brackets. */
-export const playbookLines = (post) => post.legs.map((l) => `${bare(l.player)} Over ${l.point} ${STAT_WORDS[l.stat] ?? bare(l.label)} (${bare(post.game)})`);
+export const playbookLines = (post) => post.legs.map((l) => `${bare(l.player)} Over ${l.point} ${STAT_WORDS[l.stat] ?? bare(l.label)} (${bare(l.game || post.game)})`);
 
 /**
  * The words of the message. A new play starts with the members' role tagged (when set), the play and its price,
@@ -241,10 +301,11 @@ export function slipLine(post, { role = null } = {}) {
   const price = `${fmt(post.american)} at ${md(post.book)}`;
   if (post.status === 'void') return `⚪ **VOID** · ${md(post.game)} · ${post.legs.length} legs · stake returned`;
   if (post.status === 'graded') return `${post.result === 'win' ? '✅ **WON**' : '❌ **LOST**'} · ${md(post.game)} · ${post.legs.length} legs · ${price} · ${signedUnits(post.profit ?? 0)}`;
-  const head = `${role ? `<@&${role}> ` : ''}${LEAGUES[post.league]?.emoji ?? '🏀'} **LIVE PLAY** · ${(post.books ?? []).length > 1 ? 'best price ' : ''}${price} · 1u`;
+  const head = `${role ? `<@&${role}> ` : ''}${LEAGUES[post.league]?.emoji ?? '🏀'} **${post.cross ? 'MULTI-GAME LIVE PARLAY' : 'LIVE PLAY'}** · ${(post.books ?? []).length > 1 ? 'best price ' : ''}${price} · ${Number(post.units) || 1}u`;
   const wx = weatherLine(post);
   const also = alsoLine(post);
-  return [head, ...(wx ? [wx] : []), ...playbookLines(post), ...(also ? [also] : [])].join('\n').slice(0, 1900);
+  const why = crossWhy(post);
+  return [head, ...(wx ? [wx] : []), ...playbookLines(post), ...(why ? [why] : []), ...(also ? [also] : [])].join('\n').slice(0, 1900);
 }
 
 /** Under every open post: how a reader gets their slip (the live channels are read-only, so not by replying here). */
@@ -263,7 +324,7 @@ function slipWritten(post) {
     title: `${mark} ${post.legs.length} legs · ${fmt(post.american)} at ${md(post.book)}`.slice(0, 250),
     url: outcome === 'open' ? `${BOARD}${liveSlipHash(post.league, post.gameId, post)}` : BOARD,
     author: { name: `PERPETUAL PICKS · LIVE ${sport.name}`, url: BOARD, icon_url: LOGO },
-    description: [`${md(post.game)}${points ? ` · ${points}` : ''}`, ...(outcome === 'open' && weatherLine(post) ? [weatherLine(post)] : []), ...legs, ...(outcome === 'open' && alsoLine(post) ? [alsoLine(post)] : []), outcome === 'open' ? 'Recommended **1u**' : outcome === 'void' ? '**Stake returned**' : `**${signedUnits(post.profit ?? 0)}**`].join('\n').slice(0, 3900),
+    description: [`${md(post.game)}${points ? ` · ${points}` : ''}`, ...(outcome === 'open' && weatherLine(post) ? [weatherLine(post)] : []), ...legs, ...(outcome === 'open' && crossWhy(post) ? [crossWhy(post)] : []), ...(outcome === 'open' && alsoLine(post) ? [alsoLine(post)] : []), outcome === 'open' ? `Recommended **${Number(post.units) || 1}u**` : outcome === 'void' ? '**Stake returned**' : `**${signedUnits(post.profit ?? 0)}**`].join('\n').slice(0, 3900),
     color: COLOR[outcome],
     footer: { text: outcome === 'open' ? ((post.books ?? []).length ? BOOKS_HINT : REPLY_HINT) : 'Live play · perpetualpicks.com', icon_url: LOGO },
     timestamp: new Date(post.postedAt ?? Date.now()).toISOString(),
@@ -444,6 +505,33 @@ export async function syncLeagueDiscord(env, now = Date.now(), league = 'nba', {
       if (cfg.results) await sendResult(ledger.posts[graded.id], await picture(graded));
       dirty = true;
     }
+  }
+  // The multi-game parlays (worker/src/live-cross.js): a new ticket goes out once, with its books, like any play.
+  const tickets = deps.cross ? await deps.cross() : CROSS_ON.includes(league) ? (await readCross(env, league).catch(() => ({ plays: [] }))).plays : [];
+  for (const ticket of tickets ?? []) {
+    const base = crossPost(ticket);
+    if (ledger.posts[base.id] || !base.legs.length || now - (ticket.postedAt ?? 0) > NBA_FRESH_MS) continue;
+    const sources = await Promise.resolve().then(() => (deps.crossOdds ? deps.crossOdds(ticket) : crossSources(env, ticket))).catch(() => null);
+    const post = sources ? withBooks(base, slipBooks(null, null, league, base.legs, { own: base.bookId, sources })) : base;
+    const card = slipMessage(post, { png: await picture(post), role: cfg.role, buttons: !ledger.noButtons });
+    ledger.posts[post.id] = { state: 'sending', at: now, post };
+    await writeLedger(env, ledger);
+    const r = await send(card);
+    if (r.ok && r.id) { ledger.posts[post.id] = { state: 'open', at: now, messageId: String(r.id), post }; ledger.lastPostAt = now; ledger.lastPostTagged = Boolean(cfg.role); ledger.tagged = (ledger.tagged ?? 0) + (cfg.role ? 1 : 0); out.posted++; await markForPurge(env, league, r.id, now); }
+    else if (r.unknown || r.ok) { ledger.posts[post.id] = { state: 'lost', at: now, post }; fail('post', r); }
+    else { delete ledger.posts[post.id]; fail('post', r); }
+    dirty = true;
+  }
+  // And an open one is settled from its games' final boxes: lost when a finished game leaves a leg short, won when all are over.
+  for (const e of Object.values(ledger.posts)) {
+    if (e.state !== 'open' || !e.post?.cross || !e.messageId) continue;
+    const finals = new Map();
+    for (const gid of new Set(e.post.legs.map((l) => String(l.gameId)))) { const w = await watchOf(gid); const t = w?.ticks?.[w.ticks.length - 1] ?? null; if (t?.state === 'post') finals.set(gid, t); }
+    const graded = finals.size ? gradeCross(e.post, finals) : null;
+    if (!graded) continue;
+    ledger.posts[graded.id] = { ...e, state: 'done', doneAt: now, post: graded }; out.settled++;
+    if (cfg.results) await sendResult(ledger.posts[graded.id], await picture(graded));
+    dirty = true;
   }
   // A play closed without a grade: until 2026-11-28 a settled play's card was edited in the live channel, and a card
   // that had been deleted from it (Discord's 404) closed the play ungraded, so it reached neither the results channel
