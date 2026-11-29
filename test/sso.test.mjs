@@ -126,8 +126,11 @@ test('a new person: a username and the two boxes, then a verified account with n
   assert.equal((await complete(env, { signup: first.body.signup, username: 'x', agree: true })).status, 400);
   assert.equal((await complete(env, { signup: first.body.signup, username: 'jo1', agree: true }, NOW + 16 * 60e3)).body.restart, true, 'a quarter of an hour, no longer');
 
-  const made = await complete(env, { signup: first.body.signup, username: 'jo1', agree: true, notifyEmail: true });
+  // The state chosen on the form starts the account's settings (the test env may have no KV: then nothing is kept and the sign-up still stands).
+  const kv = new Map(); if (!env.POTD_KV) env.POTD_KV = { get: async (k) => kv.get(k) ?? null, put: async (k, v) => { kv.set(k, v); }, delete: async (k) => { kv.delete(k); } };
+  const made = await complete(env, { signup: first.body.signup, username: 'jo1', agree: true, notifyEmail: true, state: 'va' });
   assert.equal(made.status, 201);
+  assert.equal((await (await import('../worker/src/settings.js')).getSettings(env, made.body.userId))?.state, 'VA', 'the state they chose is on the account');
   assert.deepEqual([made.body.username, made.body.email, made.body.created], ['jo1', 'jo@example.com', true]);
   const user = await row(env, made.body.userId);
   assert.deepEqual([user.email, user.email_verified, user.password_hash, user.notify_picks_email, user.username], ['jo@example.com', 1, NO_PASSWORD, 1, 'jo1']);

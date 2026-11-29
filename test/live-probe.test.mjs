@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { probeIdle, pickLiveEvent, summariseProps, runLiveProbe, liveProbeKey, liveGamesNow, liveGameTeams, LIVE_BOOKMAKERS, runLiveFast, liveFastStatus, liveFastBudget, mergeProps, FAST_MARKETS, liveWatchKey, liveLatestKey } from '../worker/src/live-probe.js';
+import { mergeBook, checkLiveLines, feedKeysOf, liveCheckStatus, probeIdle, pickLiveEvent, summariseProps, runLiveProbe, liveProbeKey, liveGamesNow, liveGameTeams, LIVE_BOOKMAKERS, runLiveFast, liveFastStatus, liveFastBudget, mergeProps, FAST_MARKETS, liveWatchKey, liveLatestKey } from '../worker/src/live-probe.js';
 import { livePlayKey } from '../worker/src/live-board.js';
 import { SPORTSBOOKS, bookIdFor } from '../docs/engine.js';
 
@@ -206,4 +206,57 @@ test('the main schedule spends no read on a game that is over, and one on a game
   m.set(liveWatchKey('g9'), JSON.stringify({ ticks: [{ at: 1, state: 'post', detail: 'Final' }] }));
   const over = await runLiveProbe(env, {}, kick + 200 * 60e3, { deps });
   assert.deepEqual([calls, over.games[0].reason], [2, 'the game is over'], 'the two hours after the final cost nothing now');
+});
+
+// ---- the check before a custom parlay's slip (2026-11-29) ----
+test('mergeBook: one book\'s fresh markets replace its own copy of them and nothing else', () => {
+  const o = (player, point, price) => ({ name: 'Over', description: player, point, price });
+  const old = [
+    { key: 'fanduel', markets: [{ key: 'player_reception_yds_alternate', outcomes: [o('A', 24.5, -580), o('B', 14.5, -420)] }, { key: 'player_rush_yds_alternate', outcomes: [o('C', 14.5, -1400)] }] },
+    { key: 'draftkings', markets: [{ key: 'player_reception_yds_alternate', outcomes: [o('A', 24.5, -500)] }] },
+  ];
+  const fresh = [{ key: 'fanduel', last_update: 't2', markets: [{ key: 'player_reception_yds_alternate', outcomes: [o('B', 14.5, -450)] }] }];
+  const out = mergeBook(old, fresh, 'fanduel', ['player_reception_yds_alternate']);
+  const fd = out.find((b) => b.key === 'fanduel');
+  assert.deepEqual(fd.markets.find((m) => m.key === 'player_reception_yds_alternate').outcomes.map((x) => [x.description, x.price]), [['B', -450]], 'A\'s line is down at FanDuel: it is gone, and B is at the new price');
+  assert.equal(fd.markets.find((m) => m.key === 'player_rush_yds_alternate').outcomes.length, 1, 'a market not asked for is as it was');
+  assert.deepEqual(out.find((b) => b.key === 'draftkings'), old[1], 'another book is not touched');
+  const none = mergeBook(old, [], 'fanduel', ['player_reception_yds_alternate']).find((b) => b.key === 'fanduel');
+  assert.deepEqual(none.markets.map((m) => m.key), ['player_rush_yds_alternate'], 'the book answered with nothing for the market: none of it stands');
+  assert.deepEqual(feedKeysOf('caesars'), ['williamhill_us']);
+  assert.deepEqual(feedKeysOf('kalshi'), []);
+});
+
+test('the check before a slip reads the ticked lines again at their book, once, only the markets ticked, and within its limits', async () => {
+  const now = Date.UTC(2026, 10, 29, 19, 30);
+  const index = { games: [{ id: 'g1', name: 'Miami Dolphins at New York Jets', date: '2026-11-29T18:00Z', league: 'nfl' }, { id: 'g2', name: 'Chicago Bears at Seattle Seahawks', date: '2026-11-29T18:00Z', league: 'nfl' }, { id: 'old', name: 'A at B', date: '2026-11-20T18:00Z', league: 'nfl' }] };
+  const m = new Map(); const env = { POTD_KV: { get: async (k) => m.get(k) ?? null, put: async (k, v) => { m.set(k, v); } } };
+  const o = (player, point, price) => ({ name: 'Over', description: player, point, price });
+  m.set('live:probe:for:g1', 'e1'); m.set('live:probe:for:g2', 'e2');
+  m.set(liveLatestKey('e1'), JSON.stringify({ at: now - 4 * 60e3, fullAt: now - 4 * 60e3, bookmakers: [
+    { key: 'fanduel', markets: [{ key: 'player_reception_yds_alternate', outcomes: [o('Mason Taylor', 24.5, -580), o('Ollie Gordon II', 14.5, -420)] }] },
+    { key: 'draftkings', markets: [{ key: 'player_reception_yds_alternate', outcomes: [o('Mason Taylor', 24.5, -500)] }] }] }));
+  m.set(liveLatestKey('e2'), JSON.stringify({ at: now - 20e3, bookmakers: [{ key: 'fanduel', markets: [{ key: 'player_rush_yds_alternate', outcomes: [o('X', 9.5, -210)] }] }] }));
+  const asked = [];
+  const deps = { index, props: async (eventId, markets, books) => { asked.push([eventId, markets, books]); return { payload: { bookmakers: [{ key: 'fanduel', markets: [{ key: 'player_reception_yds_alternate', outcomes: [o('Ollie Gordon II', 14.5, -450)] }] }] }, cost: 1 }; } };
+  const legs = [{ game: 'g1', market: 'player_reception_yds_alternate' }, { game: 'g1', market: 'player_reception_yds_alternate' }, { game: 'g2', market: 'player_rush_yds_alternate' }, { game: 'old', market: 'player_rush_yds_alternate' }, { game: 'g1', market: 'h2h' }, { game: '../x', market: 'player_rush_yds' }];
+  const r = await checkLiveLines(env, { book: 'fanduel', legs }, now, { deps });
+  assert.deepEqual(asked, [['e1', 'player_reception_yds_alternate', 'fanduel']], 'one read: the one game not just read, the one market ticked, the one book');
+  assert.deepEqual([r.ok, r.read, r.credits], [true, [{ game: 'g1', markets: 1, cost: 1 }], 1]);
+  assert.deepEqual(r.skipped.map((x) => [x.game, x.reason]).sort(), [['g2', 'read moments ago'], ['old', 'not a game in its window']]);
+  const latest = JSON.parse(m.get(liveLatestKey('e1')));
+  assert.deepEqual(latest.bookmakers.find((b) => b.key === 'fanduel').markets[0].outcomes.map((x) => x.description), ['Ollie Gordon II'], 'the line FanDuel took down is off the board');
+  assert.equal(latest.bookmakers.find((b) => b.key === 'draftkings').markets[0].outcomes.length, 1);
+  assert.deepEqual([latest.at, latest.checks.fanduel], [now - 4 * 60e3, now], 'the game\'s own read time stands: the fast lane paces itself by it');
+  assert.deepEqual([(await checkLiveLines(env, { book: 'fanduel', legs }, now + 10e3, { deps })).read, asked.length], [[], 1], 'asked again ten seconds on: the book was just checked');
+  assert.equal((await checkLiveLines(env, { book: 'draftkings', legs }, now + 10e3, { deps })).read.length, 1, 'another book\'s check is its own');
+  assert.deepEqual([(await liveCheckStatus(env)).credits, (await liveCheckStatus(env)).day], [2, '2026-11-29']);
+  assert.equal((await checkLiveLines(env, { book: 'kalshi', legs }, now, { deps })).ok, false, 'a book with no live lines');
+  assert.deepEqual((await checkLiveLines(env, { book: 'fanduel', legs: [] }, now, { deps })).read, []);
+  // The day's cap, and the month's floor.
+  const capped = await checkLiveLines({ ...env, LIVE_CHECK_DAILY_CREDITS: '2' }, { book: 'fanduel', legs }, now + 5 * 60e3, { deps });
+  assert.deepEqual([capped.read, capped.skipped.find((x) => x.game === 'g1').reason], [[], 'the day\'s checks are spent']);
+  m.set('live:fast', JSON.stringify({ day: '2026-11-29', remaining: 100 }));
+  const low = await checkLiveLines(env, { book: 'fanduel', legs }, now + 5 * 60e3, { deps });
+  assert.deepEqual([low.read, low.skipped[0].reason, asked.length], [[], 'credits low', 2], 'with the month\'s credits low nothing is read: the ticket goes on with the board there is');
 });

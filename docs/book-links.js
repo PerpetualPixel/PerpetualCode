@@ -157,3 +157,23 @@ export function withState(link, state) {
   const st = cleanState(state);
   return st ? String(link).replace(STATE_SLOT, st.toLowerCase()) : null;
 }
+
+/**
+ * FanDuel's site for a state (2026-11-29, the owner, of a slip link that opened FanDuel's "Please select your
+ * location" page on a desktop: "I keep getting asked what state I am in ... when they go to the sportsbook, it
+ * just goes to their state's book"). FanDuel runs a site a state at <st>.sportsbook.fanduel.com, and its links
+ * come from the feed on the bare host, which asks a browser with no FanDuel cookie where it is. With the user's
+ * state known the link is written for that state's site.
+ *
+ * Only in a state FanDuel's sportsbook is in (its own location list, read on 2026-11-29); elsewhere the link
+ * is left as it was. And never on a phone: there the link opens FanDuel's app, which knows where it is, and
+ * the bare host is the one the app is known to answer to.
+ */
+export const FANDUEL_STATES = ['AZ', 'AR', 'CO', 'CT', 'DC', 'IL', 'IN', 'IA', 'KS', 'KY', 'LA', 'MD', 'MA', 'MI', 'MO', 'NJ', 'NY', 'NC', 'OH', 'PA', 'TN', 'VT', 'VA', 'WV', 'WY'];
+const FANDUEL_BARE = /^https:\/\/sportsbook\.fanduel\.com(?=[/?#]|$)/i;
+export const isFanduelBare = (link) => FANDUEL_BARE.test(String(link ?? ''));
+export function stateSite(link, state, { phone = false } = {}) {
+  const st = cleanState(state);
+  if (phone || !st || !FANDUEL_STATES.includes(st) || !isFanduelBare(link)) return link;
+  return String(link).replace(FANDUEL_BARE, `https://${st.toLowerCase()}.sportsbook.fanduel.com`);
+}

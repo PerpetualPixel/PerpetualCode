@@ -119,3 +119,20 @@ test('BetMGM on an iPhone is a book that opens in the browser, and nowhere else'
   assert.equal(opensInBrowser('fanduel', iphone), false);
   assert.equal(opensInBrowser(null, iphone), false);
 });
+
+test('FanDuel links open the user\'s state\'s site on a computer, so FanDuel does not ask where they are', async () => {
+  const { stateSite, isFanduelBare, FANDUEL_STATES } = await import('../docs/book-links.js');
+  const slip = 'https://sportsbook.fanduel.com/addToBetslip?marketId[0]=1.23&selectionId[0]=45&marketId[1]=1.24&selectionId[1]=46';
+  assert.equal(stateSite(slip, 'VA'), 'https://va.sportsbook.fanduel.com/addToBetslip?marketId[0]=1.23&selectionId[0]=45&marketId[1]=1.24&selectionId[1]=46');
+  assert.equal(stateSite('https://sportsbook.fanduel.com/', 'US-NJ'), 'https://nj.sportsbook.fanduel.com/', 'the front page too, and a state however it was stored');
+  assert.equal(stateSite('https://sportsbook.fanduel.com', 'ny'), 'https://ny.sportsbook.fanduel.com');
+  assert.equal(stateSite(slip, null), slip, 'no state known: the link is left as the feed wrote it');
+  assert.equal(stateSite(slip, 'CA'), slip, 'a state FanDuel\'s sportsbook is not in: left as it was');
+  assert.equal(stateSite(slip, 'VA', { phone: true }), slip, 'on a phone the link opens FanDuel\'s app, which knows where it is');
+  assert.equal(stateSite('https://va.sportsbook.fanduel.com/addToBetslip?marketId=1', 'NJ'), 'https://va.sportsbook.fanduel.com/addToBetslip?marketId=1', 'a link already written for a state is not rewritten');
+  assert.equal(stateSite('https://sportsbook.draftkings.com/?outcomes=1', 'VA'), 'https://sportsbook.draftkings.com/?outcomes=1', 'another book\'s link is never touched');
+  assert.equal(stateSite('https://sportsbook.fanduel.com.evil.example/x', 'VA'), 'https://sportsbook.fanduel.com.evil.example/x', 'nor a host that only starts like FanDuel\'s');
+  assert.equal(isFanduelBare('https://sportsbook.fanduel.com/addToBetslip?x=1'), true);
+  assert.equal(isFanduelBare('https://va.sportsbook.fanduel.com/'), false);
+  assert.ok(FANDUEL_STATES.every((st) => cleanState(st) === st) && FANDUEL_STATES.includes('VA'));
+});

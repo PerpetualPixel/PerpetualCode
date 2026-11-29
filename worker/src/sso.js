@@ -42,6 +42,8 @@ import { Buffer } from 'node:buffer';
 import { generateId, generateJWT, verifyJWT, normalizeEmail, maskEmail } from './auth-email.js';
 import { jwtSecret, SERVER_ERROR } from './auth-handlers.js';
 import { validateUsername } from './username-policy.js';
+import { putSettings } from './settings.js';
+import { cleanState } from '../../docs/book-links.js';
 
 /** What stands in `users.password_hash` for an account that has no password: no password hashes to it. */
 export const NO_PASSWORD = 'sso$none';
@@ -326,6 +328,9 @@ export async function handleSsoComplete(request, env, { now = Date.now() } = {})
         .bind(who.provider, who.subject, id, who.email, now, now),
     ]);
     await recordConsent(env, id, 'terms+21', now);
+    // The state chosen on the form starts the account's settings (worker/src/settings.js's state).
+    const signupState = cleanState(body?.state);
+    if (signupState) await putSettings(env, { state: signupState }, id).catch(() => {});
     return json({ ...session(env, { id, email: who.email, username, session_epoch: 0 }), created: true }, 201);
   } catch (e) {
     console.error('Sign-on completion error:', e);

@@ -12,7 +12,7 @@
        can't set response headers; that costs frame-ancestors and report-uri,
        which meta ignores, so clickjacking is not covered here. -->
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://challenges.cloudflare.com; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: https:; connect-src 'self' https://pixel-pick-odds.mgbouldering.workers.dev; frame-src https://challenges.cloudflare.com; object-src 'none'; base-uri 'self'; form-action 'self'">
-  <script src="frame-guard.js?v=1.447"></script>
+  <script src="frame-guard.js?v=1.448"></script>
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>PerpetualPicks - Login</title>
   <style>
@@ -170,7 +170,8 @@
 
     input[type="email"],
     input[type="password"],
-    input[type="text"] {
+    input[type="text"],
+    .form-group select {
       width: 100%;
       padding: 12px 16px;
       background: rgba(255, 255, 255, 0.05);
@@ -181,9 +182,11 @@
       transition: all 0.3s ease;
     }
 
+    .form-group select option { color: #111; }
     input[type="email"]:focus,
     input[type="password"]:focus,
-    input[type="text"]:focus {
+    input[type="text"]:focus,
+    .form-group select:focus {
       outline: none;
       background: rgba(255, 255, 255, 0.08);
       border-color: rgba(217, 70, 239, 0.5);
@@ -567,6 +570,14 @@
             </small>
           </div>
 
+          <div class="form-group">
+            <label for="register-state">Your state</label>
+            <select id="register-state" data-state-select required></select>
+            <small style="color: #5050aa; font-size: 11px; margin-top: 4px; display: block;">
+              Sportsbook links open your state's site, so the book does not ask where you are. You can change it in your account.
+            </small>
+          </div>
+
           <div class="checkbox-group">
             <input type="checkbox" id="register-notify-email">
             <label for="register-notify-email">Email me when the day's Pixel's Picks post</label>
@@ -612,6 +623,14 @@
             <input type="text" id="sso-username" placeholder="yourusername" minlength="3" maxlength="20" pattern="[a-zA-Z0-9]{3,20}" autocomplete="username" required>
             <small style="color: #5050aa; font-size: 11px; margin-top: 4px; display: block;">
               3-20 characters: letters and numbers only. Other members see it.
+            </small>
+          </div>
+
+          <div class="form-group">
+            <label for="sso-state">Your state</label>
+            <select id="sso-state" data-state-select required></select>
+            <small style="color: #5050aa; font-size: 11px; margin-top: 4px; display: block;">
+              Sportsbook links open your state's site, so the book does not ask where you are. You can change it in your account.
             </small>
           </div>
 
@@ -662,6 +681,7 @@
     </div>
   </div>
 
-  <script src="login.js?v=1.447" defer></script>
+  <script src="states.js?v=1.448" defer></script>
+  <script src="login.js?v=1.448" defer></script>
 </body>
 </html>

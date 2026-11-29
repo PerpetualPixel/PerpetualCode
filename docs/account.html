@@ -13,8 +13,8 @@
      <meta> ignores — X-Frame-Options equivalent protection would need a
      real header, so clickjacking is not covered here. -->
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: https:; connect-src 'self' https://pixel-pick-odds.mgbouldering.workers.dev; object-src 'none'; base-uri 'self'; form-action 'self'">
-<script src="frame-guard.js?v=1.447"></script>
-<script src="loader-fx.js?v=1.447" defer></script>
+<script src="frame-guard.js?v=1.448"></script>
+<script src="loader-fx.js?v=1.448" defer></script>
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>PerpetualPicks - Account Settings</title>
   <style>
@@ -388,6 +388,18 @@
       </div>
 
       <!-- The user's sportsbooks (worker/src/settings.js's myBooks): the one list the tabs follow; the Trends and Live books and the personal ticket's book follow a save here. -->
+      <div class="card" id="my-state">
+        <h2>Your state</h2>
+        <p class="card-desc">The state you bet in. FanDuel, Caesars and BetMGM run a separate site in each state: with yours saved, their links open your state's sportsbook and do not ask where you are.</p>
+        <div id="my-state-message"></div>
+        <form id="my-state-form">
+          <div class="picks-grid">
+            <label>State<select id="my-state-select" data-state-select></select></label>
+          </div>
+          <button type="submit" class="button">Save</button>
+        </form>
+      </div>
+
       <div class="card" id="my-books">
         <h2>Your sportsbooks</h2>
         <p class="card-desc">The books you play at. Trends, the Parlay Builder and Live slips show these only. Tick "Show every book" to see them all.</p>
@@ -514,6 +526,7 @@
     </div>
   </div>
 
-  <script src="account.js?v=1.447" defer></script>
+  <script src="states.js?v=1.448" defer></script>
+  <script src="account.js?v=1.448" defer></script>
 </body>
 </html>

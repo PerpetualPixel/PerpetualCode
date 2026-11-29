@@ -137,7 +137,12 @@ test('the Live tab: the mode asks the board for one book\'s legs, a change of bo
   assert.match(app, /Please select a single sportsbook to start building your custom parlay\./);
   assert.match(app, /liveBuilder\.on = false; \/\/ the slip a link names is on the slips view/);
   // The button is the book's own link for what is ticked.
-  assert.match(app, /const all = !view\.ready \? null : n === 1 \? \(view\.live\[0\]\.link \?\? null\) : combinedSlipLink\(book, view\.live\.map\(\(l\) => l\.link\)\);/, 'one leg is its own link, more are the book\'s one link');
+  assert.match(app, /const liveBuilderLink = \(view, book\) => \(!view\.ready \? null : view\.live\.length === 1 \? \(view\.live\[0\]\.link \?\? null\) : combinedSlipLink\(book, view\.live\.map\(\(l\) => l\.link\)\)\);/, 'one leg is its own link, more are the book\'s one link');
+  // The button checks the lines at the book before it is the link (2026-11-29): the worker reads them again, the gone ones come off the ticket and are named.
+  assert.match(app, /else if \(all && checked\) cta = .*data-lb-go>Open your /, 'a checked ticket\'s button is the link');
+  assert.match(app, /else if \(all\) cta = .*<button type="button" class="lb-cta" data-lb-check>Create /, 'an unchecked one asks for the check');
+  assert.match(app, /new URL\('\/live\/check', CONFIG\.WORKER_URL\)/);
+  assert.match(app, /liveBuilder\.picked = liveBuilder\.picked\.filter\(\(p\) => !goneIds\.has\(p\.id\)\);/, 'the lines the book no longer has come off the ticket');
   assert.match(app, /else if \(!view\.ready\) cta = `<button type="button" class="lb-cta" disabled>/, 'off until there is a ticket: one leg, or two at a pick\'em app');
   // Every line is listed, in the order chosen, a long board in two goes.
   assert.match(app, /const rows = sortBoard\(view\.rows\.filter\(\(r\) => leagues\.includes\(r\.league\)\), liveBuilder\.sort\);/);

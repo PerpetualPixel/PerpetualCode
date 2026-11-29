@@ -43,6 +43,8 @@ async function handleRegister(e) {
   const password = document.getElementById('register-password').value;
   const notifyEmail = document.getElementById('register-notify-email').checked;
   const agree21 = document.getElementById('register-agree-21').checked;
+  // The state they bet in: kept on this device for the app, and sent so the account starts with it.
+  const state = window.ppKeepState?.(document.getElementById('register-state')?.value) ?? null;
   // The Turnstile widget injects this hidden input into the form once
   // the challenge passes; the server re-verifies it (tokens are
   // single-use and mean nothing until siteverify confirms them).
@@ -67,7 +69,7 @@ async function handleRegister(e) {
     const res = await fetch(`${window.API_BASE}/api/auth/register`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ username, email, password, notifyEmail, turnstileToken, agree21 }),
+      body: JSON.stringify({ username, email, password, notifyEmail, turnstileToken, agree21, state }),
     });
 
     const data = await res.json();
@@ -413,6 +415,7 @@ async function handleSsoComplete(e) {
   const username = document.getElementById('sso-username').value.trim();
   const notifyEmail = document.getElementById('sso-notify-email').checked;
   const agree = document.getElementById('sso-agree-21').checked;
+  const state = window.ppKeepState?.(document.getElementById('sso-state')?.value) ?? null;
   const btn = e.target.querySelector('button[type="submit"]');
   const originalText = btn.textContent;
 
@@ -432,7 +435,7 @@ async function handleSsoComplete(e) {
     const res = await fetch(`${window.API_BASE}/api/auth/sso/complete`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ signup: pendingSsoSignup, username, notifyEmail, agree }),
+      body: JSON.stringify({ signup: pendingSsoSignup, username, notifyEmail, agree, state }),
     });
     const data = await res.json();
     if (!res.ok) {
@@ -563,3 +566,6 @@ document.addEventListener('click', (event) => {
 
 document.getElementById('resend-verification')?.addEventListener('click', handleResendVerification);
 
+
+// The sign-up forms' state lists (docs/states.js), on the state this device already has when there is one.
+for (const select of document.querySelectorAll('select[data-state-select]')) window.ppFillStates?.(select, window.ppStoredState?.() ?? '');

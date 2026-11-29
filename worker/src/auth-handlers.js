@@ -10,6 +10,8 @@ import {
   normalizeEmail,
 } from './auth-email.js';
 import { validateUsername } from './username-policy.js';
+import { putSettings } from './settings.js';
+import { cleanState } from '../../docs/book-links.js';
 import { overLimit, clearLimit } from './rate-limit.js';
 import { NO_PASSWORD, identitiesOf, recordConsent, ssoProviders } from './sso.js';
 
@@ -329,6 +331,9 @@ export async function handleRegister(request, env, ctx) {
     }
 
     if (agreed) await later(ctx, () => recordConsent(env, accountId, 'terms+21', now));
+    // The state chosen on the sign-up form starts the account's settings, so it is there on whichever device signs in first.
+    const signupState = cleanState(body?.state);
+    if (signupState) await later(ctx, () => putSettings(env, { state: signupState }, accountId).catch(() => {}));
 
     // Send verification email (a handful an hour to one address at most; the link can be asked for again, see handleResendVerification).
     if (await mailAllowed(env, 'verify', email)) {

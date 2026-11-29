@@ -87,7 +87,7 @@ import { legBreakdown } from './parlay-builder.js';
 import { lineCheck, redFlags, RED_CHECK_LINES } from './line-check.js';
 import { runTrendPicksDaily, runTrendPicksGrading, getTrendPicks } from './trend-picks.js';
 import { runMvpPicksDaily, runMvpPicksGrading, getMvpPicks } from './mvp-picks.js';
-import { runLiveProbe, runLiveFast, liveFastStatus, getLiveProbe } from './live-probe.js';
+import { runLiveProbe, runLiveFast, liveFastStatus, getLiveProbe, checkLiveLines, liveCheckStatus } from './live-probe.js';
 import { getLiveBoard, getLiveRecap, archiveLiveResults, getLiveResults } from './live-board.js';
 
 /** The Trends build's own cron (must match wrangler.toml's second trigger exactly — Cloudflare hands the string back as written). */
@@ -1688,6 +1688,20 @@ export default {
     // The UFC side (worker/src/ufc-card.js): the cards the runner wrote, one
     // event with its bouts (the next one by default), the fighter index and
     // one fighter's profile and history.
+    // The custom parlay's check before the slip (worker/src/live-probe.js checkLiveLines): the ticked lines read again at their book.
+    // It spends odds credits, so it is a signed-in user's, a few a minute; anyone else's ticket goes on with the board there is.
+    if (pathname === '/live/check' && request.method === 'POST') {
+      const who = await authenticateRequest(request, env);
+      if (!who) return json({ ok: false, reason: 'sign in' }, { status: 401, headers: { ...cors, 'Cache-Control': 'no-store' } });
+      if (await overLimit(env, `livecheck:${who.userId}`, { limit: 6, windowSeconds: 60 })) return json({ ok: true, read: [], skipped: [], reason: 'slow down' }, { headers: { ...cors, 'Cache-Control': 'no-store' } });
+      const body = await request.json().catch(() => null);
+      const asked = typeof body?.book === 'string' && LIVE_BOOKS.includes(body.book) ? body.book : null;
+      if (!asked) return json({ ok: false, reason: 'book' }, { status: 400, headers: cors });
+      const out = await checkLiveLines(env, { book: asked, legs: body?.legs }, Date.now()).catch((e) => { console.error('Live check failed:', String(e?.message ?? e).slice(0, 120)); return { ok: true, read: [], skipped: [] }; });
+      // What it cost is the owner's to see (/live/probe), not the caller's.
+      return json({ ok: out.ok !== false, read: (out.read ?? []).map((r) => r.game), skipped: (out.skipped ?? []).length }, { headers: { ...cors, 'Cache-Control': 'no-store' } });
+    }
+
     // The Live tab's board (worker/src/live-board.js): the watched games, their last reads, the lines and the play.
     if (pathname === '/live' && request.method === 'GET') {
       // The board, and tennis beside it (worker/src/tennis-live.js: the day's singles from ESPN with the Tennis tab's plays on them).
@@ -1719,7 +1733,7 @@ export default {
       // The two ids become the ends of KV keys, so they are held to what an id is: an unchecked one read any key under those prefixes.
       const [event, espn] = [q.get('event'), q.get('espn')];
       if ([event, espn].some((v) => v != null && !/^[A-Za-z0-9_-]{1,64}$/.test(v))) return json({ error: 'event and espn are ids' }, { status: 400, headers: cors });
-      return json({ ...(await getLiveProbe(env, { eventId: event, espnEventId: espn })), fast: await liveFastStatus(env).catch(() => null) }, { headers: { ...cors, 'Cache-Control': 'no-store' } });
+      return json({ ...(await getLiveProbe(env, { eventId: event, espnEventId: espn })), fast: await liveFastStatus(env).catch(() => null), check: await liveCheckStatus(env).catch(() => null) }, { headers: { ...cors, 'Cache-Control': 'no-store' } });
     }
 
     if (pathname === '/ufc/events' && request.method === 'GET') {
