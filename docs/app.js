@@ -27,7 +27,7 @@ import { sortTrends, sortQuotes, bestQuote, attachSeries, hitFlags, nflWeek, leg
 import { enhanceSelect } from './custom-select.js';
 import { BUILD_INFO } from './version.js';
 import { safeUrl } from './safe-url.js';
-import { hardRockCombined, prizePicksCombined, phoneSlipLink, isPhone, pickText, withState, needsState, cleanState, US_STATES, opensInBrowser } from './book-links.js';
+import { hardRockCombined, prizePicksCombined, phoneSlipLink, isPhone, pickText, withState, needsState, cleanState, US_STATES, opensInBrowser, stateSite, isFanduelBare } from './book-links.js';
 import { groupLiveSlips, slipNumbers, parseLiveHash } from './live-slips.js';
 import { boardLegs, builderView, toggleLeg, sortBoard, BOARD_SORTS, BUILDER_MAX_LEGS } from './live-builder.js';
 import { checkable as flagCheckable, nextFlagBatch, pickTicket, leftOutText, flaggedText, FLAG_ROUNDS, FLAG_TTL_MS } from './parlay-flags.js';
@@ -1281,13 +1281,21 @@ setTimeout(() => {
     fetch(new URL('/region', CONFIG.WORKER_URL), { headers: { Accept: 'application/json' } }).then((r) => (r.ok ? r.json() : null)).then((d) => { const st = d?.country === 'US' ? cleanState(d.region) : null; if (st) localStorage.setItem(BOOK_STATE_AUTO_KEY, JSON.stringify(st)); }).catch(() => {});
   } catch { /* storage or the network is off: the user can choose a state by hand */ }
 }, 1500);
-document.addEventListener('change', (event) => { if (event.target?.id !== 'booksOnboardState') return; const st = cleanState(event.target.value); try { if (st) localStorage.setItem(BOOK_STATE_KEY, JSON.stringify(st)); else localStorage.removeItem(BOOK_STATE_KEY); } catch { /* not kept */ } });
+document.addEventListener('change', (event) => { if (event.target?.id !== 'booksOnboardState') return; const st = cleanState(event.target.value); try { if (st) localStorage.setItem(BOOK_STATE_KEY, JSON.stringify(st)); else localStorage.removeItem(BOOK_STATE_KEY); } catch { /* not kept */ } pushBookState(st); });
+/** The state kept on the account too (worker/src/settings.js's state), so it follows the user to their other devices. */
+function pushBookState(st) {
+  const headers = typeof settingsHeaders === 'function' ? settingsHeaders() : null;
+  if (!headers || typeof CONFIG === 'undefined' || !CONFIG.WORKER_URL) return;
+  fetch(new URL('/settings', CONFIG.WORKER_URL), { method: 'PUT', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ state: st ?? null }) }).catch(() => {});
+}
 const storedState = (k) => { try { return cleanState(JSON.parse(localStorage.getItem(k) ?? 'null')); } catch { return null; } };
 const bookState = () => storedState(BOOK_STATE_KEY) ?? storedState(BOOK_STATE_AUTO_KEY);
 {
   const forState = (event) => {
-    const a = event.target?.closest?.('a[href*="{state}"], a[href*="%7Bstate%7D"], a[href*="%7bstate%7d"]');
+    const a = event.target?.closest?.('a[href*="{state}"], a[href*="%7Bstate%7D"], a[href*="%7bstate%7d"], a[href^="https://sportsbook.fanduel.com"]');
     if (!a) return;
+    // FanDuel's link has no placeholder: on a computer it is written for the user's state's site, so FanDuel does not ask where they are.
+    if (isFanduelBare(a.getAttribute('href'))) { a.setAttribute('href', stateSite(a.getAttribute('href'), bookState(), { phone: isPhone(navigator.userAgent, navigator.maxTouchPoints) })); return; }
     const next = withState(a.getAttribute('href'), bookState());
     if (next) { a.setAttribute('href', next); return; }
     if (event.type !== 'click') return;
@@ -3467,6 +3475,8 @@ async function loadSettings() {
     }
     // The user's sportsbooks (see openBooksOnboard): the account's answer wins over this device's.
     if (Array.isArray(settings?.myBooks)) saveJSON(MY_BOOKS_KEY, settings.myBooks);
+    // The user's state (see bookState): the account's wins over this device's; one chosen here before the account had any is sent up.
+    { const acct = cleanState(settings?.state); const mine = storedState(BOOK_STATE_KEY); if (acct) saveJSON(BOOK_STATE_KEY, acct); else if (mine) pushBookState(mine); }
     // The Parlay Builder's last settings and saved slots (see parlayStore): the account's win, unless this visit has already changed them.
     if (settings?.parlay && typeof settings.parlay === 'object') adoptParlayStore(settings.parlay);
     // The Playbook setup (see playbookBlock): the account's wins over this device's.
@@ -12908,6 +12918,51 @@ function liveBuilderRow(r, book) {
     ${why ? `<small class="lb-why">${esc(why)}</small>` : ''}
   </div>`;
 }
+/**
+ * The check before the slip (2026-11-29, the owner, of a 25-leg FanDuel ticket: "one or more lines were unavailable but I didn't know
+ * which ones so I couldn't make the slip, can you have it check which lines are unavailable before sending the user to the sportsbook?
+ * So it will drop the lines that aren't available and make the slip").
+ *
+ * The button no longer goes straight to the book. It has the worker read the ticked lines again at that book (worker/src/live-probe.js
+ * checkLiveLines; a signed-in user's, the board's own next read for anyone else), reads the board, takes off the ticket every line the
+ * book no longer has and says which, and then the slip is made of the rest: opened at once on a computer, and offered as the link to tap
+ * on a phone (a link opened by script there lands in the browser, not the book's app). A ticket stays checked for LB_CHECK_MS; ticking
+ * or unticking a line, or the board losing one, asks for the check again.
+ */
+const LB_CHECK_MS = 90e3;
+const lbCheckKey = (book, live) => `${book}|${(live ?? []).map((l) => l.id).sort().join(',')}`;
+/** The one link for the ticket at its book: a single leg's own link, else the book's link for the list; null when the book has none. */
+const liveBuilderLink = (view, book) => (!view.ready ? null : view.live.length === 1 ? (view.live[0].link ?? null) : combinedSlipLink(book, view.live.map((l) => l.link)));
+async function liveBuilderCheck() {
+  const book = liveBuilder.book;
+  if (!book || liveBuilder.checking) return;
+  const opts = { maxLegs: liveBuilderMax(book), pickem: book === 'prizepicks' };
+  const before = builderView(liveBuilder.boardBook === book ? liveBuilder.board ?? [] : [], liveBuilder.picked, opts);
+  if (!before.ready) return;
+  liveBuilder.checking = true; liveBuilderRedraw();
+  try {
+    const headers = settingsHeaders();
+    const legs = before.live.filter((l) => l.market).map((l) => ({ game: l.gameId, market: l.market }));
+    if (headers && CONFIG.WORKER_URL && legs.length) {
+      await fetch(new URL('/live/check', CONFIG.WORKER_URL), { method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ book, legs }) }).catch(() => null);
+    }
+    await loadLive({ force: true });
+  } catch { /* the ticket goes on with the board there is */ }
+  liveBuilder.checking = false;
+  if (liveBuilder.book !== book || liveBuilder.boardBook !== book || !liveBuilder.board) { liveBuilderRedraw(); return; }
+  const now = builderView(liveBuilder.board, liveBuilder.picked, opts);
+  const dropped = now.chosen.filter((c) => c.gone);
+  const goneIds = new Set(dropped.map((c) => c.id));
+  liveBuilder.picked = liveBuilder.picked.filter((p) => !goneIds.has(p.id));
+  const after = builderView(liveBuilder.board, liveBuilder.picked, opts);
+  liveBuilder.check = { book, key: lbCheckKey(book, after.live), at: Date.now(), dropped: dropped.map((c) => `${c.player} ${c.point}+ ${c.label ?? ''}`.trim()) };
+  liveBuilderRedraw();
+  // On a computer the slip opens now. A browser that holds the new tab back still has the link on the ticket.
+  if (isPhone(navigator.userAgent, navigator.maxTouchPoints)) return;
+  const link = liveBuilderLink(after, book);
+  const url = link ? stateSite(withState(link, bookState()), bookState()) : null;
+  if (url && safeUrl(url)) { try { window.open(safeUrl(url), '_blank', 'noopener'); } catch { /* the link on the ticket is the way in */ } }
+}
 /** The ticket: what is ticked, its price with the legs multiplied, and the one link that puts it on the book's slip. */
 function liveBuilderPanel(view, book, { loading = false } = {}) {
   const name = liveBuilderName(book);
@@ -12919,11 +12974,18 @@ function liveBuilderPanel(view, book, { loading = false } = {}) {
     : `<p class="row-sub lb-none">${view.minLegs > 1 ? 'Tick two or more legs on the board.' : 'Tick a leg on the board: one is a straight bet, two or more a parlay.'}</p>`;
   // One leg is a straight: its own link is the slip. More are the book's one link for the list.
   const what = n === 1 ? 'bet' : 'parlay';
-  const all = !view.ready ? null : n === 1 ? (view.live[0].link ?? null) : combinedSlipLink(book, view.live.map((l) => l.link));
+  const all = liveBuilderLink(view, book);
+  // The ticket as it was last checked at its book (liveBuilderCheck): its link is offered for a minute and a half, and what the check took off stays said.
+  const chk = liveBuilder.check?.book === book ? liveBuilder.check : null;
+  const checked = Boolean(chk) && chk.key === lbCheckKey(book, view.live) && Date.now() - chk.at < LB_CHECK_MS;
+  const droppedNote = chk?.dropped?.length && Date.now() - chk.at < 5 * 60e3
+    ? `<p class="lb-dropped" role="status"><strong>${chk.dropped.length} line${chk.dropped.length === 1 ? '' : 's'} taken off:</strong> ${esc(name)} no longer has ${chk.dropped.length === 1 ? 'it' : 'them'} up. ${esc(chk.dropped.join(' · '))}</p>` : '';
   let cta;
   if (loading) cta = `<button type="button" class="lb-cta" disabled>Reading ${esc(name)}…</button>`;
+  else if (liveBuilder.checking) cta = `<button type="button" class="lb-cta" disabled>Checking ${n === 1 ? 'the line' : `${n} lines`} at ${esc(name)}…</button>`;
   else if (!view.ready) cta = `<button type="button" class="lb-cta" disabled>Create ${view.minLegs > 1 ? 'parlay' : 'bet'} link for ${esc(name)}</button><p class="row-sub lb-hint">${view.minLegs > 1 ? (n === 1 ? `One more: a ${esc(name)} lineup starts at two.` : 'Tick at least two legs.') : 'Tick a leg to start.'}</p>`;
-  else if (all) cta = `<a class="lb-cta" href="${escUrl(all)}" target="_blank" rel="noopener" data-lb-go>Create ${what} link for ${esc(name)} ↗</a>`;
+  else if (all && checked) cta = `${droppedNote}<a class="lb-cta" href="${escUrl(all)}" target="_blank" rel="noopener" data-lb-go>Open your ${n === 1 ? 'bet' : `${n}-leg slip`} at ${esc(name)} ↗</a><p class="row-sub lb-hint">${chk.dropped.length ? 'The rest are still up' : n === 1 ? 'The line is still up' : `All ${n} lines are still up`}, checked ${Date.now() - chk.at < 10e3 ? 'just now' : esc(ago(chk.at))}. Prices move: look at the slip before you place it.</p>`;
+  else if (all) cta = `${droppedNote}<button type="button" class="lb-cta" data-lb-check>Create ${what} link for ${esc(name)}</button><p class="row-sub lb-hint">Checks ${n === 1 ? 'the line is' : 'every line is'} still up at ${esc(name)} first, and takes off any that ${n === 1 ? 'is' : 'are'} not.</p>`;
   else {
     // A book with no one link for a ticket: its legs one at a time where it links them, the book itself where it does not; and Playbook's slip for any of them.
     const linked = view.live.filter((l) => l.link);
@@ -13090,7 +13152,8 @@ el.liveView?.addEventListener('click', (event) => {
   }
   const lbRemove = event.target.closest('[data-lb-remove]');
   if (lbRemove) { liveBuilder.picked = liveBuilder.picked.filter((p) => p.id !== lbRemove.dataset.lbRemove); liveBuilderRedraw(); return; }
-  if (event.target.closest('[data-lb-clear]')) { liveBuilder.picked = []; liveBuilderRedraw(); return; }
+  if (event.target.closest('[data-lb-clear]')) { liveBuilder.picked = []; liveBuilder.check = null; liveBuilderRedraw(); return; }
+  if (event.target.closest('[data-lb-check]')) { liveBuilderCheck(); return; }
   if (event.target.closest('[data-lb-more]')) { liveBuilder.showAll = true; renderLive(); return; }
   if (event.target.closest('[data-lb-drawer]')) { liveBuilder.drawer = !liveBuilder.drawer; liveBuilderRedraw(); return; }
   // A tap anywhere on a leg's row ticks it; the box itself is handled as it changes (below).

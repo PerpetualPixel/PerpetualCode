@@ -132,3 +132,16 @@ test('confirmed is strictly boolean — a truthy string does not silently enable
   await putSettings(env, { bankroll: { confirmed: 'yes' } });
   assert.equal((await getSettings(env)).bankroll.confirmed, false);
 });
+
+test('the state the user bets in is kept with their settings, two letters or nothing, and other saves leave it alone', async () => {
+  const env = makeEnv();
+  assert.equal((await putSettings(env, { state: 'va' }, 'user-1')).state, 'VA');
+  assert.equal((await getSettings(env, 'user-1')).state, 'VA');
+  assert.equal((await putSettings(env, { myBooks: ['fanduel'] }, 'user-1')).state, 'VA', 'saving the books does not forget the state');
+  assert.equal((await putSettings(env, { state: 'Narnia' }, 'user-1')).state, null, 'not a state: nothing is kept');
+  assert.equal((await putSettings(env, { state: 'US-NJ' }, 'user-1')).state, 'NJ');
+  assert.equal((await putSettings(env, { state: null }, 'user-1')).state, null, 'cleared when the user says they are outside the U.S.');
+  assert.equal((await getSettings(env, 'user-2')), null, 'another account has none of it');
+  const fresh = await putSettings(env, { state: 'OH' }, 'user-3');
+  assert.equal(fresh.myBooks, null, 'a state saved at sign-up does not answer the sportsbooks question');
+});

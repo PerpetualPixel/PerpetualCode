@@ -21,6 +21,7 @@
 import { UPSTREAM } from './odds.js';
 import { listLeagueGames } from './prop-legs.js';
 import { ensureLivePlays, liveWeather, wantsBuild, livePlayKey } from './live-board.js';
+import { SPORTSBOOKS, bookIdFor } from '../../docs/engine.js';
 
 /** The alt ladders the live parlay would use, and the main lines beside them, per league. */
 export const LIVE_MARKETS = {
@@ -297,11 +298,117 @@ export async function runLiveFast(env, ctx, now = Date.now(), { deps = {} } = {}
   return { skipped: false, read, built: [...built], credits };
 }
 
+/**
+ * The check before a custom parlay goes to its book (2026-11-29, the owner, of a 25-leg FanDuel ticket: "one or
+ * more lines were unavailable but I didn't know which ones so I couldn't make the slip, can you have it check
+ * which lines are unavailable before sending the user to the sportsbook? So it will drop the lines that aren't
+ * available and make the slip").
+ *
+ * The board the ticket was ticked from is as old as the last read of the odds, and a book takes a live line
+ * down in seconds: the player gets there, or the price is pulled. So when the user asks for the slip, the lines
+ * on it are read again, at that one book: for each game on the ticket, the markets its ticked legs are in and
+ * no others, one credit a market. What comes back replaces that book's copy of those markets in the game's
+ * last read, and the board the app then draws has only what the book still has up; the app drops the rest
+ * from the ticket and says which.
+ *
+ * It is a read someone asks for, so it is held: a signed-in user only (the route), a game read in the last
+ * LIVE_CHECK_FRESH_MS is not read again, twelve games a check, a cap on the day's credits
+ * (LIVE_CHECK_DAILY_CREDITS), and nothing at all while the month's credits are under the fast lane's floor.
+ * A check that reads nothing is not an error: the ticket goes on with the board there is.
+ *
+ * The feed is behind the book too, by up to a minute in play, so a line can still be gone when the slip opens.
+ * This catches the ones gone for longer, which were most of them on a board two to seven minutes old.
+ */
+export const LIVE_CHECK_FRESH_MS = 45e3;
+export const LIVE_CHECK_DAILY_CREDITS = 600;
+export const LIVE_CHECK_GAMES = 12;
+export const LIVE_CHECK_KEY = 'live:check';
+/** The feed's names for a registry book, among the ones the live call asks for. */
+export const feedKeysOf = (bookId) => (SPORTSBOOKS[bookId]?.keys ?? []).filter((k) => LIVE_BOOKMAKERS.split(',').includes(k));
+/**
+ * One book's fresh markets folded into a game's last read: that book's copy of the asked markets is the new one
+ * (a market it no longer posts is gone), its other markets and every other book are as they were.
+ */
+export function mergeBook(oldBooks, freshBooks, bookId, marketKeys) {
+  const asked = new Set(marketKeys ?? []);
+  const isBook = (b) => (bookIdFor(b.key) ?? b.key) === bookId;
+  const fresh = new Map((freshBooks ?? []).filter(isBook).map((b) => [b.key, b]));
+  const out = []; const seen = new Set();
+  for (const b of oldBooks ?? []) {
+    if (!isBook(b)) { out.push(b); continue; }
+    seen.add(b.key);
+    const f = fresh.get(b.key);
+    out.push({ ...b, ...(f?.last_update ? { last_update: f.last_update } : {}), markets: [...(b.markets ?? []).filter((m) => !asked.has(m.key)), ...(f?.markets ?? []).filter((m) => asked.has(m.key))] });
+  }
+  for (const [k, f] of fresh) if (!seen.has(k)) out.push({ ...f, markets: (f.markets ?? []).filter((m) => asked.has(m.key)) });
+  return out;
+}
+/**
+ * `legs` is [{game: the watched game's id, market: the feed's market key}], one a ticked leg. Returns {ok, read:
+ * [{game, markets, cost}], skipped: [{game, reason}], credits}. `deps`: index, props(eventId, markets, books)
+ * answering {payload, cost}.
+ */
+export async function checkLiveLines(env, { book, legs } = {}, now = Date.now(), { deps = {} } = {}) {
+  const books = feedKeysOf(book);
+  if (!books.length) return { ok: false, reason: 'not a live book', read: [], skipped: [] };
+  const want = new Map();
+  for (const l of Array.isArray(legs) ? legs.slice(0, 60) : []) {
+    const id = String(l?.game ?? ''); const market = String(l?.market ?? '');
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(id) || !/^[a-z0-9_]{3,60}$/.test(market)) continue;
+    if (!want.has(id)) want.set(id, new Set());
+    want.get(id).add(market);
+  }
+  if (!want.size) return { ok: true, read: [], skipped: [] };
+  const readJson = async (k) => { const raw = await env.POTD_KV.get(k).catch(() => null); try { return raw ? JSON.parse(raw) : null; } catch { return null; } };
+  const fast = await readJson(LIVE_FAST_KEY);
+  const { floor } = liveFastBudget(env);
+  if (Number.isFinite(fast?.remaining) && fast.remaining < floor) return { ok: true, read: [], skipped: [...want.keys()].map((game) => ({ game, reason: 'credits low' })) };
+  const daily = positive(env?.LIVE_CHECK_DAILY_CREDITS, LIVE_CHECK_DAILY_CREDITS);
+  const state = (await readJson(LIVE_CHECK_KEY)) ?? {};
+  const day = utcDay(now);
+  let credits = state.day === day ? state.credits ?? 0 : 0;
+  let checks = state.day === day ? state.checks ?? 0 : 0;
+  const index = deps.index ?? await readWatchIndex(env);
+  const watched = new Map(liveGamesNow(index, now).map((g) => [g.id, g]));
+  const read = []; const skipped = [];
+  for (const [id, markets] of want) {
+    const g = watched.get(id); const league = g?.league ?? 'nfl';
+    if (!g || !LIVE_ON.includes(league)) { skipped.push({ game: id, reason: 'not a game in its window' }); continue; }
+    if (read.length >= LIVE_CHECK_GAMES) { skipped.push({ game: id, reason: 'too many games' }); continue; }
+    if (credits >= daily) { skipped.push({ game: id, reason: 'the day\'s checks are spent' }); continue; }
+    // Only markets the league's live call knows: nothing else can be asked for through this route.
+    const known = new Set(String(LIVE_MARKETS[league] ?? '').split(','));
+    const asked = [...markets].filter((m) => known.has(m));
+    if (!asked.length) { skipped.push({ game: id, reason: 'no market' }); continue; }
+    const eventId = await env.POTD_KV.get(`live:probe:for:${id}`).catch(() => null);
+    if (!eventId) { skipped.push({ game: id, reason: 'not on the feed' }); continue; }
+    const latest = await readJson(liveLatestKey(eventId));
+    if (now - Math.max(latest?.at ?? 0, latest?.checks?.[book] ?? 0) < LIVE_CHECK_FRESH_MS) { skipped.push({ game: id, reason: 'read moments ago' }); continue; }
+    const got = deps.props ? await deps.props(eventId, asked.join(','), books.join(',')) : await fetchFastProps(LIVE_SPORT[league], eventId, env, asked.join(','), books.join(','));
+    const cost = Number.isFinite(got?.cost) ? got.cost : asked.length;
+    credits += cost;
+    if (!got?.payload?.bookmakers) { skipped.push({ game: id, reason: got?.error ?? 'no answer' }); continue; }
+    // The game's own read time stands (the fast lane paces itself by it, and it is all the books'); this book's check is kept beside it.
+    const merged = { ...(latest ?? {}), at: latest?.at ?? now, bookmakers: mergeBook(latest?.bookmakers, got.payload.bookmakers, book, asked), checks: { ...(latest?.checks ?? {}), [book]: now } };
+    await env.POTD_KV.put(liveLatestKey(eventId), JSON.stringify(merged), { expirationTtl: 2 * 86400 }).catch(() => {});
+    read.push({ game: id, markets: asked.length, cost });
+  }
+  if (read.length || credits !== (state.day === day ? state.credits ?? 0 : 0)) await env.POTD_KV.put(LIVE_CHECK_KEY, JSON.stringify({ day, credits, checks: checks + 1, at: now }), { expirationTtl: 3 * 86400 }).catch(() => {});
+  return { ok: true, read, skipped, credits };
+}
+
+/** The day's checks before a slip, for the owner: how many and what they cost. */
+export async function liveCheckStatus(env) {
+  const raw = await env.POTD_KV.get(LIVE_CHECK_KEY).catch(() => null);
+  let s = null; try { s = raw ? JSON.parse(raw) : null; } catch { s = null; }
+  return { dailyCredits: positive(env?.LIVE_CHECK_DAILY_CREDITS, LIVE_CHECK_DAILY_CREDITS), day: s?.day ?? null, credits: s?.credits ?? 0, checks: s?.checks ?? 0, at: s?.at ?? null };
+}
+
 /** The fast lane's own read of a game: the slips' markets alone, with what the feed says it cost. */
-async function fetchFastProps(sportKey, eventId, env, markets) {
+async function fetchFastProps(sportKey, eventId, env, markets, bookmakers = LIVE_BOOKMAKERS) {
   const url = new URL(`${UPSTREAM}/sports/${sportKey}/events/${eventId}/odds`);
   url.searchParams.set('apiKey', (env.ODDS_API_KEY ?? '').trim());
-  url.searchParams.set('bookmakers', LIVE_BOOKMAKERS);
+  url.searchParams.set('bookmakers', bookmakers);
   url.searchParams.set('markets', markets);
   url.searchParams.set('oddsFormat', 'american');
   url.searchParams.set('includeLinks', 'true');

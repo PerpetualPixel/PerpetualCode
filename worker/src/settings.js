@@ -21,6 +21,7 @@
  */
 
 import { cleanParlayStore } from '../../docs/parlay-presets.js';
+import { cleanState } from '../../docs/book-links.js';
 
 /** Bumped only on a breaking shape change; readers tolerate older records. */
 const SETTINGS_VERSION = 1;
@@ -175,6 +176,9 @@ function normalize(input, existing = null) {
   }
   return {
     myBooks: myBooks ?? cleanBooks(existing?.myBooks) ?? null,
+    // The state the user bets in (2026-11-29: "have the users set their state on sign up and keep it for their user preference"):
+    // two letters or null. The app writes it into the links of the books that run a site a state (docs/book-links.js).
+    state: input?.state !== undefined ? cleanState(input.state) : cleanState(existing?.state),
     version: SETTINGS_VERSION,
     bankroll: {
       amount: cleanAmount(bankroll.amount),

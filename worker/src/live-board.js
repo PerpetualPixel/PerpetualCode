@@ -1021,7 +1021,7 @@ export function bookLegs(payload, tick, league, bookId, candidates = []) {
         const key = keyOf(o.description, stat, o.point);
         const had = best.get(key);
         if (had && had.price >= o.price) continue;
-        best.set(key, { bookId, book: SPORTSBOOKS[bookId]?.name ?? b.key, player: o.description, team: p.team ?? null, stat, label: LIVE_LABEL[stat] ?? stat, point: o.point, price: o.price, current, link: o.link ?? null, pick: picks.has(key) });
+        best.set(key, { bookId, book: SPORTSBOOKS[bookId]?.name ?? b.key, player: o.description, team: p.team ?? null, stat, label: LIVE_LABEL[stat] ?? stat, point: o.point, price: o.price, current, link: o.link ?? null, pick: picks.has(key), market: m.key });
       }
     }
   }

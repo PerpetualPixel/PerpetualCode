@@ -155,6 +155,8 @@ async function loadPickSettings() {
     if (!res.ok) return;
     const { settings } = await res.json();
     for (const box of document.querySelectorAll('input[name="liveBook"]')) box.checked = (settings?.liveBooks ?? []).includes(box.value);
+    // The account's state, else the one this device has (chosen at sign-up, or in the app).
+    window.ppFillStates?.(document.getElementById('my-state-select'), settings?.state || window.ppStoredState?.() || '');
     const mine = Array.isArray(settings?.myBooks) ? settings.myBooks : null;
     for (const box of document.querySelectorAll('input[name="myBook"]')) box.checked = Boolean(mine?.includes(box.value));
     const all = document.getElementById('my-books-all'); if (all) all.checked = Array.isArray(mine) && mine.length === 0;
@@ -165,6 +167,29 @@ async function loadPickSettings() {
 
 document.getElementById('my-books-all')?.addEventListener('change', (e) => { if (e.target.checked) for (const box of document.querySelectorAll('input[name="myBook"]')) box.checked = false; });
 document.querySelectorAll('input[name="myBook"]').forEach((box) => box.addEventListener('change', () => { if (box.checked) { const all = document.getElementById('my-books-all'); if (all) all.checked = false; } }));
+window.ppFillStates?.(document.getElementById('my-state-select'), window.ppStoredState?.() ?? '');
+document.getElementById('my-state-form')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const btn = e.target.querySelector('button');
+  const original = btn.textContent;
+  const value = document.getElementById('my-state-select')?.value ?? '';
+  if (!value) { showMessage('my-state-message', 'Choose your state, or "Outside the U.S.".', true); return; }
+  const state = value === 'none' ? null : value;
+  try {
+    btn.disabled = true;
+    btn.innerHTML = '<span class="spinner"></span> Saving...';
+    const res = await fetch(`${window.API_BASE}/settings`, { method: 'PUT', headers: authHeaders(), body: JSON.stringify({ state }) });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Save failed');
+    window.ppKeepState?.(state ?? '');
+    showMessage('my-state-message', state ? `Saved. Sportsbook links open the ${state} site where a book has one.` : 'Saved. Sportsbook links are left as they are.', false);
+  } catch (err) {
+    showMessage('my-state-message', err.message, true);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = original;
+  }
+});
 document.getElementById('my-books-form')?.addEventListener('submit', async (e) => {
   e.preventDefault();
   const btn = e.target.querySelector('button');

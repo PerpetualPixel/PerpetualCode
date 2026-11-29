@@ -200,7 +200,8 @@ test('the board carries every line one book has up when asked: any price, the sl
   assert.equal(mnf.legs.length, 12, 'every line on the DraftKings ladders');
   assert.ok(mnf.legs.every((l) => l.bookId === 'draftkings' && l.current < l.point));
   assert.equal(new Set(mnf.legs.map((l) => `${l.player}|${l.stat}|${l.point}`)).size, mnf.legs.length, 'one row a player, stat and number');
-  assert.deepEqual(Object.keys(mnf.legs[0]).sort(), ['book', 'bookId', 'current', 'label', 'link', 'pick', 'player', 'point', 'price', 'stat', 'team']);
+  assert.deepEqual(Object.keys(mnf.legs[0]).sort(), ['book', 'bookId', 'current', 'label', 'link', 'market', 'pick', 'player', 'point', 'price', 'stat', 'team']);
+  assert.ok(mnf.legs.every((l) => /^player_[a-z_]+$/.test(l.market)), 'each leg says which of the feed\'s markets it is from: the check before a slip asks for that market alone');
   // The ones the slips' own bar clears are marked, and come first; a plus-money rung is not one.
   assert.equal(at('Saquon Barkley', 79.5).pick, true);
   assert.equal(at('Saquon Barkley', 119.5).pick, false);

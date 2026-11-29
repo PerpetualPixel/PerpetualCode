@@ -7819,6 +7819,9 @@ a.tennis-book:hover { background: rgba(255, 255, 255, 0.06); }
 .lb-kicker { margin: 0; font-size: 0.8rem; font-weight: 800; letter-spacing: 0.04em; text-transform: uppercase; }
 .lb-count { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0; padding-bottom: 8px; border-bottom: 1px solid var(--line); color: var(--muted); font-size: 0.9rem; }
 .lb-none, .lb-hint { margin: 0; }
+/* What the check before the slip took off the ticket. */
+.lb-dropped { margin: 0; padding: 8px 10px; border-radius: 10px; border: 1px solid rgba(251, 191, 36, 0.45); background: rgba(251, 191, 36, 0.08); color: var(--text); font-size: 0.82rem; line-height: 1.45; overflow-wrap: anywhere; }
+.lb-dropped strong { color: #fbbf24; }
 .lb-picked { display: grid; gap: 6px; max-height: 38vh; margin: 0; padding: 0; overflow-y: auto; list-style: none; }
 .lb-picked li { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .lb-picked-who { display: grid; min-width: 0; }
