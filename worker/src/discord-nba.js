@@ -285,7 +285,12 @@ export async function syncLeagueDiscord(env, now = Date.now(), league = 'nba', {
 
     // A new play: the game's best slip is one that has not been posted, and the board that made it is fresh.
     if (play?.slips?.length && now - (play.builtAt ?? 0) <= NBA_FRESH_MS) {
-      const best = slipPost(g, play, play.slips[0], league);
+      // Where the board marks its plays (the NBA: one play a game at a time, each book's version of it beside its best
+      // book's, which is marked `lead`), the play to send is the first lead slip the channel has not had. Elsewhere
+      // it is the game's best slip, as it always was.
+      const marked = play.slips.some((sl) => sl.lead !== undefined);
+      const next = marked ? play.slips.find((sl) => sl.lead === true && !ledger.posts[slipPost(g, play, sl, league).id]) ?? play.slips.find((sl) => sl.lead === true) : play.slips[0];
+      const best = slipPost(g, play, next ?? play.slips[0], league);
       // Not the same players twice, where there is a choice (2026-11-25, the owner: "let's not post overlapping players
       // if possible"). A play posted earlier is still someone's bet until the game ends, so its players count. When
       // the best slip shares a player with one, another book's slip that shares none is posted in its place; when
@@ -300,7 +305,8 @@ export async function syncLeagueDiscord(env, now = Date.now(), league = 'nba', {
       const lines = new Set(posted.map(lineOf));
       const retakes = (p) => p.legs.some((l) => lines.has(lineOf(l)));
       const fresh = !ledger.posts[best.id] && best.legs.length > 0;
-      const others = fresh && shares(best) ? play.slips.slice(1).map((sl) => slipPost(g, play, sl, league)).filter((p) => p.legs.length && !ledger.posts[p.id]) : [];
+      // (A marked board has no other slip to stand in: the rest are the same play at other books.)
+      const others = fresh && shares(best) && !marked ? play.slips.slice(1).map((sl) => slipPost(g, play, sl, league)).filter((p) => p.legs.length && !ledger.posts[p.id]) : [];
       // In place of a best slip that shares a player: a slip that shares none; failing that the best itself, unless it takes a
       // player again on the same stat, when a slip that does not stands in, or nothing is posted.
       const other = others.find((p) => !shares(p)) ?? (fresh && retakes(best) ? others.find((p) => !retakes(p)) ?? null : null);

@@ -579,7 +579,7 @@ test('an NFL slip takes a leg only at a book priced out of line with the others,
   // McLaurin is at one book only: nothing to hold the price against.
   const picks = slipCandidates(all, 'nfl');
   assert.deepEqual(picks.map((x) => `${x.bookId} ${x.player} ${x.point}`).sort(), ['draftkings Jacory Croskey-Merritt 49.5', 'draftkings Jalen Hurts 199.5', 'draftkings Saquon Barkley 89.5']);
-  assert.equal(slipCandidates(all, 'nba').length, all.length, 'every other league builds from all of its legs');
+  assert.equal(slipCandidates(all, 'nhl').length, all.length, 'a league with no rule of its own builds from all of its legs');
   const slips = buildLiveSlips(picks, { league: 'nfl' });
   assert.deepEqual([slips.length, slips[0].bookId, slips[0].legs.length], [1, 'draftkings', 2]);
   assert.ok(slips[0].american >= -160 && slips[0].american <= 300);
@@ -754,4 +754,124 @@ test('the kept record is every play that was posted for a game, not the last bui
   assert.equal(await archiveLiveResults(env2, now, { posted: (league) => channelPlays(env2, league) }), 2);
   const old = JSON.parse(m2.get(liveResultsKey('2026-11'))).games.find((g) => g.id === '9');
   assert.deepEqual([old.basis, old.slips.map((s) => [s.bookId, s.result])], [undefined, [['fanduel', 'win']]]);
+});
+
+// --- The NBA's live plays, rebuilt (2026-11-29, the owner: "return more winnable and profitable live parlays") ---
+
+test('an NBA play takes a leg only when he needs four or fewer more and his team is not up eleven; a team\'s lead is read off the score', async () => {
+  const { slipCandidates, nbaNeed, teamLead, NBA_MAX_NEED, NBA_LEAD_SITS, SLIP_LEGS } = await import('../worker/src/live-board.js');
+  assert.deepEqual([NBA_MAX_NEED, NBA_LEAD_SITS, SLIP_LEGS], [4, 11, { nfl: [2], nba: [2] }]);
+  assert.deepEqual([nbaNeed({ point: 3.5, current: 1 }), nbaNeed({ point: 4.5, current: 1 }), nbaNeed({ point: 19.5, current: 16 }), nbaNeed({ point: 24.5, current: 16 }), nbaNeed({ point: 5.5, current: 0 })], [3, 4, 4, 9, 6]);
+  const tick = { score: { NY: 60, BOS: 49 } };
+  assert.deepEqual([teamLead(tick, 'NY'), teamLead(tick, 'BOS'), teamLead(tick, 'LAL'), teamLead(null, 'NY'), teamLead({ score: { NY: 10 } }, 'NY')], [11, -11, null, null, null]);
+  const c = (player, team, point, current) => ({ player, team, stat: 'points', point, current });
+  const all = [c('Jalen Brunson', 'NY', 19.5, 16), c('Mikal Bridges', 'NY', 14.5, 6), c('Jayson Tatum', 'BOS', 19.5, 16), c('Derrick White', 'BOS', 12.5, 3)];
+  assert.deepEqual(slipCandidates(all, 'nba', tick).map((x) => x.player), ['Jayson Tatum'], 'the Knicks are up eleven (they may sit), and White needs ten more');
+  assert.deepEqual(slipCandidates(all, 'nba', { score: { NY: 55, BOS: 49 } }).map((x) => x.player), ['Jalen Brunson', 'Jayson Tatum'], 'six up is a game: both within reach count');
+  assert.deepEqual(slipCandidates(all, 'nba', null).map((x) => x.player), ['Jalen Brunson', 'Jayson Tatum'], 'no score to read: the reach alone');
+  assert.equal(slipCandidates(all, 'nhl').length, all.length, 'a league with no rule of its own builds from all of its legs');
+});
+
+test('an NBA play is two legs at about -110, and every other book that has both players carries the same play: the same number, or its nearest easier one', async () => {
+  const { buildLiveSlips, buildLivePlay, NBA_PLAY_TARGET } = await import('../worker/src/live-board.js');
+  const dec = (a) => (a > 0 ? 1 + a / 100 : 1 + 100 / -a);
+  const c = (bookId, player, point, price, cushion = 0.5, stat = 'points') => ({ bookId, book: bookId, player, team: 'NY', stat, label: 'Pts', point, price, decimal: dec(price), current: point - 2.5, pace: point * (1 + cushion), cushion, link: null });
+  const cands = [
+    c('draftkings', 'Jalen Brunson', 19.5, -260, 0.6), c('draftkings', 'Mikal Bridges', 12.5, -270, 0.5), c('draftkings', 'Josh Hart', 8.5, -150, 0.3),
+    // FanDuel has both players, Bridges a point lower (easier); Fanatics has Brunson two points higher only (harder); Caesars has one of the two.
+    c('fanduel', 'Jalen Brunson', 19.5, -280, 0.6), c('fanduel', 'Mikal Bridges', 11.5, -290, 0.6),
+    c('fanatics', 'Jalen Brunson', 21.5, -200, 0.4), c('fanatics', 'Mikal Bridges', 12.5, -250, 0.5),
+    c('williamhill_us', 'Jalen Brunson', 19.5, -250, 0.6),
+  ];
+  const slips = buildLiveSlips(cands, { league: 'nba' });
+  assert.deepEqual(slips.map((s) => [s.bookId, s.lead, s.legs.length, s.legs.map((l) => `${l.player} ${l.point}`).sort().join(' + ')]), [
+    ['draftkings', true, 2, 'Jalen Brunson 19.5 + Mikal Bridges 12.5'],
+    ['fanduel', false, 2, 'Jalen Brunson 19.5 + Mikal Bridges 11.5'],
+  ], 'one play: its best book first, the same two players at FanDuel; not at a book whose only number is harder, nor one missing a player');
+  assert.ok(slips[0].american < 0 && slips[0].american >= -135, `two short legs land near -110 (${slips[0].american})`);
+  assert.ok(Math.abs(slips[0].decimal - NBA_PLAY_TARGET) < 0.15);
+  assert.ok(slips.every((s) => s.shared.length === 0 && s.legs.every((l) => l.onSlips === 1)));
+  // The target is read in decimal odds, where -110 and +100 are neighbours: by the American number alone a slip at -105 read as two hundred points from +100.
+  const two = [c('draftkings', 'A', 9.5, -105, 0.5), c('draftkings', 'B', 9.5, -2000, 0.5), c('fanduel', 'A', 9.5, -300, 0.5), c('fanduel', 'B', 9.5, 280, 0.5)];
+  assert.equal(buildLivePlay(two, { legs: [2], targetDecimal: NBA_PLAY_TARGET }).bookId, 'draftkings');
+  assert.deepEqual(buildLiveSlips([c('draftkings', 'Jalen Brunson', 19.5, -260)], { league: 'nba' }), [], 'one leg is not a play');
+});
+
+test('the NBA: nothing before the second quarter, one play at a time that stays to the end, a second only a fifth of the game later on other players, and never a third', async () => {
+  const { NBA_BUILD_FROM, NBA_PLAYS_A_GAME, NBA_PLAY_GAP } = await import('../worker/src/live-board.js');
+  assert.deepEqual([NBA_BUILD_FROM, NBA_PLAYS_A_GAME, NBA_PLAY_GAP], [0.25, 2, 0.2]);
+  const m = new Map(); const env = { POTD_KV: { get: async (k) => m.get(k) ?? null, put: async (k, v) => { m.set(k, v); } } };
+  const game = { id: 'g-new', name: 'Boston Celtics at New York Knicks', date: new Date().toISOString() };
+  const NAMES = [['Jalen Brunson', 'NY'], ['Mikal Bridges', 'NY'], ['Jayson Tatum', 'BOS'], ['Derrick White', 'BOS'], ['Josh Hart', 'NY'], ['Jaylen Brown', 'BOS']];
+  const box = (pts) => NAMES.map(([name, team], i) => ({ id: String(i), name, team, stats: { points: String(pts[i]), fouls: '0' } }));
+  const lines = (...rows) => ({ bookmakers: ['draftkings', 'fanduel'].map((key) => ({ key, markets: [{ key: 'player_points_alternate', outcomes: rows.map(([name, point, price]) => ({ name: 'Over', description: name, point, price: key === 'fanduel' ? price - 10 : price })) }] })) });
+  const at = (period, clock, score = { NY: 48, BOS: 45 }) => ({ at: 1, state: 'in', period, clock, detail: `${clock} - ${period}`, score });
+  const full = lines(['Jalen Brunson', 19.5, -260], ['Mikal Bridges', 12.5, -270], ['Jayson Tatum', 19.5, -265], ['Derrick White', 12.5, -255], ['Josh Hart', 8.5, -262], ['Jaylen Brown', 16.5, -268]);
+  const T = 1_000_000;
+
+  // First quarter: nothing, however far ahead of pace anyone is.
+  assert.equal(await ensureLivePlays(env, game, full, { ...at(1, '2:00'), box: box([14, 9, 15, 9, 6, 13]) }, { league: 'nba', now: T }), null);
+  // Second quarter: one play, two legs, at both books.
+  const q2 = { ...at(2, '9:00'), box: box([17, 10, 17, 10, 6, 14]) };
+  const a = await ensureLivePlays(env, game, full, q2, { league: 'nba', now: T + 1 });
+  assert.deepEqual(a.slips.map((s) => [s.bookId, s.lead, s.legs.length, s.playId]), [['draftkings', true, 2, String(T + 1)], ['fanduel', false, 2, String(T + 1)]]);
+  const first = a.slips[0].legs.map((l) => l.player).sort();
+  assert.deepEqual(a.slips[1].legs.map((l) => l.player).sort(), first, 'the same play at the other book');
+  assert.ok(a.slips[0].legs.every((l) => l.postedAt === T + 1 && Number.isFinite(l.postedCurrent) && l.point - l.current <= 4));
+  // A minute later one of its players has left the board (the book pulled his line): the play stays as it is, and no other is made in its place.
+  const without = lines(...[['Jalen Brunson', 19.5, -260], ['Mikal Bridges', 12.5, -270], ['Jayson Tatum', 19.5, -265], ['Derrick White', 12.5, -255], ['Josh Hart', 8.5, -262], ['Jaylen Brown', 16.5, -268]].filter(([n]) => n !== first[0]));
+  const b = await ensureLivePlays(env, game, without, { ...at(2, '8:00'), box: box([17, 10, 17, 10, 6, 14]) }, { league: 'nba', now: T + 60e3 });
+  assert.deepEqual(b.slips.map((s) => [s.bookId, s.playId, s.postedAt, s.legs.map((l) => l.player).sort().join()]), a.slips.map((s) => [s.bookId, s.playId, T + 1, first.join()]), 'somebody has bet it: it is not swapped for another');
+  // Still inside a fifth of the game since it was made: no second play, though the other players are there to make one.
+  const c = await ensureLivePlays(env, game, full, { ...at(2, '3:00'), box: box([18, 11, 18, 11, 7, 15]) }, { league: 'nba', now: T + 2 * 60e3 });
+  assert.equal(new Set(c.slips.map((s) => s.playId)).size, 1);
+  // The third quarter: a second play, on players the first did not take.
+  const q3 = { ...at(3, '9:00', { NY: 70, BOS: 66 }), box: box([18, 11, 18, 11, 7, 15]) };
+  const d = await ensureLivePlays(env, game, full, q3, { league: 'nba', now: T + 3 * 60e3 });
+  const plays = [...new Set(d.slips.map((s) => s.playId))];
+  assert.equal(plays.length, 2);
+  const second = d.slips.filter((s) => s.playId === plays[1] && s.lead)[0].legs.map((l) => l.player).sort();
+  assert.ok(second.every((p) => !first.includes(p)), `other players: ${second.join()} after ${first.join()}`);
+  assert.deepEqual(d.slips.filter((s) => s.lead).map((s) => s.postedAt), [T + 1, T + 3 * 60e3]);
+  // And that is all for the game, however long it runs.
+  const e = await ensureLivePlays(env, game, full, { ...at(4, '9:00', { NY: 90, BOS: 86 }), box: box([18, 11, 18, 11, 7, 15]) }, { league: 'nba', now: T + 9 * 60e3 });
+  assert.equal(new Set(e.slips.map((s) => s.playId)).size, 2);
+  assert.equal(e.slips.length, d.slips.length);
+
+  // A game whose slips were made before this rule (a slip a book, three legs): they stay, and none is added.
+  const old = { id: 'g-old', name: game.name, date: game.date };
+  m.set('live:play:g-old', JSON.stringify({ builtAt: 1, slips: ['draftkings', 'fanduel', 'fanatics'].map((bookId, i) => ({ bookId, book: bookId, american: 170, decimal: 2.7, postedAt: 100 + i, legs: [{ bookId, player: 'Jalen Brunson', stat: 'points', point: 24.5, price: -200, decimal: 1.5, current: 10 }] })) }));
+  const kept = await ensureLivePlays(env, old, full, q3, { league: 'nba', now: T });
+  assert.deepEqual(kept.slips.map((s) => [s.bookId, s.postedAt, s.lead]), [['draftkings', 100, undefined], ['fanduel', 101, undefined], ['fanatics', 102, undefined]]);
+
+  // A side up eleven: its players are left out, and with too few left there is no play.
+  const blow = { id: 'g-lead', name: game.name, date: game.date };
+  const led = await ensureLivePlays(env, blow, lines(['Jalen Brunson', 19.5, -260], ['Mikal Bridges', 12.5, -270], ['Jayson Tatum', 19.5, -265]), { ...at(2, '9:00', { NY: 40, BOS: 29 }), box: box([17, 10, 17, 10, 6, 14]) }, { league: 'nba', now: T });
+  assert.equal(led, null, 'the Knicks lead by eleven: only Tatum is left, and one leg is not a play');
+});
+
+test('the channel is sent the board\'s marked play, once: the best book\'s version, then the next play\'s, never another book\'s copy', async () => {
+  const { syncBasketballDiscord, DISCORD_NBA_LEDGER_KEY } = await import('../worker/src/discord-nba.js');
+  const HOOK = 'https://discord.com/api/webhooks/423456789012345678/nbaDEF_ghi-jklMNOpqrSTUvwxYZ0123456789abcdefghijklmnopqrstuvwxyzABCDEF';
+  const store = new Map(); const env = { POTD_KV: { get: async (k) => store.get(k) ?? null, put: async (k, v) => { store.set(k, v); }, delete: async (k) => { store.delete(k); } } };
+  const calls = []; let n = 0;
+  const fetch = async (url, init) => { const form = typeof init.body !== 'string'; calls.push(JSON.parse(form ? init.body.get('payload_json') : init.body)); return { ok: true, status: 200, json: async () => ({ id: `90000000000000000${++n}` }) }; };
+  const NOW = Date.parse('2026-11-29T01:00:00Z');
+  const GAME = { id: '401', name: 'New York Knicks at Boston Celtics', league: 'nba', date: '2026-11-29T00:30:00Z' };
+  const leg = (player, stat = 'points') => ({ bookId: 'x', book: 'X', player, team: 'NY', stat, label: 'Pts', point: 9.5, price: -260, decimal: 1.38, current: 7, pace: 14, cushion: 0.4, link: null });
+  const slip = (bookId, book, lead, playId, players) => ({ bookId, book, lead, playId, american: -108, decimal: 1.92, postedAt: Number(playId), legs: players.map((p) => leg(p)) });
+  const run = (play) => syncBasketballDiscord(env, NOW, { deps: { fetch, games: async () => [GAME], play: async () => play, watch: async () => null, config: { hook: HOOK, playbook: null }, testId: '', render: async () => null } });
+  const one = [slip('draftkings', 'DraftKings', true, NOW - 60e3, ['Jalen Brunson', 'Mikal Bridges']), slip('fanduel', 'FanDuel', false, NOW - 60e3, ['Jalen Brunson', 'Mikal Bridges'])];
+  const play = (slips) => ({ espnEventId: '401', name: GAME.name, builtAt: NOW - 10e3, score: { NY: 54, BOS: 50 }, detail: '9:00 - 2nd Quarter', slips });
+  assert.equal((await run(play(one))).posted, 1);
+  assert.match(calls[0].content, /Jalen Brunson/);
+  assert.equal((await run(play(one))).posted, 0, 'the same play again, and FanDuel\'s copy of it, are not sent');
+  // The second play joins the record behind the first: its best book's version goes out, once.
+  const two = [...one, slip('fanatics', 'Fanatics', true, NOW - 5e3, ['Jayson Tatum', 'Derrick White']), slip('draftkings', 'DraftKings', false, NOW - 5e3, ['Jayson Tatum', 'Derrick White'])];
+  assert.equal((await run(play(two))).posted, 1);
+  assert.match(calls[1].content, /Jayson Tatum/);
+  assert.equal((await run(play(two))).posted, 0);
+  const posts = Object.values(JSON.parse(store.get(DISCORD_NBA_LEDGER_KEY)).posts).filter((e) => e.state === 'open').map((e) => [e.post.bookId, e.post.legs.length]);
+  assert.deepEqual(posts, [['draftkings', 2], ['fanatics', 2]]);
+  assert.equal(calls.length, 2);
 });
