@@ -196,7 +196,7 @@ export async function liveBookRedirect(env, id, bookId, { region = null, userAge
   const card = `${BOARD}${liveSlipHash(league, post.gameId, post)}`;
   const { payload, tick } = (await Promise.resolve().then(() => (deps.odds ? deps.odds(post.gameId) : gameOdds(env, post.gameId))).catch(() => null)) ?? {};
   if (!payload?.bookmakers || tick?.state !== 'in') return card;
-  const mine = slipBooks(payload, tick, league, post.legs).books.find((b) => b.bookId === bookId);
+  const mine = slipBooks(payload, tick, league, post.legs, { own: post.bookId }).books.find((b) => b.bookId === bookId);
   const raw = !mine ? null : mine.legs.length === 1 ? mine.legs[0].link : combinedSlipLink(bookId, mine.legs.map((l) => l.link));
   if (!raw || !/^https:\/\//.test(raw)) return card;
   let url = withState(raw, region);
@@ -410,7 +410,7 @@ export async function syncLeagueDiscord(env, now = Date.now(), league = 'nba', {
       if (fresh && chosen && !weatherHolds(chosen)) {
         // Every book's version of the play, from the game's last read of the odds (withBooks): listed on the post, a button each.
         const odds = await Promise.resolve().then(() => (deps.odds ? deps.odds(gid) : gameOdds(env, gid))).catch(() => null);
-        const post = odds?.payload?.bookmakers ? withBooks(chosen, slipBooks(odds.payload, odds.tick, league, chosen.legs)) : chosen;
+        const post = odds?.payload?.bookmakers ? withBooks(chosen, slipBooks(odds.payload, odds.tick, league, chosen.legs, { own: chosen.bookId })) : chosen;
         const card = slipMessage(post, { png: await picture(post), role: cfg.role, buttons: !ledger.noButtons });
         // Marked before it is sent: a run that dies mid-send does not send it again.
         ledger.posts[post.id] = { state: 'sending', at: now, post };

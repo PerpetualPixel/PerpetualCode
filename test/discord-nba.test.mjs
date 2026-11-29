@@ -611,3 +611,29 @@ test('the post lists every book under the best price, with a button a book throu
   const worker = fs.readFileSync(new URL('../worker/src/index.js', import.meta.url), 'utf8');
   assert.match(worker, /playId\.startsWith\('live:'\) \? await liveBookRedirect\(env, playId, go\[2\], who\)/, 'the /go route sends a live post\'s book here');
 });
+
+test('a price long out of date, or far out of line with every other book, is never offered as a book\'s price for a play', async () => {
+  const { slipBooks, OUT_OF_LINE, STALE_MS } = await import('../worker/src/live-board.js');
+  const base = BOOKS_ODDS.payload.bookmakers;
+  // Fanatics carried at +165 and +115 on two legs every other book has near -165 and -145 (2026-11-29: a "best price" of +470 on a -118 play).
+  const fanatics = { key: 'fanatics', markets: [{ key: 'player_rush_yds_alternate', outcomes: [o('Saquon Barkley', 79.5, 165, 'https://fanatics.example/1'), o('Javonte Williams', 49.5, 115, 'https://fanatics.example/2')] }] };
+  const withIt = { at: NOW - 40e3, bookmakers: [...base, fanatics] };
+  const a = slipBooks(withIt, BOOKS_ODDS.tick, 'nfl', GROUND.legs, { own: 'draftkings' });
+  assert.ok(!a.books.some((b) => b.bookId === 'fanatics'), 'it is not among the books that have the play');
+  assert.deepEqual(a.notUp.find((n) => n.bookId === 'fanatics'), { bookId: 'fanatics', book: 'Fanatics', missing: ['Saquon Barkley', 'Javonte Williams'], has: 0, why: 'stale' });
+  assert.equal(a.books[0].bookId, 'fanduel', 'and the best price is still a real one');
+  assert.ok(OUT_OF_LINE >= 0.1 && OUT_OF_LINE <= 0.15);
+  // The play's own book is never judged out of line: the slip was built on its price.
+  const own = slipBooks(withIt, BOOKS_ODDS.tick, 'nfl', GROUND.legs, { own: 'fanatics' });
+  assert.equal(own.books[0].bookId, 'fanatics');
+  // A book a little better than the rest is exactly what a slip is built on: it stays.
+  assert.ok(slipBooks(BOOKS_ODDS.payload, BOOKS_ODDS.tick, 'nfl', GROUND.legs).books.some((b) => b.bookId === 'fanduel'));
+  // A market the feed last updated long before the read is left out, whatever its price.
+  const stamp = (ms) => new Date(ms).toISOString();
+  const aged = { at: NOW, bookmakers: base.map((b) => ({ ...b, markets: b.markets.map((m) => ({ ...m, last_update: stamp(b.key === 'fanduel' ? NOW - STALE_MS - 60e3 : NOW - 30e3) })) })) };
+  const c = slipBooks(aged, BOOKS_ODDS.tick, 'nfl', GROUND.legs, { own: 'draftkings' });
+  assert.ok(!c.books.some((b) => b.bookId === 'fanduel'));
+  assert.equal(c.notUp.find((n) => n.bookId === 'fanduel').why, 'stale');
+  assert.equal(c.books[0].bookId, 'draftkings');
+  assert.ok(slipBooks(aged, BOOKS_ODDS.tick, 'nfl', GROUND.legs, { own: 'fanduel' }).books.some((b) => b.bookId === 'fanduel'), 'the play\'s own book is kept');
+});
