@@ -226,7 +226,9 @@ test('dayLabel reads the date in ET', () => {
 
 // --- the researched leans below the tours ---
 import { lowerCalls, lowerLegId, LOWER_UNITS } from '../worker/src/discord-pregame.js';
-import { mergeLower, lowerBoard, TENNIS_LOWER_KEY } from '../worker/src/tennis-lower.js';
+import { mergeLower, lowerBoard, TENNIS_LOWER_KEY, LOWER_RULE } from '../worker/src/tennis-lower.js';
+/** The rule with the missed price on (it is off in use since 2026-11-29): the card still has to say one right when it is turned back on. */
+const WITH_MISSED = { ...LOWER_RULE, edgeDog: 0.06 };
 
 const side = (name, over = {}) => ({ id: 1, name, c: 'ESP', rank: null, r: 1400, base: 1400, trend: 0, n: 12, last10: [7, 3], l5: 'WWLWW', month: [5, 2], sv: [6, 2], beat: [{ n: 'Good Win', rk: 250, day: '2026-11-20', sc: '6-3 6-4' }], lost: [{ n: 'Bad Loss', rk: null, day: '2026-11-10', sc: '6-4 6-4' }], here: { w: 2, n: 2, dropped: 0 }, week: 2, off: 1, level: 8, home: false, flags: [], ...over });
 const research = (a, b, pModel) => ({ v: 1, at: NINE_PM, depth: 'full', surface: 'clay', indoor: false, event: { name: 'M15 Monastir', country: 'TUN', tier: 0 }, a: side(a), b: side(b, { rank: 410, last10: [4, 6], l5: 'LWLLW', here: null, off: 3 }), h2h: null, adjust: [], pModel });
@@ -235,12 +237,14 @@ const listed = (id, a, b, ml, start = TIP) => ({ id, comp: 'ITF M15 Monastir TUN
 function lowerSet() {
   const reads = { 1: research('A One', 'B Two', 0.75), 2: research('C Three', 'D Four', 0.5), 3: research('E Five', 'F Six', 0.93), 4: research('G Seven', 'H Eight', 0.93), 5: research('I Nine', 'J Ten', 0.52), 6: research('K Eleven', 'L Twelve', 0.75) };
   const page = [listed('1', 'A One', 'B Two', [-150, 120]), listed('2', 'C Three', 'D Four', [240, -320]), listed('3', 'E Five', 'F Six', [-400, 280]), listed('4', 'G Seven', 'H Eight', [-400, 280]), listed('5', 'I Nine', 'J Ten', [-115, -115]), listed('6', 'K Eleven', 'L Twelve', [-150, 120], TIP + 24 * 3600e3), listed('7', 'No Read', 'At All', [-190, 145])];
-  const log = mergeLower(null, page, NINE_PM, null, reads);
-  return { log, reads, board: lowerBoard(log, NINE_PM, null, reads) };
+  const log = mergeLower(null, page, NINE_PM, null, reads, WITH_MISSED);
+  return { log, reads, page, board: lowerBoard(log, NINE_PM, null, reads, WITH_MISSED) };
 }
 
 test('the researched leans below the tours are calls: an edge or a missed price for half a unit, the short ones parlay pieces, never a pick\'em or a match with no read', () => {
-  const { board } = lowerSet();
+  const { board, log, reads } = lowerSet();
+  // Under the rule in use a missed price is no lean, so it is no call.
+  assert.deepEqual(lowerCalls(lowerBoard(log, NINE_PM, null, reads), { tomorrow: TOMORROW }).straights.map((c) => c.legs[0].short), ['A One ML']);
   const { straights, pieces } = lowerCalls(board, { tomorrow: TOMORROW });
   assert.deepEqual(straights.map((c) => [c.legs[0].short, c.american, c.units, c.legs[0].find, c.legs[0].matchId]), [['A One ML', -150, LOWER_UNITS, 'edge', 'lower:1'], ['C Three ML', 240, LOWER_UNITS, 'price', 'lower:2']]);
   assert.deepEqual(pieces.map((p) => [p.leg.short, p.leg.american]), [['E Five ML', -400], ['G Seven ML', -400]]);

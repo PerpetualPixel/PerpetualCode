@@ -166,7 +166,7 @@ test('a tick makes one call, writes its matches, and makes the ratings when a sp
 
 test('the forms of the call are tried in turn: a refusal or an empty answer moves to the next, and the one that sends matches is kept', async () => {
   forgetResearchTables();
-  const env = makeEnv();
+  const env = makeEnv({ TENNIS_RESEARCH_DAILY: '200' });
   // The source refuses a span of days, and sends nothing when asked for singles alone.
   const src = source({ refuse: (form) => (form.span ? 404 : false), pages: (job, form) => (form.filter ? [[]] : [[sent(1, job.cur, [1, 'Uno Alfa'], [2, 'Dos Beta'], '6-4 6-4')]]) });
   const tick = (i) => runResearchTick(env, NOW + i * 60e3, { deps: { fetchPage: src.fetchPage, noRest: true } });
@@ -206,7 +206,7 @@ test('rows the reader cannot read stop it; the day\'s calls are a cap; a failed 
   assert.match((await runResearchTick(env2, NOW + 6 * 60e3, { deps: { fetchPage: src.fetchPage, noRest: true } })).reason, /spent/);
   // The next day (Eastern) the count starts again.
   assert.equal((await runResearchTick(env2, NOW + 24 * 3600e3, { deps: { fetchPage: src.fetchPage, noRest: true } })).skipped, false);
-  assert.equal(RESEARCH_DAILY, 20);
+  assert.equal(RESEARCH_DAILY, 24);
 
   forgetResearchTables();
   const env3 = makeEnv();
@@ -232,7 +232,9 @@ test('the rule: a lean where the read beats the price for a player the research 
   // Near even by the research and by the price: a pick'em.
   assert.equal(edgeCall({ pModel: 0.53, market: { a: 0.52, b: 0.48 }, implied: imp(0.52), depth: 'full' }).reason, 'pickem');
   // The price has B a clear favourite and the research has it near even: the missed price is on A, the underdog.
-  const dog = edgeCall({ pModel: 0.5, market: { a: 0.3, b: 0.7 }, implied: imp(0.3), depth: 'full' });
+  // The missed price is off in use; with it on, this is one.
+  assert.equal(edgeCall({ pModel: 0.5, market: { a: 0.3, b: 0.7 }, implied: imp(0.3), depth: 'full' }).reason, 'pickem');
+  const dog = edgeCall({ pModel: 0.5, market: { a: 0.3, b: 0.7 }, implied: imp(0.3), depth: 'full' }, { ...LOWER_RULE, edgeDog: 0.06 });
   assert.deepEqual([dog.kind, dog.find, dog.side], ['lean', 'price', 'a']);
   // The research clear on the price's underdog.
   const flip = edgeCall({ pModel: 0.62, market: { a: 0.45, b: 0.55 }, implied: imp(0.45), depth: 'full' });
@@ -382,4 +384,49 @@ test('the board\'s matches are read from the database: once, again when the rati
   await env.POTD_KV.put(TENNIS_LOWER_KEY, JSON.stringify(log));
   assert.deepEqual(await runResearchReadsTick(env, NOW + 240e3, { deps: { noRest: true } }), { skipped: false, read: 0, kept: 1 });
   assert.equal((await runResearchReadsTick(env, NOW + 241e3)).reason, 'resting');
+});
+
+
+test('the walk back leaves the day\'s last calls for the day\'s own results and fixtures', async () => {
+  const { RESEARCH_RESERVE } = await import('../worker/src/tennis-research.js');
+  forgetResearchTables();
+  const env = makeEnv();
+  const src = source({ pages: (job) => (job.kind === 'fixtures' ? [[]] : [[sent(job.tour === 'atp' ? 1 : 2, job.to, [1, 'Uno Alfa'], [2, 'Dos Beta'], '6-4 6-4')]]) });
+  const tick = (ms) => runResearchTick(env, NOW + ms, { deps: { fetchPage: src.fetchPage, noRest: true } });
+  // The morning: the day's results and fixtures, then the walk back until twelve calls are left.
+  let last = null;
+  for (let i = 0; i < 40; i++) last = await tick(i * 60e3);
+  assert.equal(src.calls.length, RESEARCH_DAILY - RESEARCH_RESERVE, 'four for the day itself, eight weeks back, and it stops');
+  assert.match(last.reason, /kept for today's results and fixtures/);
+  assert.deepEqual(src.calls.map((c) => c.job.kind).slice(0, 5), ['fresh', 'fresh', 'fixtures', 'fixtures', 'back']);
+  // Eight hours on the day's results are due again, and there are calls for them; at 18:00 UTC tomorrow's fixtures too.
+  const later = await tick(8.5 * 3600e3);
+  assert.deepEqual([later.skipped, later.kind], [false, 'fresh']);
+  await tick(8.5 * 3600e3 + 60e3);
+  const eve = await tick(Date.parse('2026-11-29T18:05:00Z') - NOW);
+  assert.deepEqual([eve.kind, eve.day], ['fixtures', '2026-11-30']);
+  // The walk back still waits.
+  await tick(Date.parse('2026-11-29T18:06:00Z') - NOW);
+  assert.match((await tick(Date.parse('2026-11-29T18:07:00Z') - NOW)).reason, /kept for today/);
+});
+
+test('a match takes its tournament from the fixtures or the book\'s name for it, never from where both players have just been', async () => {
+  const { buildResearchReads, getResearchReads, rebuildRatings, RESEARCH_STATE_KEY: STATE, RESEARCH_FIXTURES_KEY: FX } = await import('../worker/src/tennis-research.js');
+  forgetResearchTables();
+  const env = makeEnv();
+  // Both players were at San Salvador until yesterday; today they meet in qualifying at Bogota, which has no result yet.
+  const rows = [];
+  for (let i = 0; i < 9; i++) for (const [id, name] of [[1, 'Blaise Bicknell'], [2, 'Samuel Heredia']]) rows.push({ id: `atp:${id}-${i}`, tour: 'atp', day: addDays('2026-11-28', -i), tid: 22322, tname: 'San Salvador Challenger', tier: 1, court: 1, courtName: 'Hard', country: 'ESA', round: 5, wId: id, wName: name, wC: 'CAN', lId: 100 * id + i, lName: `Opp ${id}${i}`, lC: 'USA', score: '6-3 6-3' });
+  await storeMatches(env, rows);
+  await rebuildRatings(env, NOW - 60e3, 180);
+  await env.POTD_KV.put(STATE, JSON.stringify({ v: 2, ratedAt: NOW - 60e3 }));
+  const log = { matches: { m1: { id: 'm1', comp: 'Bogota Challenger 2026', tour: 'atp', a: 'Blaise Bicknell', b: 'Samuel Heredia', start: NOW + 3 * 3600e3 } } };
+  await buildResearchReads(env, log, NOW);
+  let read = (await getResearchReads(env)).reads.m1;
+  assert.deepEqual([read.depth, read.event, read.surface], ['full', null, null], 'no tournament is said rather than last week\'s');
+  // Another pair's fixture names the Bogota event: the book's name finds it, with its court and country.
+  await env.POTD_KV.put(FX, JSON.stringify({ at: NOW, rows: { [fixtureKey('atp', 50, 51)]: [22400, 'Bogota Challenger', 2, 'Clay', 'COL', 1, '2026-11-29'] } }));
+  await buildResearchReads(env, log, NOW, { force: true });
+  read = (await getResearchReads(env)).reads.m1;
+  assert.deepEqual([read.event, read.surface], [{ name: 'Bogota Challenger', country: 'COL', tier: 1 }, 'clay']);
 });

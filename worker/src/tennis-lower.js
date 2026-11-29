@@ -107,8 +107,19 @@ export const LOWER_RANK_PRIOR = 10;
  * results table cannot (an injury, a player back from a long break).
  * The numbers are tested against the results on file and the prices the
  * source kept with them (tennis-research.js backtest).
+ *
+ * The missed price is off (`edgeDog: null`) since 2026-11-29. The first
+ * test with weight behind it (1,855 matches, 22 October to 28 November)
+ * had them losing however the rule was cut: 3 of 15 as the rule stood
+ * (5.7 units down), 34 of 121 with the research weighted more (15.7
+ * down), 28 of 177 with no limit on how far apart (36.8 down). The
+ * edges in the same test went 19 of 35, 5.9 units up: too few to call,
+ * and the right way round. A missed price by this research is the price
+ * being right. The back-test still runs the rule with them
+ * (`with missed prices`), so it can be seen if that changes with more
+ * on file.
  */
-export const LOWER_RULE = { weight: { full: 0.5, partial: 0.3 }, pickem: 0.57, edge: 0.03, edgeDog: 0.06, dogFloor: 0.42, apart: 0.25 };
+export const LOWER_RULE = { weight: { full: 0.5, partial: 0.3 }, pickem: 0.57, edge: 0.03, edgeDog: null, dogFloor: 0.42, apart: 0.25 };
 
 /**
  * The rule on one match: `pModel` is player A's share by the research,
@@ -128,7 +139,7 @@ export function edgeCall({ pModel, market, implied, depth }, rule = LOWER_RULE) 
   const fav = pModel >= 0.5 ? a : b;
   if (Math.abs(pModel - market.a) > rule.apart) return { kind: 'none', reason: 'apart', ...fav };
   if (best.model >= rule.pickem && best.edge >= rule.edge) return { kind: 'lean', find: 'edge', ...best };
-  if (best.model >= rule.dogFloor && best.model < rule.pickem && best.edge >= rule.edgeDog) return { kind: 'lean', find: 'price', ...best };
+  if (rule.edgeDog != null && best.model >= rule.dogFloor && best.model < rule.pickem && best.edge >= rule.edgeDog) return { kind: 'lean', find: 'price', ...best };
   return { kind: 'none', reason: fav.model < rule.pickem ? 'pickem' : 'priced', ...fav };
 }
 
@@ -199,7 +210,7 @@ export function researchWhy(m, read) {
  * never a lean: with nothing set against it, it is the book's own
  * favourite.
  */
-export function lowerCall(m, ranks = null, read = null) {
+export function lowerCall(m, ranks = null, read = null, rule = LOWER_RULE) {
   const list = ranks?.[m?.tour] ?? null;
   const ranked = { a: rankOf(list, m?.a), b: rankOf(list, m?.b) };
   const researched = Boolean(read && (read.depth === 'full' || read.depth === 'partial') && Number.isFinite(read.pModel));
@@ -221,12 +232,12 @@ export function lowerCall(m, ranks = null, read = null) {
     return { kind: 'none', reason: 'unread', text, ...facts, why: [...dive, priceLine, 'With nothing to set against it a price is only the book\'s own favourite: no lean'] };
   }
   const implied = { a: 1 / decimalOf(m.ml.a), b: 1 / decimalOf(m.ml.b) };
-  const c = edgeCall({ pModel: read.pModel, market: { a: now.a, b: now.b }, implied, depth: read.depth });
+  const c = edgeCall({ pModel: read.pModel, market: { a: now.a, b: now.b }, implied, depth: read.depth }, rule);
   const side = c.side; const other = side === 'a' ? 'b' : 'a';
   const name = m[side]; const opponent = m[other]; const american = m.ml[side];
   const moved = movedFor(side);
   const facts = { side, name, opponent, share: round3(c.share), market: round3(c.market), model: round3(c.model), implied: round3(c.implied), edge: round3(c.edge), basis, depth: read.depth, moved, ranks: ranked };
-  const weight = Math.round((LOWER_RULE.weight[read.depth] ?? 0) * 100);
+  const weight = Math.round((rule.weight[read.depth] ?? 0) * 100);
   const room = Math.round(Math.abs(c.edge) * 100);
   const readLine = `The read (${weight}% research, ${100 - weight}% price${read.depth === 'partial' ? ': few matches on file, so the research counts for less' : ''}): ${name} ${pct(c.share)}. ${signed(american)} asks for ${pct(c.implied)}, ${c.edge >= 0 ? `${plural(room, 'point')} of room` : `${plural(room, 'point')} more than the read gives`}`;
   const none = (reason, text, extra = []) => ({ kind: 'none', reason, text, ...facts, why: [...dive, priceLine, readLine, ...extra] });
@@ -308,7 +319,7 @@ const emptyTally = () => ({ straight: { wins: 0, losses: 0, units: 0 }, parlay: 
  * tallied on their own (`research`, and the missed prices among them
  * again under `missed`): the older tallies are the leans off the price.
  */
-export function mergeLower(log, board, now = Date.now(), ranks = null, reads = null) {
+export function mergeLower(log, board, now = Date.now(), ranks = null, reads = null, rule = LOWER_RULE) {
   const matches = { ...(log?.matches ?? {}) };
   const tally = { ...emptyTally(), ...(log?.tally ?? {}) };
   for (const k of ['straight', 'parlay', 'short', 'value', 'research', 'missed']) tally[k] = { ...emptyTally()[k], ...tally[k] };
@@ -323,7 +334,7 @@ export function mergeLower(log, board, now = Date.now(), ranks = null, reads = n
     const ml = e.ml && Number.isFinite(e.ml.a) && Number.isFinite(e.ml.b) ? e.ml : prev?.ml ?? null;
     const open = prev?.open ?? (ml ? { a: ml.a, b: ml.b } : null);
     const m = { ...base, ml, open };
-    const call = lowerCall(m, ranks, reads?.[e.id] ?? null);
+    const call = lowerCall(m, ranks, reads?.[e.id] ?? null, rule);
     m.call = call.kind === 'lean' ? { kind: 'lean', side: call.side, how: call.how, american: call.american, basis: call.basis, find: call.find ?? null, ...(call.value ? { value: true } : {}) } : { kind: 'none', reason: call.reason };
     matches[e.id] = m;
   }
@@ -356,11 +367,11 @@ const winsHere = (name, m, all) => { const k = nameKey(name); return all.filter(
  * its call, the soonest first; the leans' tally; and the leans graded in
  * the last few days. {at, matches, tally, recent}.
  */
-export function lowerBoard(log, now = Date.now(), ranks = null, reads = null) {
+export function lowerBoard(log, now = Date.now(), ranks = null, reads = null, rule = LOWER_RULE) {
   const all = Object.values(log?.matches ?? {});
   const matches = all.filter((m) => !m.live && !m.result && m.start > now).sort((x, y) => x.start - y.start || String(x.comp).localeCompare(String(y.comp)) || String(x.a).localeCompare(String(y.a))).map((m) => {
     const read = reads?.[m.id] ?? null;
-    const call = lowerCall(m, ranks, read);
+    const call = lowerCall(m, ranks, read, rule);
     // The week so far is in the research's own lines; a match with no read still says it from the draw.
     const run = { a: winsHere(m.a, m, all), b: winsHere(m.b, m, all) };
     if (!read?.a && (run.a || run.b)) call.why.unshift(`Here this week: ${m.a} ${run.a} win${run.a === 1 ? '' : 's'}, ${m.b} ${run.b}`);

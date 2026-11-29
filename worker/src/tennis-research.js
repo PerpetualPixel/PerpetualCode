@@ -50,7 +50,13 @@ export const RESEARCH_BACKTEST_KEY = 'tennis:research:backtest';
 export const RESEARCH_FIXTURES_KEY = 'tennis:research:fixtures';
 const HOST = 'tennis-api-atp-wta-itf.p.rapidapi.com';
 /** The free plan's share of the source's 50 calls a day: the live scores take 10, the grading a handful, the rankings a few on a Monday. */
-export const RESEARCH_DAILY = 20;
+export const RESEARCH_DAILY = 24;
+/**
+ * The calls of the day the walk back may not take: they are for the day's own results (three reads a tour) and its
+ * fixtures (two a tour). On the first full day the walk back spent all twenty calls in the first twenty-five minutes
+ * after midnight Eastern, and nothing was left to read that day's results or the evening's fixtures with.
+ */
+export const RESEARCH_RESERVE = 12;
 /** How far back the results are kept. */
 export const RESEARCH_DAYS = 180;
 export const RESEARCH_PAGE = 500;
@@ -455,7 +461,7 @@ export const BACKTEST_RULES = {
   'edge 0.02': { ...LOWER_RULE, edge: 0.02 },
   'edge 0.05': { ...LOWER_RULE, edge: 0.05, edgeDog: 0.08 },
   'edge 0.08': { ...LOWER_RULE, edge: 0.08, edgeDog: 0.1 },
-  'no missed prices': { ...LOWER_RULE, edgeDog: 9 },
+  'with missed prices': { ...LOWER_RULE, edgeDog: 0.06 },
   'full reads only': { ...LOWER_RULE, weight: { full: 0.5 } },
   'no limit apart': { ...LOWER_RULE, apart: 9 },
 };
@@ -556,6 +562,8 @@ export async function runResearchTick(env, now = Date.now(), { deps = {} } = {})
   const job = state.job ?? nextJob(state, now, days);
   if (!job) return rest(now + 10 * 60e3, 'everything is on file');
   if (calls >= daily) return rest(now + 10 * 60e3, 'the day\'s calls are spent');
+  // The walk back stops short of the day's last calls: those are for the day's own results and fixtures (RESEARCH_RESERVE).
+  if (job.kind === 'back' && calls >= daily - Math.min(RESEARCH_RESERVE, daily / 2)) return rest(now + 10 * 60e3, 'the rest of the day\'s calls are kept for today\'s results and fixtures');
   const key = (env.RAPIDAPI_TENNIS_KEY ?? '').trim();
   if (!key && !deps.fetchPage) return rest(now + 30 * 60e3, 'no key');
   if (job.kind === 'fixtures') return fixturesStep(env, state, job, { now, day, calls, key, deps, rest });
@@ -808,6 +816,10 @@ export async function buildResearchReads(env, log, now = Date.now(), { force = f
   const ranks = await getLowerRanks(env).catch(() => null);
   const events = (await env.DB.prepare('SELECT tour, tid, tname, MAX(court) AS court, MAX(court_name) AS court_name, MAX(country) AS country, MAX(tier) AS tier, MAX(day) AS last FROM tennis_matches WHERE day >= ? AND tid IS NOT NULL GROUP BY tour, tid, tname').bind(dayStr(now - 9 * 864e5)).all()).results ?? [];
   const fixtures = (await getResearchFixtures(env))?.rows ?? {};
+  // The tournaments the fixtures name are events too: one that starts this week has no result yet, and its name is all there is to find it by.
+  const listed = new Map(events.map((e) => [`${e.tour}:${e.tid}`, e]));
+  for (const [k, f] of Object.entries(fixtures)) { const tour = k.split(':')[0]; if (f[0] != null && !listed.has(`${tour}:${f[0]}`)) listed.set(`${tour}:${f[0]}`, eventOfFixture(tour, f)); }
+  const known = [...listed.values()];
   const history = env.DB.prepare(`SELECT id, day, tid, tname, tier, court, court_name, round, w_id, w_name, w_c, l_id, l_name, l_c, score, kind FROM tennis_matches WHERE tour = ? AND (w_id = ? OR l_id = ?) ORDER BY day DESC LIMIT ${HISTORY_ROWS}`);
   for (let i = 0; i < due.length; i += 20) {
     const chunk = due.slice(i, i + 20).map((m) => { const tour = m.tour ?? lowerTour(m.comp); return { m, tour, a: findPlayer(ratings, tour, m.a), b: findPlayer(ratings, tour, m.b) }; });
@@ -816,11 +828,10 @@ export async function buildResearchReads(env, log, now = Date.now(), { force = f
     const rowsFor = new Map(asks.map(({ p }, k) => [p.key, got[k]?.results ?? []]));
     for (const x of chunk) {
       const rowsA = x.a ? rowsFor.get(x.a.key) : []; const rowsB = x.b ? rowsFor.get(x.b.key) : [];
-      // The event: the one the source's own fixture puts the two players in; else the one the book's name for it fits; else the one
-      // both have played in within the last three days (an event still going on, not last week's).
-      const lately = (rows) => new Set((rows ?? []).filter((r) => r.day >= dayStr(now - 3 * 864e5) && r.tid != null).map((r) => r.tid));
-      const la = lately(rowsA); const shared = [...lately(rowsB)].filter((t) => la.has(t));
-      const event = (x.a && x.b ? eventOfFixture(x.tour, fixtures[fixtureKey(x.tour, x.a.id, x.b.id)]) : null) ?? eventFor(x.m.comp, x.tour, events) ?? (shared.length === 1 ? events.find((e) => e.tour === x.tour && e.tid === shared[0]) ?? null : null);
+      // The event: the one the source's own fixture puts the two players in; else the one the book's name for it fits, among this week's
+      // results and the fixtures' tournaments. Never the one both players have just been in: on a Sunday that is last week's, in another
+      // country (2026-11-29: a Bogota qualifier read as "San Salvador Challenger (ESA), hard"). No event is said as none.
+      const event = (x.a && x.b ? eventOfFixture(x.tour, fixtures[fixtureKey(x.tour, x.a.id, x.b.id)]) : null) ?? eventFor(x.m.comp, x.tour, known);
       reads[x.m.id] = matchRead(x.m, {
         playerA: x.a, playerB: x.b, rowsA, rowsB, event, now,
         rankOfName: (name) => rankOf(ranks?.[x.tour] ?? null, name),
