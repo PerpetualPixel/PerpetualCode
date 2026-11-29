@@ -430,7 +430,68 @@ export function liveCandidates(payload, tick, league = 'nfl', { weather = null }
   return out.sort((x, y) => y.cushion - x.cushion || y.price - x.price);
 }
 /** The candidates a slip may be built from: all of them, but in the NFL only a leg priced out of line with the other books (NFL_MARKET_EDGE). */
-export const slipCandidates = (candidates, league = 'nfl') => (league === 'nfl' ? (candidates ?? []).filter((c) => Number.isFinite(c.marketEdge) && c.marketEdge >= NFL_MARKET_EDGE - 1e-9) : (candidates ?? []));
+export function slipCandidates(candidates, league = 'nfl', tick = null) {
+  if (league === 'nfl') return (candidates ?? []).filter((c) => Number.isFinite(c.marketEdge) && c.marketEdge >= NFL_MARKET_EDGE - 1e-9);
+  if (league === 'nba') return (candidates ?? []).filter((c) => nbaNeed(c) <= NBA_MAX_NEED && !((teamLead(tick, c.team) ?? 0) >= NBA_LEAD_SITS));
+  return candidates ?? [];
+}
+
+/**
+ * The NBA's live plays, rebuilt (2026-11-29, the owner, of a 14-30 night:
+ * "it seems like it's taking almost a high risk approach instead of like a
+ * bank roll building approach ... use your research and results feedback
+ * to reevaluate when and how the live parlays are made. return more
+ * winnable and profitable live parlays").
+ *
+ * The record: every play posted to the NBA channel from 11-25 to 11-28,
+ * 128 three-leg slips, 43 won (34%, where their prices asked for 37%),
+ * 10.1 units down, six plays a game, 81 units staked in one night. The
+ * 341 distinct legs hit 70% where their prices said 72%: with no edge in
+ * the legs, each leg added multiplied the book's cut (the same legs lost
+ * 2% alone, 5% in pairs, 8% in threes). What told the legs apart:
+ *
+ *   When     Slips posted in the first quarter went 18 of 55, 7.3 units
+ *            down, and from the second quarter on 24 of 68, under a unit
+ *            down. They were built from 3% of the game on: a pace read off
+ *            ninety seconds is one early basket.
+ *   Reach    A leg needing five to nine more hit 50% from the second
+ *            quarter on (24 legs, priced as 73%); one needing four or
+ *            fewer hit 75% (137, priced as 71%).
+ *   The lead A leg on a player whose team led by eleven or more hit 45%
+ *            (22, priced as 71%): a side that far up rests him.
+ *
+ * From the second quarter on, legs within four of their number on a side
+ * not up eleven hit 78% (121, priced as 71%), and as two-leg slips went 29
+ * of 51. Four days is a small record, and these rules are drawn from it:
+ * what they do next is the thing to watch.
+ *
+ * 1. Nothing before the second quarter (NBA_BUILD_FROM).
+ * 2. Two legs, not three (SLIP_LEGS): the cut is multiplied twice.
+ * 3. A leg within reach: he needs four or fewer more (NBA_MAX_NEED).
+ * 4. No leg on a player whose team leads by eleven or more (NBA_LEAD_SITS).
+ * 5. One play a game at a time, the same play at every book that has it,
+ *    two a game at most and a fifth of the game apart (NBA_PLAYS_A_GAME,
+ *    NBA_PLAY_GAP). A play once made stays to the end of the game: it is
+ *    somebody's bet. The books' slips were six different bets a game, each
+ *    replaced with another whenever a leg left the board.
+ */
+export const SLIP_LEGS = { nfl: [2], nba: [2] };
+export const NBA_BUILD_FROM = 0.25;
+export const NBA_MAX_NEED = 4;
+export const NBA_LEAD_SITS = 11;
+export const NBA_PLAYS_A_GAME = 2;
+export const NBA_PLAY_GAP = 0.2;
+/** What a two-leg NBA play is aimed at: about -110, two legs from the short, steady end of the range. Measured in decimal odds, where -110 and +100 are neighbours. */
+export const NBA_PLAY_TARGET = 1.91;
+/** How many more the player needs to clear the number: 3.5 on one is three more. */
+export const nbaNeed = (c) => Math.ceil(Number(c.point) - (Number(c.current) || 0));
+/** A team's lead on the scoreboard (negative when behind), or null when the score does not name it. */
+export function teamLead(tick, team) {
+  const score = tick?.score ?? {};
+  const mine = Number(score[team]);
+  const others = Object.entries(score).filter(([k]) => k !== team).map(([, v]) => Number(v));
+  return Number.isFinite(mine) && others.length === 1 && Number.isFinite(others[0]) ? mine - others[0] : null;
+}
 
 /**
  * Who to watch: the players with the most projected output per stat,
@@ -470,7 +531,7 @@ export function whoToWatch(tick, candidates, league = 'nfl', { weather = null, l
  * player offers every number of his that clears; the search picks the
  * numbers that make the price, with a nod to cushion.
  */
-export function buildLivePlay(candidates, { legs = [3, 4, 5], books = null } = {}) {
+export function buildLivePlay(candidates, { legs = [3, 4, 5], books = null, targetDecimal = null } = {}) {
   const byBook = new Map();
   for (const c of candidates) {
     if (books && !books.includes(c.bookId)) continue;
@@ -492,7 +553,8 @@ export function buildLivePlay(candidates, { legs = [3, 4, 5], books = null } = {
         if (chosen.length === n) {
           const dec = chosen.reduce((d, l) => d * l.decimal, 1); const am = toAmerican(dec);
           if (!inRange(am, PLAY_PRICE)) return;
-          const score = Math.abs(am - PLAY_TARGET) - chosen.reduce((s, l) => s + l.cushion, 0) * 10;
+          // How far the price is from the target, less the cushion. With a decimal target the distance is in decimal odds (a hundredth a point).
+          const score = (targetDecimal ? Math.abs(dec - targetDecimal) * 100 : Math.abs(am - PLAY_TARGET)) - chosen.reduce((s, l) => s + l.cushion, 0) * 10;
           if (!best || score < best.score) best = { bookId, book: chosen[0].book, legs: chosen, decimal: Math.round(dec * 10000) / 10000, american: am, score };
           return;
         }
@@ -512,9 +574,28 @@ export function buildLivePlay(candidates, { legs = [3, 4, 5], books = null } = {
  * is counted on each leg (onSlips) so the card can say so.
  */
 export function buildLiveSlips(candidates, { league = null } = {}) {
-  // An NFL slip is two legs (NFL_SLIP_LEGS); every other league's is three to five.
-  const legs = league === 'nfl' ? NFL_SLIP_LEGS : undefined;
+  // An NFL or NBA slip is two legs (SLIP_LEGS); every other league's is three to five.
+  const legs = SLIP_LEGS[league] ?? undefined;
   const books = [...new Set(candidates.map((c) => c.bookId))];
+  if (league === 'nba') {
+    // The NBA: one play, the best any book makes, and the same play at every other book that has both its players
+    // (the same number, else the book's nearest easier one; never a harder number than the play's).
+    const best = buildLivePlay(candidates, { legs, targetDecimal: NBA_PLAY_TARGET });
+    if (!best) return [];
+    const out = [{ ...best, lead: true }];
+    for (const bookId of books) {
+      if (bookId === best.bookId) continue;
+      const mine = best.legs.map((w) => {
+        const at = candidates.filter((c) => c.bookId === bookId && c.player === w.player && c.stat === w.stat);
+        return at.find((c) => c.point === w.point) ?? at.filter((c) => c.point < w.point).sort((x, y) => y.point - x.point)[0] ?? null;
+      });
+      if (mine.some((l) => !l)) continue;
+      const dec = mine.reduce((d, l) => d * l.decimal, 1); const am = toAmerican(dec);
+      if (!inRange(am, PLAY_PRICE)) continue;
+      out.push({ bookId, book: mine[0].book, legs: mine, decimal: Math.round(dec * 10000) / 10000, american: am, score: best.score, lead: false });
+    }
+    return out.map((s) => ({ ...s, legs: s.legs.map((l) => ({ ...l, onSlips: 1 })), shared: [] }));
+  }
   const slips = books.map((b) => buildLivePlay(candidates, { books: [b], legs })).filter(Boolean).sort((x, y) => x.score - y.score);
   if (!slips.length) return [];
   const core = new Set(slips[0].legs.map((l) => l.player));
@@ -640,9 +721,10 @@ export async function ensureLivePlays(env, game, payload, tick, { league = 'nfl'
   const raw = await env.POTD_KV.get(key).catch(() => null);
   const stored = raw ? JSON.parse(raw) : null;
   const elapsed = elapsedFraction(tick, league);
-  if (!tick || tick.state !== 'in' || elapsed < BUILD_FROM || elapsed > BUILD_UNTIL || !payload) return stored;
+  if (!tick || tick.state !== 'in' || elapsed < (league === 'nba' ? NBA_BUILD_FROM : BUILD_FROM) || elapsed > BUILD_UNTIL || !payload) return stored;
   if (blowoutRisk(tick, league)?.blowout) return stored; // no live bets on a blowout: the starters may sit (the board withholds what stands)
   const candidates = liveCandidates(payload, tick, league, { weather });
+  if (league === 'nba') return ensureNbaPlays(env, game, stored, candidates, tick, { now, elapsed });
   // A slip is built from the legs it may take (in the NFL, the ones priced out of line with the other books); one already posted
   // stands while its legs are still reachable, whatever the other books have done to the price since.
   // And only from players not already taken on that stat in this game (takenLegs): no second call on the same player for more.
@@ -658,6 +740,48 @@ export async function ensureLivePlays(env, game, payload, tick, { league = 'nfl'
     taken: [...takenLegs({ taken: [...taken.values()], slips }).values()],
   };
   await env.POTD_KV.put(key, JSON.stringify(record), { expirationTtl: 3 * 86400 }).catch(() => {});
+  return record;
+}
+
+/**
+ * The NBA's plays for a game (the five rules above slipCandidates' NBA note). Every play made stays in the record to
+ * the end of the game, each book's version of it with its prices and paces following the board while the line is
+ * still up. A new play is made when the game has had fewer than NBA_PLAYS_A_GAME and the last was made at least
+ * NBA_PLAY_GAP of the game ago, from players not yet taken on that stat, and is stamped with the moment (`playId`),
+ * its best book's version marked `lead`: that one is the play the channel is sent.
+ */
+async function ensureNbaPlays(env, game, stored, candidates, tick, { now, elapsed }) {
+  const board = new Map((candidates ?? []).map((c) => [legKey(c), c]));
+  const kept = (stored?.slips ?? []).map((slip) => {
+    const legs = slip.legs.map((l) => {
+      const c = board.get(legKey(l));
+      const stamped = { ...l, postedAt: l.postedAt ?? slip.postedAt ?? now, postedCurrent: l.postedCurrent ?? l.current, postedPrice: l.postedPrice ?? l.price };
+      return c ? { ...stamped, price: c.price, decimal: c.decimal, pace: c.pace, cushion: c.cushion, current: c.current, link: c.link ?? l.link ?? null } : stamped;
+    });
+    const dec = legs.reduce((d, l) => d * (Number(l.decimal) || 1), 1);
+    return { ...slip, legs, decimal: Math.round(dec * 10000) / 10000, american: toAmerican(dec), postedAt: slip.postedAt ?? now, postedAmerican: slip.postedAmerican ?? slip.american };
+  });
+  // The plays so far: one per stamp. A game's slips from before this rule (a slip a book, each with its own stamp) count one each, so no more are added to them.
+  const made = new Set(kept.map((s) => s.playId ?? `${s.bookId}:${s.postedAt}`)).size;
+  const since = Number.isFinite(stored?.lastPlayElapsed) ? elapsed - stored.lastPlayElapsed : Infinity;
+  const taken = takenLegs(stored);
+  let fresh = [];
+  if (made < NBA_PLAYS_A_GAME && (made === 0 || since >= NBA_PLAY_GAP - 1e-9)) {
+    const open = candidates.filter((c) => !taken.has(takenKey(c)));
+    fresh = buildLiveSlips(slipCandidates(open, 'nba', tick), { league: 'nba' }).map((s) => ({
+      ...s, playId: String(now), postedAt: now, postedAmerican: s.american,
+      legs: s.legs.map((l) => ({ ...l, postedAt: now, postedCurrent: l.current, postedPrice: l.price })),
+    }));
+  }
+  const slips = [...kept, ...fresh];
+  if (!slips.length) return stored;
+  const record = {
+    espnEventId: game.id, name: game.name, builtAt: now, firstBuiltAt: stored?.firstBuiltAt ?? now, builds: (stored?.builds ?? 0) + 1,
+    score: tick.score ?? null, detail: tick.detail ?? null, period: tick.period ?? null, clock: tick.clock ?? null, elapsed, slips,
+    lastPlayElapsed: fresh.length ? elapsed : stored?.lastPlayElapsed ?? null,
+    taken: [...takenLegs({ taken: [...taken.values()], slips }).values()],
+  };
+  await env.POTD_KV.put(livePlayKey(game.id), JSON.stringify(record), { expirationTtl: 3 * 86400 }).catch(() => {});
   return record;
 }
 
