@@ -12937,7 +12937,7 @@ function liveBuilderPanel(view, book, { loading = false } = {}) {
     <div class="lb-panel-body">
       <div class="lb-panel-list">
         <p class="lb-kicker">Your custom live parlay</p>
-        <p class="lb-count">${n} leg${n === 1 ? '' : 's'} selected${gone && !loading ? ` · ${gone} no longer offered` : ''}${view.chosen.length ? ' · <button type="button" class="link-button" data-lb-clear>Clear</button>' : ''}</p>
+        <p class="lb-count"><span>${n} leg${n === 1 ? '' : 's'} selected${gone && !loading ? ` · ${gone} no longer offered` : ''}</span>${view.chosen.length ? '<button type="button" class="lb-clear" data-lb-clear title="Untick every selected line">Clear all</button>' : ''}</p>
         ${list}
         <div class="lb-odds"><span>${n === 1 ? 'Odds' : 'Estimated odds'}</span><b>${price ? esc(price) : '–'}</b></div>
         ${view.sameGame && book !== 'prizepicks' ? `<p class="row-sub lb-hint">Two of these are from one game: ${esc(name)} sets a same-game price of its own on the slip.</p>` : ''}
@@ -12967,10 +12967,14 @@ function renderLiveBuilder(all) {
     : rows.length ? `${shown.map((r) => liveBuilderRow(r, book)).join('')}${more > 0 ? `<button type="button" class="lb-more" data-lb-more>Show all ${rows.length} legs</button>` : ''}`
       : `<p class="empty">${!leagues.length ? 'Turn a league on above to see its legs.' : inPlay ? `${esc(name)} has no live player line up right now. The board re-reads every minute.` : 'No game in play right now. Legs show here once a game is under way.'}</p>`;
   const sorter = `<label class="lb-sort"><span>Sort</span><select data-lb-sort aria-label="Sort the legs">${BOARD_SORTS.map(([k, label]) => `<option value="${esc(k)}" ${k === liveBuilder.sort ? 'selected' : ''}>${esc(label)}</option>`).join('')}</select></label>`;
+  // One button unticks every line (2026-11-29, the owner: "create a clear button to clear all selected lines"). It sits over the board,
+  // where the ticks are made, as well as on the ticket: on a phone the ticket is a drawer that is shut most of the time.
+  const picked = view.chosen.length;
+  const clearer = `<button type="button" class="lb-clear" data-lb-clear data-lb-clear-board title="Untick every selected line" ${picked ? '' : 'hidden'}>${esc(liveBuilderClearLabel(picked))}</button>`;
   // The minute's re-read redraws the tab under a reader who is part-way down the board: the page stays where it was.
   const scrollY = window.scrollY;
   el.liveBody.innerHTML = `${head}<div class="lb-wrap"><div class="lb">
-    <section class="lb-board" aria-label="Live props board"><div class="lb-board-head"><span>Live props board · every line ${esc(name)} has up</span><b>${board ? `${rows.length} live leg${rows.length === 1 ? '' : 's'} available` : ''}</b>${board && rows.length > 1 ? sorter : ''}</div>${list}</section>
+    <section class="lb-board" aria-label="Live props board"><div class="lb-board-head"><span>Live props board · every line ${esc(name)} has up</span><b>${board ? `${rows.length} live leg${rows.length === 1 ? '' : 's'} available` : ''}</b>${board ? `<div class="lb-tools">${rows.length > 1 ? sorter : ''}${clearer}</div>` : ''}</div>${list}</section>
     ${liveBuilderPanel(view, book, { loading: !board })}
   </div></div>`;
   if (Math.abs(window.scrollY - scrollY) > 1) window.scrollTo(window.scrollX, scrollY);
@@ -12999,10 +13003,13 @@ function liveBuilderRefresh() {
     let note = node.querySelector('.lb-why');
     if (why) { if (!note) { note = document.createElement('small'); note.className = 'lb-why'; node.appendChild(note); } note.textContent = why; } else note?.remove();
   }
+  const clear = wrap.querySelector('[data-lb-clear-board]');
+  if (clear) { clear.hidden = !view.chosen.length; clear.textContent = liveBuilderClearLabel(view.chosen.length); }
   const panel = wrap.querySelector('.lb-panel');
   if (panel) panel.outerHTML = liveBuilderPanel(view, book);
   return true;
 }
+const liveBuilderClearLabel = (n) => `Clear ${n} selected`;
 /** A change to the ticket from the ticket itself (a leg removed, cleared, the drawer opened or shut): drawn in place, the page where it was. */
 function liveBuilderRedraw() {
   const y = window.scrollY;
