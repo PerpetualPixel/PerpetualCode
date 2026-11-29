@@ -93,3 +93,25 @@ test('the site\'s own records add up the way the tabs say they do', () => {
   assert.ok(of('live', 'nba').count > 0 && of('live', 'nfl').count > 0, 'live slips for both leagues');
   assert.ok(bucketize(all.filter((e) => e.side === 'pre'), 'week').length >= 2);
 });
+
+test('a live game kept by its posted plays counts every one of them, each a unit, as the channel does; a game kept the old way still counts one', () => {
+  const leg = (player) => ({ player, label: 'Pts', point: 9.5, hit: true });
+  const liveRecap = { games: [
+    { id: 'g7', name: 'Magic at Wizards', league: 'nba', date: '2026-11-28T22:00Z', basis: 'posted', slips: [
+      { bookId: 'draftkings', book: 'DraftKings', american: 180, result: 'loss', units: -1, postedAt: Date.parse('2026-11-28T22:30Z'), legs: [leg('Jalen Suggs')] },
+      { bookId: 'fanatics', book: 'Fanatics', american: 192, result: 'loss', units: -1, postedAt: Date.parse('2026-11-28T22:37Z'), legs: [leg('Franz Wagner')] },
+      { bookId: 'caesars', book: 'Caesars', american: 235, result: 'win', units: 2.35, postedAt: Date.parse('2026-11-28T22:45Z'), legs: [leg('Kyshawn George')] },
+      { bookId: 'fanduel', book: 'FanDuel', american: 150, result: 'open', units: 0, postedAt: Date.parse('2026-11-28T23:00Z'), legs: [leg('Trae Young')] },
+    ] },
+    { id: 'g8', name: 'Bulls at Knicks', league: 'nba', date: '2026-11-20T00:30Z', slips: [
+      { bookId: 'draftkings', book: 'DraftKings', american: 170, result: 'win', units: 1.7, legs: [leg('OG Anunoby')] },
+      { bookId: 'fanduel', book: 'FanDuel', american: 160, result: 'loss', units: -1, legs: [leg('Josh Giddey')] },
+    ] },
+  ] };
+  const es = resultEntries({ liveRecap, myBooks: ['fanduel'] }).filter((e) => e.side === 'live');
+  const g7 = es.filter((e) => e.id.startsWith('live:g7'));
+  assert.deepEqual(g7.map((e) => [e.book, e.american, e.result, e.net, e.units]).sort(), [['Caesars', 235, 'win', 2.35, 1], ['DraftKings', 180, 'loss', -1, 1], ['Fanatics', 192, 'loss', -1, 1]], 'all three settled plays, whatever books the reader has; the open one waits');
+  assert.equal(new Set(g7.map((e) => e.id)).size, 3);
+  assert.deepEqual(g7.map((e) => e.date), ['2026-11-28', '2026-11-28', '2026-11-28']);
+  assert.deepEqual(es.filter((e) => e.id === 'live:g8').map((e) => [e.book, e.result]), [['FanDuel', 'loss']], 'the old way: one slip a game, the reader\'s book first');
+});

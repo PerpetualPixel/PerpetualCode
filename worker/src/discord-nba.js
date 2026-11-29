@@ -418,5 +418,16 @@ export async function postedPlays(env, league = 'nba') {
     .map((e) => ({ ...e.post, state: e.state }))
     .sort((a, b) => (a.postedAt ?? 0) - (b.postedAt ?? 0));
 }
+/**
+ * The plays a league's channel was sent, for the site's kept record (worker/src/live-board.js archiveLiveResults):
+ * the same list the channel's own results are drawn from, so the two cannot differ. Null for a league with no
+ * channel (hockey, soccer) or one whose channel has never been sent a play: the record keeps what it kept before.
+ */
+export async function channelPlays(env, league) {
+  if (!LEAGUES[league]) return null;
+  const ledger = await readJson(env, LEAGUES[league].ledger);
+  if (!ledger?.posts || !Object.keys(ledger.posts).length) return null;
+  return postedPlays(env, league);
+}
 export const basketballStatus = (env) => leagueStatus(env, 'nba');
 export const footballStatus = (env) => leagueStatus(env, 'nfl');

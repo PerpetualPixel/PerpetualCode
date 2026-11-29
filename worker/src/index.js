@@ -74,7 +74,7 @@ const LOWER_SYNC_MS = 6 * 60e3;
 let lowerSyncUntil = 0;
 import { syncLiveDiscord, discordStatus, bookRedirect, findLivePlay, recordForPlay } from './discord.js';
 import { CARD_VERSION } from './card-svg.js';
-import { syncBasketballDiscord, syncFootballDiscord, basketballStatus, footballStatus, postedPlays } from './discord-nba.js';
+import { syncBasketballDiscord, syncFootballDiscord, basketballStatus, footballStatus, postedPlays, channelPlays } from './discord-nba.js';
 import { runResultsDigest, digestStatus, DIGEST_HOUR as RESULTS_DIGEST_HOUR } from './discord-results-digest.js';
 import { purgeLiveCards } from './discord-purge.js';
 import { syncPicksDiscord, picksStatus } from './discord-picks.js';
@@ -558,7 +558,7 @@ export default {
       .catch((e) => console.error('Football Discord sync failed:', String(e?.message ?? e).slice(0, 120))));
     // The finished games' live slips into the kept ledger (worker/src/live-board.js archiveLiveResults): every quarter hour
     // (2026-11-24: "the board should be updated throughout the day"; it was hourly), a few KV reads when nothing is new.
-    if (event.cron !== TRENDS_CRON) ctx.waitUntil(archiveLiveResults(env, now).catch((e) => console.error('Live results archive failed:', e)));
+    if (event.cron !== TRENDS_CRON) ctx.waitUntil(archiveLiveResults(env, now, { posted: (league) => channelPlays(env, league) }).catch((e) => console.error('Live results archive failed:', e)));
 
     // The Trends build has its own schedule (wrangler.toml's second cron)
     // and so its own invocation and subrequest budget: a chunk of games is

@@ -107,12 +107,17 @@ export function resultEntries({ trendPicks = null, ufcPicks = null, tennisPicks 
   }
   for (const g of liveRecap?.games ?? []) {
     const slips = (g.slips ?? []).filter((s) => s.result === 'win' || s.result === 'loss');
-    const slip = slips.find((s) => (myBooks ?? []).includes(s.bookId)) ?? slips[0];
-    if (!slip) continue;
     const at = Date.parse(g.date);
-    add({ id: `live:${g.id}`, side: 'live', sport: sportOfKey(g.league), at: Number.isFinite(at) ? at : null, date: etDate(at),
+    const row = (slip, id, when) => add({ id, side: 'live', sport: sportOfKey(g.league), at: Number.isFinite(when) ? when : null, date: etDate(at),
       title: g.name ?? 'Live slip', sub: (slip.legs ?? []).map((l) => `${l.player} ${Number.isFinite(l.point) ? `${Math.ceil(l.point)}+ ` : ''}${l.label ?? l.stat ?? ''}`.trim()).join(' · '),
       american: num(slip.american), book: slip.book ?? null, units: 1, net: num(slip.units), result: slip.result });
+    // A game kept by its posted plays (worker/src/live-board.js archiveLiveResults, 2026-11-29: "ensure the website and the
+    // discord have the same plays"): every play counts, each a unit, whatever book it was at, as the channel counts them.
+    if (g.basis === 'posted') { slips.forEach((slip, i) => row(slip, `live:${g.id}:${slip.postedAt ?? i}`, num(slip.postedAt) ?? at)); continue; }
+    // A game kept the old way holds the last build of each book's slip: one of them, the reader's book first.
+    const slip = slips.find((s) => (myBooks ?? []).includes(s.bookId)) ?? slips[0];
+    if (!slip) continue;
+    row(slip, `live:${g.id}`, at);
   }
   return out.sort((a, b) => (b.date < a.date ? -1 : b.date > a.date ? 1 : (b.at ?? 0) - (a.at ?? 0)));
 }

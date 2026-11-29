@@ -692,3 +692,66 @@ test('a player is taken once on a stat in a game: a replaced slip is not rebuilt
   assert.deepEqual([...old.values()], [{ player: 'A', stat: 'points', point: 17.5, at: 5 }, { player: 'B', stat: 'rebounds', point: 7.5, at: 7 }]);
   assert.equal(takenLegs(null).size, 0);
 });
+
+test('the kept record is every play that was posted for a game, not the last build of its slips; a game kept the old way is put on its posted plays once', async () => {
+  const { archiveLiveResults, getLiveResults, liveResultsKey } = await import('../worker/src/live-board.js');
+  const { channelPlays, DISCORD_NBA_LEDGER_KEY, slipPost } = await import('../worker/src/discord-nba.js');
+  const m = new Map(); const env = { POTD_KV: { get: async (k) => m.get(k) ?? null, put: async (k, v) => { m.set(k, v); } } };
+  const now = Date.parse('2026-11-28T12:00:00Z');
+  const game = { id: '9', name: 'Bulls at Knicks', league: 'nba', date: '2026-11-28T00:30:00Z' };
+  m.set('live:watch:index:nba', JSON.stringify({ games: [game, { id: '10', name: 'Heat at Clippers', league: 'nba', date: '2026-11-28T03:30:00Z' }] }));
+  const box = [{ name: 'Landry Shamet', team: 'NY', stats: { points: '12' } }, { name: 'OG Anunoby', team: 'NY', stats: { points: '20' } }, { name: 'Josh Giddey', team: 'CHI', stats: { points: '8' } }];
+  m.set('live:watch:9', JSON.stringify({ ticks: [{ state: 'post', score: { NY: 110, CHI: 100 }, detail: 'Final', box }] }));
+  m.set('live:watch:10', JSON.stringify({ ticks: [{ state: 'post', detail: 'Final', box: [] }] }));
+  // The board's last build holds the one slip that survived the game: a winner.
+  const leg = (player, point, price = -250) => ({ player, team: 'NY', stat: 'points', label: 'Pts', point, price, current: 4 });
+  const winner = { bookId: 'fanduel', book: 'FanDuel', american: 152, decimal: 2.52, postedAt: 3000, legs: [leg('Landry Shamet', 9.5), leg('OG Anunoby', 14.5)] };
+  m.set('live:play:9', JSON.stringify({ builtAt: 5, slips: [winner] }));
+  // The channel was sent three plays over the game: an early one that was later replaced on the board (it lost), the winner, and one still open in the ledger.
+  const play = { builtAt: 1000, score: { NY: 10, CHI: 8 }, detail: '6:00 - 1st Quarter' };
+  const early = slipPost(game, play, { bookId: 'draftkings', book: 'DraftKings', american: 170, decimal: 2.7, postedAt: 1000, legs: [leg('Josh Giddey', 9.5), leg('Landry Shamet', 7.5)] }, 'nba');
+  const kept = slipPost(game, play, winner, 'nba');
+  const third = slipPost(game, play, { bookId: 'caesars', book: 'Caesars', american: 190, decimal: 2.9, postedAt: 5000, legs: [leg('OG Anunoby', 24.5), leg('Landry Shamet', 5.5)] }, 'nba');
+  m.set(DISCORD_NBA_LEDGER_KEY, JSON.stringify({ games: {}, posts: {
+    [early.id]: { state: 'done', at: 1000, messageId: '1', post: { ...early, status: 'graded', result: 'loss', profit: -1 } },
+    [kept.id]: { state: 'done', at: 3000, messageId: '2', post: { ...kept, status: 'graded', result: 'win', profit: 1.52 } },
+    [third.id]: { state: 'open', at: 5000, messageId: '3', post: third },
+    passed: { state: 'skipped', at: 4000, post: { id: 'passed', gameId: '9', legs: [] } },
+    gone: { state: 'lost', at: 4500, post: { ...third, id: 'gone' } },
+  } }));
+  const posted = (league) => channelPlays(env, league);
+  assert.equal((await channelPlays(env, 'nba')).length, 3, 'what the channel was sent: not a play passed over, nor one Discord never answered for');
+  assert.equal(await channelPlays(env, 'nfl'), null, 'a channel never sent a play has no list');
+  assert.equal(await channelPlays(env, 'nhl'), null, 'nor has a league with no channel');
+
+  assert.equal(await archiveLiveResults(env, now, { posted }), 2);
+  const read = () => JSON.parse(m.get(liveResultsKey('2026-11'))).games;
+  const g9 = read().find((g) => g.id === '9');
+  assert.equal(g9.basis, 'posted');
+  assert.deepEqual(g9.slips.map((s) => [s.bookId, s.american, s.result, s.units, s.postedAt]), [['draftkings', 170, 'loss', -1, 1000], ['fanduel', 152, 'win', 1.52, 3000], ['caesars', 190, 'loss', -1, 5000]], 'all three, in the order they were posted, each graded against the final box');
+  assert.deepEqual(g9.slips[0].legs, [{ player: 'Josh Giddey', label: 'Pts', point: 9.5, hit: false }, { player: 'Landry Shamet', label: 'Pts', point: 7.5, hit: true }]);
+  assert.deepEqual(read().find((g) => g.id === '10').slips, [], 'a game the channel was sent nothing for has no play in the record either');
+  assert.deepEqual((await getLiveResults(env, now)).games.map((g) => [g.id, g.slips.length]), [['9', 3]]);
+  assert.equal(await archiveLiveResults(env, now + 3600e3, { posted }), 0, 'kept once');
+
+  // A game kept the old way (its last build, the survivor alone) while its posted plays are still on file: written again from those, once.
+  const book = JSON.parse(m.get(liveResultsKey('2026-11')));
+  book.games = book.games.map((g) => (g.id === '9' ? { id: '9', name: g.name, league: 'nba', date: g.date, slips: [g.slips[1]] } : g));
+  m.set(liveResultsKey('2026-11'), JSON.stringify(book));
+  assert.equal(await archiveLiveResults(env, now + 2 * 3600e3, { posted }), 1);
+  assert.deepEqual([read().find((g) => g.id === '9').basis, read().find((g) => g.id === '9').slips.length], ['posted', 3]);
+  assert.equal(await archiveLiveResults(env, now + 3 * 3600e3, { posted }), 0);
+  // Once the channel's list has aged out, what is kept stands: an old-style entry is not emptied.
+  book.games = book.games.map((g) => (g.id === '9' ? { id: '9', name: g.name, league: 'nba', date: g.date, slips: [g.slips[0]] } : g));
+  m.set(liveResultsKey('2026-11'), JSON.stringify(book));
+  const ledger = JSON.parse(m.get(DISCORD_NBA_LEDGER_KEY)); ledger.posts = { other: { state: 'done', at: 1, messageId: '9', post: { ...early, id: 'other', gameId: '77' } } };
+  m.set(DISCORD_NBA_LEDGER_KEY, JSON.stringify(ledger));
+  assert.equal(await archiveLiveResults(env, now + 4 * 3600e3, { posted }), 0);
+  assert.equal(read().find((g) => g.id === '9').slips.length, 1);
+  // With no channel at all the record keeps the last build, as it always did.
+  const m2 = new Map(); const env2 = { POTD_KV: { get: async (k) => m2.get(k) ?? null, put: async (k, v) => { m2.set(k, v); } } };
+  for (const k of ['live:watch:index:nba', 'live:watch:9', 'live:watch:10', 'live:play:9']) m2.set(k, m.get(k));
+  assert.equal(await archiveLiveResults(env2, now, { posted: (league) => channelPlays(env2, league) }), 2);
+  const old = JSON.parse(m2.get(liveResultsKey('2026-11'))).games.find((g) => g.id === '9');
+  assert.deepEqual([old.basis, old.slips.map((s) => [s.bookId, s.result])], [undefined, [['fanduel', 'win']]]);
+});
