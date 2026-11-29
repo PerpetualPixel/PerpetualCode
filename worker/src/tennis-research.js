@@ -42,7 +42,7 @@
  */
 import { nameKey } from './tennis-card-parse.js';
 import { rankOf, getLowerRanks } from './tennis-lower-ranks.js';
-import { edgeCall, LOWER_RULE } from './tennis-lower.js';
+import { edgeCall, LOWER_RULE, LOWER_READS_KEY, TENNIS_LOWER_KEY } from './tennis-lower.js';
 
 export const RESEARCH_STATE_KEY = 'tennis:research:state';
 export const RESEARCH_RATINGS_KEY = 'tennis:research:ratings';
@@ -351,9 +351,13 @@ export async function rebuildRatings(env, now = Date.now(), days = RESEARCH_DAYS
   await ensureResearchTables(env);
   const rows = await allRows(env, dayStr(now - days * 864e5));
   const ranks = await getLowerRanks(env).catch(() => null);
-  // The same pass tests the rule: each match's read as it would have stood going in, against the price the source kept and the result.
+  // The rule is tested on a pass of its own, made without the rankings: each match's read as it would have stood going in, against the
+  // price the source kept and the result. This week's ranking is itself made of the results being tested (a player's points today hold
+  // the matches of the months before), so a rating started from it would know some of what it is asked to call. Started from the level
+  // alone, the test is the harder of the two, and nothing in it is known early.
   const samples = [];
-  const players = rateMatches(rows, ranks, { now, onMatch: (m, w, l, net) => { const s = sampleOf(m, w, l, net); if (s) samples.push(s); } });
+  rateMatches(rows, null, { now, onMatch: (m, w, l, net) => { const s = sampleOf(m, w, l, net); if (s) samples.push(s); } });
+  const players = rateMatches(rows, ranks, { now });
   await env.POTD_KV.put(RESEARCH_RATINGS_KEY, JSON.stringify(packRatings(players, now, { matches: rows.length, from: rows[0]?.day ?? null, to: rows.at(-1)?.day ?? null })), { expirationTtl: STATE_TTL });
   await env.POTD_KV.put(RESEARCH_BACKTEST_KEY, JSON.stringify({ at: now, from: rows[0]?.day ?? null, to: rows.at(-1)?.day ?? null, matches: rows.length, ...summariseBacktest(samples) }), { expirationTtl: STATE_TTL }).catch(() => {});
   return { players: players.size, matches: rows.length };
@@ -594,7 +598,7 @@ export async function researchStatus(env, now = Date.now()) {
 
 /* ---------------------------------------------------------------- the deep dive */
 
-export const RESEARCH_READS_KEY = 'tennis:research:reads';
+export const RESEARCH_READS_KEY = LOWER_READS_KEY;
 const READS_VERSION = 1;
 const READS_TTL = 3 * 86400;
 /** A player's latest matches read for a match. */
@@ -707,11 +711,14 @@ const lowerTour = (comp) => { const n = String(comp ?? ''); return /\bitf\s+w\d|
 export async function buildResearchReads(env, log, now = Date.now(), { force = false } = {}) {
   const upcoming = Object.values(log?.matches ?? {}).filter((m) => !m.result && m.start > now - 4 * 3600e3 && m.a && m.b);
   const kept = (await readJson(env, RESEARCH_READS_KEY)) ?? { reads: {} };
+  // When the ratings were last made is in the reader's state: the ratings themselves are read only when a match is due.
+  const ratedAt = (await readJson(env, RESEARCH_STATE_KEY))?.ratedAt ?? 0;
+  if (!ratedAt) return { read: 0, kept: 0, reason: 'no ratings yet' };
+  const due = upcoming.filter((m) => force || !kept.reads?.[m.id] || kept.reads[m.id].v !== READS_VERSION || kept.reads[m.id].at < ratedAt);
+  const reads = Object.fromEntries(upcoming.map((m) => [m.id, kept.reads?.[m.id]]).filter(([, r]) => r));
+  if (!due.length) { if (Object.keys(reads).length !== Object.keys(kept.reads ?? {}).length) await env.POTD_KV.put(RESEARCH_READS_KEY, JSON.stringify({ at: kept.at ?? now, ratingsAt: ratedAt, reads }), { expirationTtl: READS_TTL }); return { read: 0, kept: Object.keys(reads).length }; }
   const ratings = await getResearchRatings(env);
   if (!ratings?.players) return { read: 0, kept: 0, reason: 'no ratings yet' };
-  const due = upcoming.filter((m) => force || !kept.reads?.[m.id] || kept.reads[m.id].v !== READS_VERSION || kept.reads[m.id].at < ratings.at);
-  const reads = Object.fromEntries(upcoming.map((m) => [m.id, kept.reads?.[m.id]]).filter(([, r]) => r));
-  if (!due.length) { if (Object.keys(reads).length !== Object.keys(kept.reads ?? {}).length) await env.POTD_KV.put(RESEARCH_READS_KEY, JSON.stringify({ at: kept.at ?? now, ratingsAt: ratings.at, reads }), { expirationTtl: READS_TTL }); return { read: 0, kept: Object.keys(reads).length }; }
   await ensureResearchTables(env);
   const ranks = await getLowerRanks(env).catch(() => null);
   const events = (await env.DB.prepare('SELECT tour, tid, tname, MAX(court) AS court, MAX(court_name) AS court_name, MAX(country) AS country, MAX(tier) AS tier FROM tennis_matches WHERE day >= ? AND tid IS NOT NULL GROUP BY tour, tid, tname').bind(dayStr(now - 9 * 864e5)).all()).results ?? [];
@@ -739,3 +746,17 @@ export async function buildResearchReads(env, log, now = Date.now(), { force = f
 }
 /** The reads on file: {at, ratingsAt, reads: {matchId: read}}, or null. */
 export const getResearchReads = (env) => readJson(env, RESEARCH_READS_KEY);
+
+// Between looks the reads' tick rests in memory.
+let readsRestUntil = 0;
+/** How often the board is looked over for matches with no read yet (the runner lists new matches three times an hour). */
+export const READS_EVERY_MS = 5 * 60e3;
+/** One tick of the reads: every READS_EVERY_MS, the board's matches with no read, or one older than the ratings, are read. */
+export async function runResearchReadsTick(env, now = Date.now(), { deps = {} } = {}) {
+  if (!deps.noRest && now < readsRestUntil) return { skipped: true, reason: 'resting' };
+  readsRestUntil = now + READS_EVERY_MS;
+  if (!env.DB) return { skipped: true, reason: 'no database' };
+  const log = await readJson(env, TENNIS_LOWER_KEY);
+  if (!log?.matches) return { skipped: true, reason: 'no board' };
+  return { skipped: false, ...(await buildResearchReads(env, log, now)) };
+}

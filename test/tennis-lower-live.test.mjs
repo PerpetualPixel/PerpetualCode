@@ -287,3 +287,28 @@ test('scores past their read are not shown as in play, and the view says so', ()
   assert.equal(lowerLiveView(state, { TENNIS_LOWER_LIVE_DAILY: '1400', TENNIS_LOWER_LIVE_EVERY_MIN: '1' }, NOW + 12 * 60e3).stale, true);
   assert.equal(lowerLiveView(state, { TENNIS_LOWER_LIVE_DAILY: '1400', TENNIS_LOWER_LIVE_EVERY_MIN: '1' }, NOW + 5 * 60e3).fromHour, null);
 });
+
+test('with the research\'s word on a match, a lean in play is made only on the player it had clear going in', () => {
+  const lg = log(NOW - 3600e3);
+  // The score alone (no research asked): player A, a break up in the first set, is the lean.
+  const free = advanceLower(null, null, lg, [row('4-2')], NOW).matches['1'];
+  assert.equal(free.lean?.side, 'a');
+  // The research had A clear: the same lean, and its card says what the research had.
+  const backed = advanceLower(null, null, lg, [row('4-2')], NOW, { edge: () => ({ side: 'a', model: 0.72, shareA: 0.62, line: 'Before the match the research had A 72%, the price 63%' }) }).matches['1'];
+  assert.equal(backed.lean.side, 'a');
+  assert.equal(backed.lean.why[0], 'Before the match the research had A 72%, the price 63%');
+  // The research had the other player: the score's lean is passed, with the reason.
+  const against = advanceLower(null, null, lg, [row('4-2')], NOW, { edge: () => ({ side: 'b', model: 0.66, shareA: 0.4, line: 'x' }) }).matches['1'];
+  assert.equal(against.lean, null);
+  assert.equal(against.call.kind, 'pass');
+  assert.match(against.call.text, /^No call: the score has .* ahead, and the research had /);
+  // No edge found on the match (a pick'em on the facts, or nothing on file): no lean at all.
+  const none = advanceLower(null, null, lg, [row('4-2')], NOW, { edge: () => null }).matches['1'];
+  assert.equal(none.lean, null);
+  assert.equal(none.call.text, 'No call: the research found no clear edge on this match.');
+  // A lean already open is still settled when its set ends, whatever the research says now.
+  const st = advanceLower(null, null, lg, [row('4-2')], NOW, { edge: () => ({ side: 'a', model: 0.72, shareA: 0.62, line: 'x' }) });
+  const lean = st.matches['1'].lean;
+  const done = advanceLower(st.matches, st.tally, lg, [row(lean.market === 'live_set' ? '6-3,1-0' : '6-3,6-2', lean.market === 'live_set' ? {} : { status: 'Ended' })], NOW + 40 * 60e3, { edge: () => null });
+  assert.equal(done.tally.wins, 1);
+});

@@ -255,3 +255,103 @@ test('the back-test reads each match as it stood going in, never with its own re
   assert.deepEqual([bt.rules['no limit apart'].leans, bt.rules['no limit apart'].wins, bt.rules['no limit apart'].units, bt.rules['no limit apart'].dog.n], [1, 1, 1.1, 1]);
   assert.equal(summariseBacktest([]).samples, 0);
 });
+
+// --- the deep dive on a match ---
+
+test('a sportsbook\'s name for a tournament finds the source\'s, by its place and its level', async () => {
+  const { eventFor } = await import('../worker/src/tennis-research.js');
+  const events = [
+    { tour: 'atp', tid: 1, tname: 'M15 Madrid', court: 2, country: 'ESP', tier: 0 }, { tour: 'atp', tid: 2, tname: 'M25 Madrid', court: 2, country: 'ESP', tier: 1 },
+    { tour: 'wta', tid: 3, tname: 'W15 Antalya', court: 2, country: 'TUR', tier: 0 }, { tour: 'atp', tid: 4, tname: 'San Salvador Challenger', court: 1, country: 'ESA', tier: 1 }, { tour: 'atp', tid: 5, tname: 'M15 Antalya', court: 2, country: 'TUR', tier: 0 },
+  ];
+  assert.equal(eventFor('ITF M15 Madrid ESP', 'atp', events).tid, 1, 'two events in one place: the level tells them apart');
+  assert.equal(eventFor('ITF M25 Madrid', 'atp', events).tid, 2);
+  assert.equal(eventFor('ITF W15 Antalya TUR', 'wta', events).tid, 3, 'the other tour\'s event in the same place is another event');
+  assert.equal(eventFor('San Salvador Challenger 2026', 'atp', events).tid, 4);
+  assert.equal(eventFor('Monastir Challenger 2026', 'atp', events), null);
+  assert.equal(eventFor('ITF Madrid', 'atp', events), null, 'two fit and nothing tells them apart');
+});
+
+/** A database row: the winner first. */
+const dbRow = (id, day, w, l, extra = {}) => ({ id: `atp:${id}`, tour: 'atp', day, tid: 900, tname: 'M15 Madrid', tier: 0, court: 2, court_name: 'Clay', country: 'ESP', round: 5, w_id: w[0], w_name: w[1], w_c: w[2] ?? 'ESP', l_id: l[0], l_name: l[1], l_c: l[2] ?? 'FRA', score: '6-4 6-4', kind: null, ...extra });
+
+test('a player\'s side of a match: the form, the surface, who they beat, the week so far, and what counts against them on the day', async () => {
+  const { dossier, historyOf } = await import('../worker/src/tennis-research.js');
+  const me = [1, 'Uno Alfa', 'ESP'];
+  const rows = [
+    dbRow(1, '2026-11-28', me, [11, 'Opp Eleven'], { score: '6-4 3-6 6-2' }), dbRow(2, '2026-11-27', me, [12, 'Opp Twelve'], { score: '7-6 4-6 6-3' }), dbRow(3, '2026-11-26', me, [13, 'Opp Thirteen'], { score: '6-1 6-1' }),
+    dbRow(4, '2026-11-18', [14, 'Opp Fourteen'], me, { tid: 800, tname: 'M15 Antalya', court: 1, court_name: 'Hard', country: 'TUR', score: '6-3 6-3' }),
+    dbRow(5, '2026-10-01', me, [15, 'Opp Fifteen'], { tid: 700, tname: 'Sevilla Challenger', tier: 1 }),
+  ];
+  const h = historyOf(1, rows);
+  assert.deepEqual(h.map((m) => [m.day, m.won, m.opp, m.sets, m.dropped, m.surface]), [['2026-11-28', true, 'Opp Eleven', 3, 1, 'clay'], ['2026-11-27', true, 'Opp Twelve', 3, 1, 'clay'], ['2026-11-26', true, 'Opp Thirteen', 2, 0, 'clay'], ['2026-11-18', false, 'Opp Fourteen', 2, 2, 'hard'], ['2026-10-01', true, 'Opp Fifteen', 2, 0, 'clay']]);
+  const player = { id: 1, name: 'Uno Alfa', c: 'ESP', r: 1400, r30: 1350, s: { clay: [1460, 16] } };
+  const d = dossier(player, h, { day: '2026-11-29', surface: 'clay', event: { tid: 900, country: 'ESP', tier: 0 }, rankOfName: (n) => (n === 'Opp Twelve' ? { rank: 300, points: 150 } : null), ratingOfId: (id) => ({ 11: 1300, 12: 1500, 13: 1200 }[id] ?? null) });
+  assert.deepEqual([d.last10, d.l5, d.sv, d.month, d.n], [[4, 1], 'WWWLW', [4, 0], [3, 1], 5]);
+  assert.equal(d.r, 1430, 'the rating on clay: half way to the surface\'s own with sixteen matches on it');
+  assert.equal(d.trend, 50);
+  assert.deepEqual(d.beat.map((x) => [x.n, x.rk]), [['Opp Twelve', 300], ['Opp Eleven', null], ['Opp Thirteen', null]], 'the best win first');
+  assert.deepEqual(d.lost.map((x) => x.n), ['Opp Fourteen']);
+  assert.deepEqual(d.here, { w: 3, n: 3, dropped: 2 });
+  assert.deepEqual([d.week, d.off, d.home, d.flags], [3, 1, true, ['load']], 'three matches and eight sets in three days');
+  // Out for six weeks; and a retirement in the last match.
+  assert.deepEqual(dossier(player, h.slice(4), { day: '2026-11-29', surface: 'clay' }).flags, ['rust']);
+  const ret = historyOf(1, [dbRow(9, '2026-11-25', [14, 'Opp Fourteen'], me, { kind: 'ret', score: '6-3 2-0' })]);
+  assert.deepEqual(dossier(player, ret, { day: '2026-11-29', surface: 'clay' }).flags, ['retired']);
+});
+
+test('the read of a match: the two ratings on the surface, the head to head, and thin where too little is on file', async () => {
+  const { matchRead, shareFromRatings: share } = await import('../worker/src/tennis-research.js');
+  const A = [1, 'Uno Alfa', 'ESP']; const B = [2, 'Dos Beta', 'FRA'];
+  const many = (me, from, n, win) => Array.from({ length: n }, (_, i) => (win(i) ? dbRow(`${me[0]}-${i}`, addDays(from, -i * 3), me, [50 + i, `Opp ${i}`]) : dbRow(`${me[0]}-${i}`, addDays(from, -i * 3), [50 + i, `Opp ${i}`], me)));
+  const rowsA = [...many(A, '2026-11-27', 9, () => true), dbRow('h1', '2026-10-05', A, B)];
+  const rowsB = [...many(B, '2026-11-26', 9, (i) => i % 2 === 0), dbRow('h1', '2026-10-05', A, B)];
+  const m = { id: 'x', a: 'Uno Alfa', b: 'Dos Beta', start: Date.parse('2026-11-29T12:00:00Z') };
+  const event = { tour: 'atp', tid: 900, tname: 'M15 Madrid', court: 2, court_name: 'Clay', country: 'ESP', tier: 0 };
+  const playerA = { id: 1, name: 'Uno Alfa', c: 'ESP', r: 1450, r30: 1400, s: {} }; const playerB = { id: 2, name: 'Dos Beta', c: 'FRA', r: 1350, r30: 1350, s: {} };
+  const read = matchRead(m, { playerA, playerB, rowsA, rowsB, event, now: NOW });
+  assert.deepEqual([read.depth, read.surface, read.indoor, read.event], ['full', 'clay', false, { name: 'M15 Madrid', country: 'ESP', tier: 0 }]);
+  assert.deepEqual(read.h2h, { a: 1, b: 0, last: { day: '2026-10-05', won: 'a', sc: '6-4 6-4', surface: 'clay' } }, 'the one meeting, found in both players\' rows, counted once');
+  assert.deepEqual(read.adjust, [{ side: 'a', points: 20, what: 'home' }, { side: 'a', points: 15, what: 'h2h' }]);
+  assert.equal(read.pModel, Math.round(share(1450 + 35, 1350) * 1000) / 1000);
+  assert.deepEqual([read.a.last10, read.b.last10], [[10, 0], [5, 5]]);
+  // Too little on file for one player, and a player the results do not have.
+  const thin = matchRead(m, { playerA, playerB, rowsA, rowsB: rowsB.slice(0, 2), event, now: NOW });
+  assert.deepEqual([thin.depth, thin.pModel, thin.missing], ['thin', null, ['Dos Beta']]);
+  assert.equal(matchRead(m, { playerA, playerB, rowsA, rowsB: rowsB.slice(0, 5), event, now: NOW }).depth, 'partial');
+  const gone = matchRead(m, { playerA, playerB: null, rowsA, rowsB: [], event, now: NOW });
+  assert.deepEqual([gone.depth, gone.missing, gone.a], ['thin', ['Dos Beta'], null]);
+});
+
+test('the board\'s matches are read from the database: once, again when the ratings are newer, and a match gone from the board is dropped', async () => {
+  const { buildResearchReads, getResearchReads, rebuildRatings, runResearchReadsTick, RESEARCH_STATE_KEY: STATE } = await import('../worker/src/tennis-research.js');
+  const { TENNIS_LOWER_KEY } = await import('../worker/src/tennis-lower.js');
+  forgetResearchTables();
+  const env = makeEnv();
+  const A = [1, 'Uno Alfa', 'ESP']; const B = [2, 'Dos Beta', 'FRA'];
+  const rows = [];
+  for (let i = 0; i < 9; i++) { const day = addDays('2026-11-27', -i * 2); rows.push({ id: `atp:a${i}`, tour: 'atp', day, tid: i < 2 ? 900 : 800 + i, tname: i < 2 ? 'M15 Madrid' : `M15 Town ${i}`, tier: 0, court: 2, courtName: 'Clay', country: 'ESP', round: 5, wId: 1, wName: A[1], wC: 'ESP', lId: 60 + i, lName: `Opp ${i}`, lC: 'ITA', score: '6-3 6-3' }); rows.push({ id: `atp:b${i}`, tour: 'atp', day, tid: i < 2 ? 900 : 700 + i, tname: i < 2 ? 'M15 Madrid' : `M15 City ${i}`, tier: 0, court: 2, courtName: 'Clay', country: 'ESP', round: 5, wId: i % 3 ? 80 + i : 2, wName: i % 3 ? `Other ${i}` : B[1], wC: 'FRA', lId: i % 3 ? 2 : 80 + i, lName: i % 3 ? B[1] : `Other ${i}`, lC: 'FRA', score: '6-4 7-5' }); }
+  await storeMatches(env, rows);
+  const start = NOW + 6 * 3600e3;
+  const log = { matches: { m1: { id: 'm1', comp: 'ITF M15 Madrid ESP', tour: 'atp', a: 'Uno Alfa', b: 'Dos Beta', start }, m2: { id: 'm2', comp: 'ITF M15 Madrid ESP', tour: 'atp', a: 'Uno Alfa', b: 'Nobody Known', start }, old: { id: 'old', comp: 'ITF M15 Madrid ESP', tour: 'atp', a: 'Uno Alfa', b: 'Dos Beta', start: NOW - 86400e3, result: 'a' } } };
+  assert.deepEqual(await buildResearchReads(env, log, NOW), { read: 0, kept: 0, reason: 'no ratings yet' });
+  await rebuildRatings(env, NOW - 60e3, 180);
+  await env.POTD_KV.put(STATE, JSON.stringify({ v: 2, ratedAt: NOW - 60e3 }));
+  assert.deepEqual(await buildResearchReads(env, log, NOW), { read: 2, kept: 2 });
+  const { reads } = await getResearchReads(env);
+  assert.deepEqual(Object.keys(reads).sort(), ['m1', 'm2'], 'a match with a result is not read');
+  assert.deepEqual([reads.m1.depth, reads.m1.surface, reads.m1.event.name, reads.m1.a.last10, reads.m1.b.last10, reads.m1.a.here, reads.m1.a.home], ['full', 'clay', 'M15 Madrid', [9, 0], [3, 6], { w: 2, n: 2, dropped: 0 }, true]);
+  assert.ok(reads.m1.pModel > 0.6, 'nine wins from nine against three from nine');
+  assert.deepEqual([reads.m2.depth, reads.m2.missing], ['thin', ['Nobody Known']]);
+  // Nothing new: nothing is read again.
+  assert.deepEqual(await buildResearchReads(env, log, NOW + 60e3), { read: 0, kept: 2 });
+  // The ratings made again: every match is read again. A match gone from the board is dropped.
+  await env.POTD_KV.put(STATE, JSON.stringify({ v: 2, ratedAt: NOW + 120e3 }));
+  delete log.matches.m2;
+  assert.deepEqual(await buildResearchReads(env, log, NOW + 180e3), { read: 1, kept: 1 });
+  assert.deepEqual(Object.keys((await getResearchReads(env)).reads), ['m1']);
+  // The tick reads the board from storage, and rests between looks.
+  await env.POTD_KV.put(TENNIS_LOWER_KEY, JSON.stringify(log));
+  assert.deepEqual(await runResearchReadsTick(env, NOW + 240e3, { deps: { noRest: true } }), { skipped: false, read: 0, kept: 1 });
+  assert.equal((await runResearchReadsTick(env, NOW + 241e3)).reason, 'resting');
+});

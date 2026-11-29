@@ -21,12 +21,12 @@
      only page that reads the feed; the other pages' connect-src stays the
      worker alone. -->
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: https:; connect-src 'self' https://pixel-pick-odds.mgbouldering.workers.dev https://perpetualpixel.github.io; object-src 'none'; base-uri 'self'; form-action 'self'">
-<script src="frame-guard.js?v=1.436"></script>
+<script src="frame-guard.js?v=1.438"></script>
 <!-- The first board is asked for here, while the rest of the page is still arriving (docs/early.js). -->
 <link rel="preconnect" href="https://pixel-pick-odds.mgbouldering.workers.dev" crossorigin>
-<script src="early.js?v=1.436"></script>
+<script src="early.js?v=1.438"></script>
 <!-- The loader's animation (docs/loader-fx.js): deferred, it draws the loaders already in the page as soon as the page has arrived. -->
-<script src="loader-fx.js?v=1.436" defer></script>
+<script src="loader-fx.js?v=1.438" defer></script>
 <title>Perpetual Picks - App</title>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#05050A">
@@ -42,7 +42,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Syne:wght@600;700;800&family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="styles.css?v=1.436">
+<link rel="stylesheet" href="styles.css?v=1.438">
 <!-- modulepreload:start (written by update-version.js: every file app.js imports, fetched alongside it rather than one after another) -->
 <link rel="modulepreload" href="config.js">
 <link rel="modulepreload" href="demo.js">
@@ -76,7 +76,7 @@
 <link rel="modulepreload" href="take-or-fade.js">
 <!-- modulepreload:end -->
 <!-- Before first paint: a desktop reader who chose "Fit screen" gets the wide shell without a flash of the narrow one. -->
-<script src="wide.js?v=1.436"></script>
+<script src="wide.js?v=1.438"></script>
 </head>
 <body>
 
@@ -213,8 +213,8 @@
       <li><strong>Player search:</strong> a new "To record" choice between Over and Under. Type 15 points and it shows the games with 15 or more.</li>
       <li><strong>Onyx:</strong> pick Onyx as one of your sportsbooks and every line and ticket gets a button that copies the pick and opens Onyx.</li>
       <li><strong>Live, custom parlay mode:</strong> it now lists every live line the sportsbook has up, not only the well-paced ones, with a Sort menu (pace, closest to the number, shortest or longest odds, our picks, player). The lines our own slips would take are marked "Our pick". One leg is enough now: a single leg makes a straight bet link.</li>
-      <li><strong>Tennis, Challenger and ITF:</strong> two new buttons beside ATP and WTA on the Tennis tab. Every Challenger and ITF singles match FanDuel has up gets a lean or the reason there is none, the strongest lean first. Each price is read against the two players' world rankings, and "Room" marks a lean the rankings are surer of than the price is. These are leans, not tracked plays.</li>
-      <li><strong>Live, Challenger and ITF:</strong> those matches now show on the Live tab while they are in play, each with its score and one call: a lean with the price to take it at, what to watch for, or why there is no call. The block says how old its scores are.</li>
+      <li><strong>Tennis, Challenger and ITF:</strong> two buttons beside ATP and WTA on the Tennis tab. Every match is now researched before it gets a call: both players' recent results, who they beat and lost to, their record on the surface, the week so far and the head to head. A lean is listed only where that finds an edge the price leaves room on, or a missed price. A pick'em gets no lean, and a favourite is never a lean just for being the favourite. Tap Why on any match for the deep dive. These are leans, not tracked plays.</li>
+      <li><strong>Live, Challenger and ITF:</strong> those matches show on the Live tab while they are in play, each with its score and one call. A lean in play is now made only on a player the research had clear of a coin flip before the match, when the score agrees. A match with no edge found gets no lean. The block says how old its scores are.</li>
       <li><strong>Live, no repeats:</strong> once a player is on a live slip for a stat, he is not put on another slip for that stat later in the same game, at the same number or a higher one.</li>
       <li><strong>Live, NBA plays:</strong> rebuilt after a losing run. An NBA play is now two legs, not three, and is made from the second quarter on. Each leg is a number the player is within four of, and never on a team that is well ahead (it may rest him). A game gets one play at a time, the same play at every sportsbook that has it, and two at most. A play stays on the board to the end of the game.</li>
       <li><strong>Results, live record:</strong> the Live side now counts every live play that was posted, the same plays the Discord results channels count. It used to keep only the last version of each game's slips, which read better than the plays did.</li>
@@ -699,7 +699,7 @@
       <p><strong>Results tab.</strong> Every record now lives on its own tab: pregame results first, live results on a toggle, and a card for each sport. It updates itself through the day, and live tennis leans sit inside the Tennis card on the Live side. See the Results section below.</p>
       <p><strong>UFC Recommended parlays.</strong> On the UFC tab's parlay section, the Recommended button opens a page of ready-made tickets for the card: builders, regular parlays and lottos. Each leg shows its odds and at least one reason it was picked. Sort and filter by confidence, payout, favorites, underdogs or type, then take the one that suits you. After the card, the page shows which tickets and legs landed.</p>
       <p><strong>Tennis.</strong> Each lean now carries set betting on the leaned player (-1.5 sets to win 2-0, +1.5 sets to win a set), the second set's winner and games, and the price at every book. Every play says the price to take it at or better.</p>
-      <p><strong>Tennis, Challenger and ITF.</strong> Two new buttons beside ATP and WTA on the Tennis tab. Every Challenger and ITF singles match FanDuel has up gets a lean or the reason there is none, read against the players' world rankings. See Tennis below.</p>
+      <p><strong>Tennis, Challenger and ITF.</strong> Two new buttons beside ATP and WTA on the Tennis tab. Every Challenger and ITF singles match FanDuel has up is researched (recent results, who each player beat, the surface, the week so far) and gets a lean only where that finds an edge or a missed price. A pick'em gets none. See Tennis below.</p>
       <p><strong>Live.</strong> Tap a game and the bet comes first; the box score is folded underneath. A game or match leaves the list when it ends. Live tennis can now post an over or under on the games in the set being played.</p>
       <p><strong>Parlay.</strong> Hits in the last 5 and hits in the last 10 have their own sliders, with a Last 20 switch beside them. Tap a star twice for a half star.</p>
       <p><strong>Red flags.</strong> A red flag is a reason to stay off a line, the kind the "Too good to be true?" box calls a likely trap: a teammate back in the lineup, minutes down, a change of team. The Parlay tab's <strong>Leave out red flags</strong> switch decides what happens to those players. Off, they stay in your results, each marked with a red flag, and the ticket says how many of the results have one. On, they are left out for the next player down, and the ticket says how many were left out. A leg you have locked stays either way. Open View stats on a leg for the reason.</p>
@@ -758,7 +758,7 @@
       <p><strong>Custom parlay mode</strong> is a switch at the top of the Live tab. Turn it on, pick one sportsbook, and the tab lists every live line that sportsbook has up, one a row, each with where the player is now, the pace and the price. <strong>Sort</strong> orders them by pace, by how close the player is to the number, by the shortest or the longest odds, by our picks, or by player. A line marked <strong>Our pick</strong> clears the bar our own live slips are built from; the rest are simply what the sportsbook is offering. Tick one leg for a straight bet or more for a parlay, and the builder shows your legs, the odds, and one button that opens that sportsbook with them on the slip. Legs are one sportsbook's only: picking another sportsbook starts a new ticket. A sportsbook sets its own price when two legs are from the same game, so the estimate can differ from the slip. A leg that is no longer offered is marked on your ticket and left off the link.</p>
       <p>Slips build from the first minutes of a game and are rebuilt as it moves. In a blowout, or very late in a game, there may be none, and the card says why. A game leaves the list when it ends.</p>
       <p>Tennis sits on the same tab. A match in play shows each player's chance of winning and one call. <strong>Play</strong> is a tracked play with its stake. <strong>Lean</strong> is the best call on the match when nothing clears the bar for a tracked play; it is graded but not counted in the record. <strong>Watch</strong> means it is too early, with what to look for. <strong>No call</strong> gives the reason in a few words, such as too close, volatile or poorly priced. Each play and lean says the price to take it at or better. Tap More for the serving, the games expected in the set and the reasons.</p>
-      <p><strong>Challenger and ITF</strong> matches have their own block under it while they are in play. Each shows its score and one call, read the same way as a tour match: a lean with the price to take it at or better, what to watch for early in a set, or why there is no call. No live price is read for these matches, so a lean never shows a sportsbook's price, only the price worth taking. Their scores are read about once an hour from 10 AM Eastern, less often than a tour match's, and the block says how old they are: check the live score before you bet. Between reads that have gone stale it shows no matches rather than old scores. These leans keep a tally of their own and are never counted in a record.</p>
+      <p><strong>Challenger and ITF</strong> matches have their own block under it while they are in play. Each shows its score and one call, read the same way as a tour match: a lean with the price to take it at or better, what to watch for early in a set, or why there is no call. A lean is made only on a player the research had clear of a coin flip before the match (see Tennis below), when the score agrees; a match with no edge found gets no lean. No live price is read for these matches, so a lean never shows a sportsbook's price, only the price worth taking. Their scores are read about once an hour from 10 AM Eastern, less often than a tour match's, and the block says how old they are: check the live score before you bet. Between reads that have gone stale it shows no matches rather than old scores. These leans keep a tally of their own and are never counted in a record.</p>
     </details>
 
     <details>
@@ -784,7 +784,7 @@
       <p>Only the matches worth a bet are listed, the likeliest first. Each card names the side, the play and its price, how sure the read is against what the price asks, and how to play it: straight, for a stated number of units, or as a parlay leg when the price is too short to take alone. The reasons are under it, and the full read opens on a tap.</p>
       <p>Under the main play are the other ways to play the same side (the first set, the second set, the game spread) and <strong>set betting</strong>: -1.5 sets, to win 2-0, and +1.5 sets, to win at least one set, each with the read against the price. A Room tag marks a line the price is generous on. Each play's price at every book is on the card, best first, with yours in bold.</p>
       <p>Every match that was read is listed at the bottom with why it was passed. In a week when no sportsbook prices the event on the card, the tab says so: a lean is the read set against a price, so without a price there is none to make.</p>
-      <p><strong>Challenger and ITF.</strong> These have their own buttons beside ATP and WTA; turn any of the four on or off. Below the tours there are no serve numbers to read, so each match is read from two things: FanDuel's two prices with the book's cut taken out, and the two players' world rankings. Where both players are ranked, the rankings move the price's read: half the way when they are surer of the favourite than the price is, a little when they are less sure. Where one is not listed, the price is the whole read and the row says so. The list opens on the leans, the strongest first. <strong>Room</strong> marks a lean the read gives more than its price asks for, which happens when the rankings are surer than the price: those are the ones with a view of their own. A favourite at a price that pays can be taken alone, for half a unit at most. A shorter one is a parlay piece. One priced as all but won is named, with no bet in it. "Every match" lists them all by tournament, and a match with no lean says why: too close to call, the price and the rankings pointing at different players (the price usually knows something the ranking does not), a price that has drifted, or a price the book keeps too much of. Tap Why for the numbers. These leans are never tracked plays and never count in the day's units. Their own running tally is above the list, with results read from the draw: the player listed in the next round went through.</p>
+      <p><strong>Challenger and ITF.</strong> These have their own buttons beside ATP and WTA; turn any of the four on or off. Every match is researched from the players' own results: how each has played lately, who they beat and lost to, their record on this surface, the week so far (wins at this event, sets dropped, days of rest), the head to head, and whether a player is at home, coming off a long break, or retired from the last match. From all of it each player has a rating, and the two ratings give the research's share of the match. That share is set against FanDuel's two prices with the book's cut taken out. A match is a <strong>lean</strong> in two cases. <strong>Edge</strong>: the research has a player clear of a coin flip and the price leaves room on that player. <strong>Missed price</strong>: the book has a clear favourite, the research makes the match near even, and the other player is at a long price. The lean can be the favourite or the underdog. Everything else gets no lean and says why: a pick'em on the facts, a price that already charges for the edge, the research and the price too far apart (the price usually knows something results do not, like an injury), too little on file for a player, a price that has drifted, a player who retired last time out, or a price the book keeps too much of. The list opens on the leans, the strongest first. A lean at a price that pays can be taken alone, for half a unit at most; a shorter one is a parlay piece. "Every match" lists them all by tournament. Tap Why for the deep dive on any match, lean or not. These leans are never tracked plays and never count in the day's units. Their own running tally is above the list, with results read from the draw: the player listed in the next round went through.</p>
     </details>
 
     <details>
@@ -1259,6 +1259,6 @@
   </div>
 </aside>
 
-<script type="module" src="app.js?v=1.436"></script>
+<script type="module" src="app.js?v=1.438"></script>
 </body>
 </html>
