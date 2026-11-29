@@ -238,3 +238,42 @@ test('a call below the tours is graded from the board\'s own result, and one the
   const titles = d.calls.slice(1).map((c) => c.body.embeds[0].title);
   assert.ok(titles.some((t) => /WON/.test(t)) && titles.some((t) => /VOID/.test(t)));
 });
+
+test('a night that posted nothing is caught up the next morning: today\'s slate once, only the matches still to start', async () => {
+  const { env, store } = makeEnv();
+  const ONE_AM = Date.parse('2026-11-29T06:05:00Z'); // 1:05 AM ET on the 29th
+  const started = lean({ matchId: 'atp:7', a: 'Early Bird', b: 'Night Owl', name: 'Early Bird', commenceMs: ONE_AM - 30 * 60e3, main: opt({ short: 'Early Bird ML', name: 'Early Bird' }) });
+  const soon = lean({ matchId: 'atp:8', a: 'Too Soon', b: 'Other', name: 'Too Soon', commenceMs: ONE_AM + 5 * 60e3, main: opt({ short: 'Too Soon ML', name: 'Too Soon' }) });
+  const card = { slate: [{ tour: 'atp', id: '1', date: '2026-11-29T18:00:00Z', qualifying: false }, { tour: 'atp', id: '7', date: new Date(ONE_AM - 30 * 60e3).toISOString(), qualifying: false }] };
+  const d = fakeDiscord();
+  const deps = { fetch: d.fetch, record: { leans: [started, soon, lean()] }, card, lower: null, config: { hook: HOOK, updates: null, role: ROLE } };
+
+  const first = await runPregame(env, ONE_AM, { deps });
+  assert.equal(first.posted, 1, 'the one match still to start');
+  const sent = d.calls.find((c) => c.url.startsWith(HOOK)).body;
+  assert.equal(sent.content, `<@&${ROLE}> today's tennis leans are up`);
+  assert.match(sent.embeds[0].title, /Today's tennis leans · Sunday, November 29/);
+  assert.match(sent.embeds[0].description, /posted this morning/);
+  assert.match(sent.embeds[0].description, /Taylor Fritz ML/);
+  assert.doesNotMatch(sent.embeds[0].description, /Early Bird|Too Soon/, 'a match that started, or is about to, is not a pre-game call');
+  assert.equal(JSON.parse(store.get(PREGAME_LEDGER_KEY)).dates[0], '2026-11-29');
+
+  assert.equal((await runPregame(env, ONE_AM + 3600e3, { deps })).posted, 0, 'not twice');
+  // That evening is the next day's post, headed "Tomorrow's".
+  const night = await runPregame(env, Date.parse('2026-11-30T02:05:00Z'), { deps: { ...deps, record: { leans: [lean({ commenceMs: Date.parse('2026-11-30T18:00:00Z') })] } } });
+  assert.equal(night.posted, 1);
+  assert.match(d.calls.filter((c) => c.url.startsWith(HOOK))[1].body.embeds[0].title, /Tomorrow's tennis leans · Monday, November 30/);
+});
+
+test('a night that did post is not posted again in the morning, and nothing goes up from noon to 9 PM', async () => {
+  const { env } = makeEnv();
+  const d = fakeDiscord();
+  const deps = { fetch: d.fetch, record: { leans: [lean()] }, card: { slate: [] }, lower: null, config: { hook: HOOK, updates: null, role: ROLE } };
+  assert.equal((await runPregame(env, NINE_PM, { deps })).posted, 1);
+  assert.equal((await runPregame(env, Date.parse('2026-11-29T06:05:00Z'), { deps })).posted, 0, 'the morning after a night that posted');
+  assert.equal(d.calls.filter((c) => c.url.startsWith(HOOK)).length, 1);
+
+  const fresh = makeEnv();
+  assert.equal((await runPregame(fresh.env, Date.parse('2026-11-29T17:05:00Z'), { deps })).posted, 0, '12:05 PM ET: the catch-up is over');
+  assert.equal((await runPregame(fresh.env, Date.parse('2026-11-29T16:05:00Z'), { deps })).posted, 1, '11:05 AM ET: still caught up');
+});

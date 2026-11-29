@@ -19,6 +19,9 @@
  *   - Each call is graded from the tennis results. A settled call posts its result to the tennis results channel
  *     (DISCORD_UPDATES_WEBHOOK) and is cleared there with the day's roll-up (worker/src/discord-purge.js).
  *   - Nothing posts while DISCORD_PREGAME_WEBHOOK is unset; grading still runs for what was posted.
+ *   - A night that posted nothing is caught up the next morning (2026-11-29, the owner: "run a manual post as we
+ *     missed the window for todays slate"): until noon ET the day's own slate goes up once, headed "Today's", with
+ *     only the matches still to start. A night that did post is never posted again in the morning.
  *   - The Challenger and ITF leans are calls here too (2026-11-29, the owner: "find the edge on each match and post
  *     those leans ... there might be a missed price, and that's what I want this to find and post"): tomorrow's
  *     matches the research found an edge or a missed price on (worker/src/tennis-lower.js), each a moneyline at
@@ -42,6 +45,10 @@ export const PREGAME_SLATE_KEY = (date) => `discord:pregame:slate:${date}`;
 /** Hourly, at five past: the posting window is 9 PM ET until midnight, and the grading runs each hour. */
 export const PREGAME_CRON = '5 * * * *';
 export const PREGAME_HOUR_ET = 21;
+/** The morning catch-up for a night that posted nothing: the day's own slate, until this hour ET. */
+export const CATCHUP_UNTIL_ET = 12;
+/** A catch-up call's match starts at least this far ahead: a match about to start is no pre-game call. */
+export const CATCHUP_LEAD_MS = 10 * 60e3;
 export const PREGAME_COLOR = 0x7c3aed;
 const RESULT_COLOR = { win: 0x10b981, loss: 0xef4444, void: 0x9c98b8, push: 0x9c98b8 };
 /** A straight is played only at a price longer than this: -200 or worse goes to a parlay. */
@@ -125,11 +132,11 @@ const slim = (l, extra = {}) => ({
  * for LOWER_UNITS; a shorter one is a parlay piece. The narrative is the research's own lines: what was found, the
  * form, who the leaned player beat, the week so far, the head to head.
  */
-export function lowerCalls(board, { tomorrow } = {}) {
+export function lowerCalls(board, { tomorrow, after = 0 } = {}) {
   const straights = []; const pieces = [];
   for (const m of board?.matches ?? []) {
     const c = m.call;
-    if (c?.kind !== 'lean' || c.basis !== 'research' || !Number.isFinite(c.american) || !Number.isFinite(m.start) || etParts(m.start).date !== tomorrow) continue;
+    if (c?.kind !== 'lean' || c.basis !== 'research' || !Number.isFinite(c.american) || !Number.isFinite(m.start) || m.start <= after || etParts(m.start).date !== tomorrow) continue;
     const mine = new RegExp(`^${c.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}( \\(#\\d+\\))?: `);
     const why = LOWER_WHY.map((re) => (c.why ?? []).find((w) => (re ? re.test(w) : mine.test(w)))).filter(Boolean);
     const link = linkOk(c.link) ? c.link : null;
@@ -182,9 +189,10 @@ function parlaysOf(pieces) {
  * The night's slate from the day's leans: tomorrow's full reads, one call each, the calls most likely to land first,
  * one call for every four matches (one to six) and five units in all. `lower` is the board below the tours: its
  * researched leans for tomorrow are calls beside the tours' (lowerCalls), and its matches count toward the slate's size.
+ * `after` keeps only the matches starting later than it, and `sameDay` marks a morning catch-up (the slate is today's).
  */
-export function pregameSlate(leans, { tomorrow, matchesTomorrow = 0, lower = null } = {}) {
-  const cands = (leans ?? []).filter((l) => !l.thin && l.side && Number.isFinite(l.commenceMs) && etParts(l.commenceMs).date === tomorrow);
+export function pregameSlate(leans, { tomorrow, matchesTomorrow = 0, lower = null, after = 0, sameDay = false } = {}) {
+  const cands = (leans ?? []).filter((l) => !l.thin && l.side && Number.isFinite(l.commenceMs) && l.commenceMs > after && etParts(l.commenceMs).date === tomorrow);
   const straights = []; const pieces = [];
   for (const lean of cands) {
     const c = callOf(lean);
@@ -192,8 +200,8 @@ export function pregameSlate(leans, { tomorrow, matchesTomorrow = 0, lower = nul
     if (c.kind === 'straight') straights.push(c);
     else pieces.push({ matchId: lean.matchId, prob: c.prob, leg: c.leg });
   }
-  const below = lowerCalls(lower, { tomorrow });
-  const lowerMatches = (lower?.matches ?? []).filter((m) => Number.isFinite(m.start) && etParts(m.start).date === tomorrow).length;
+  const below = lowerCalls(lower, { tomorrow, after });
+  const lowerMatches = (lower?.matches ?? []).filter((m) => Number.isFinite(m.start) && m.start > after && etParts(m.start).date === tomorrow).length;
   const all = [...straights, ...below.straights, ...parlaysOf([...pieces, ...below.pieces])].sort((x, y) => y.prob - x.prob);
   const count = clampCalls((matchesTomorrow || cands.length) + lowerMatches);
   const calls = []; let units = 0;
@@ -203,7 +211,7 @@ export function pregameSlate(leans, { tomorrow, matchesTomorrow = 0, lower = nul
     calls.push({ ...c, n: calls.length + 1 });
     units += c.units;
   }
-  return { date: tomorrow, matches: matchesTomorrow + lowerMatches, calls, units: round2(units) };
+  return { date: tomorrow, matches: matchesTomorrow + lowerMatches, calls, units: round2(units), ...(sameDay ? { sameDay: true } : {}) };
 }
 
 function straightBlock(c) {
@@ -234,17 +242,19 @@ function parlayBlock(c) {
 /** The slate as one message: the content tags the members' role, the embed carries each call's narrative. */
 export function pregameMessage(slate, { role = null } = {}) {
   const day = dayLabel(slate.date);
+  // A morning catch-up is today's slate, and says so.
+  const when = slate.sameDay ? 'Today' : 'Tomorrow';
   const description = [
-    `Pre-game calls for **${day}**, posted tonight. Not live: each one is graded, and its result goes to the tennis results channel.`,
+    `Pre-game calls for **${day}**, posted ${slate.sameDay ? 'this morning' : 'tonight'}. Not live: each one is graded, and its result goes to the tennis results channel.`,
     '',
     ...slate.calls.flatMap((c) => [...(c.kind === 'parlay' ? parlayBlock(c) : straightBlock(c)), '']),
   ].join('\n').trim().slice(0, 4000);
   const n = slate.calls.length;
   const payload = {
-    content: role ? `<@&${role}> tomorrow's tennis leans are up` : "Tomorrow's tennis leans are up",
+    content: role ? `<@&${role}> ${when.toLowerCase()}'s tennis leans are up` : `${when}'s tennis leans are up`,
     allowed_mentions: role ? mayPing(`&${role}`) : { parse: [] },
     embeds: [{
-      color: PREGAME_COLOR, title: `🎾 Tomorrow's tennis leans · ${day}`, url: SITE, description,
+      color: PREGAME_COLOR, title: `🎾 ${when}'s tennis leans · ${day}`, url: SITE, description,
       footer: { text: `${n} lean${n === 1 ? '' : 's'} · ${round2(slate.units)}u total · pre-game, not live · perpetualpicks.com` },
     }],
   };
@@ -298,7 +308,7 @@ export function pregameConfig(env) {
 
 const write = (env, ledger) => env.POTD_KV.put(PREGAME_LEDGER_KEY, JSON.stringify(ledger), { expirationTtl: LEDGER_TTL }).catch(() => {});
 
-/** The hourly run: tomorrow's slate once from 9 PM ET, then the grading and result posts of the slates already out. */
+/** The hourly run: tomorrow's slate once from 9 PM ET (or the day's own, caught up before noon), then the grading and result posts of the slates already out. */
 export async function runPregame(env, now = Date.now(), { deps = {} } = {}) {
   const cfg = deps.config ?? pregameConfig(env);
   const fetcher = deps.fetch ?? fetch;
@@ -308,15 +318,21 @@ export async function runPregame(env, now = Date.now(), { deps = {} } = {}) {
   let dirty = false;
   const fail = (what, r) => { ledger.lastError = { at: now, what, status: r?.unknown ? 'no answer' : r?.status ?? null }; out.failed++; dirty = true; };
 
-  const tomorrow = etParts(now + 864e5).date;
   const hour = etHour(now);
-  if (cfg.hook && hour >= PREGAME_HOUR_ET && hour <= 23 && !ledger.posted[tomorrow]) {
-    const record = deps.record !== undefined ? deps.record : await readJson(env, tennisPicksKey(etParts(now).date));
+  const today = etParts(now).date;
+  // The night's post is for tomorrow. A morning whose day has no post catches up: the day's own slate, the matches still to start.
+  const sameDay = hour < CATCHUP_UNTIL_ET;
+  const tomorrow = sameDay ? today : etParts(now + 864e5).date;
+  const after = sameDay ? now + CATCHUP_LEAD_MS : 0;
+  if (cfg.hook && (sameDay || hour >= PREGAME_HOUR_ET) && !ledger.posted[tomorrow]) {
+    let record = deps.record !== undefined ? deps.record : await readJson(env, tennisPicksKey(today));
+    // Just past midnight the day's own record may not be written yet: last night's holds this day's leans.
+    if (sameDay && deps.record === undefined && !(record?.leans ?? []).length) record = (await readJson(env, tennisPicksKey(etParts(now - 864e5).date))) ?? record;
     const card = deps.card !== undefined ? deps.card : await readJson(env, TENNIS_CARD_KEY);
-    const matchesTomorrow = (card?.slate ?? []).filter((m) => !m.qualifying && Number.isFinite(Date.parse(m.date)) && etParts(Date.parse(m.date)).date === tomorrow).length;
+    const matchesTomorrow = (card?.slate ?? []).filter((m) => !m.qualifying && Number.isFinite(Date.parse(m.date)) && Date.parse(m.date) > after && etParts(Date.parse(m.date)).date === tomorrow).length;
     // The board below the tours, with the research's calls: never stops the night's post.
     const lower = deps.lower !== undefined ? deps.lower : await getTennisLower(env, now).catch(() => null);
-    const slate = pregameSlate(record?.leans ?? [], { tomorrow, matchesTomorrow, lower });
+    const slate = pregameSlate(record?.leans ?? [], { tomorrow, matchesTomorrow, lower, after, sameDay });
     if (slate.calls.length) {
       // Marked before it is sent: a run that dies mid-send does not send it twice.
       ledger.posted[tomorrow] = { state: 'sending', at: now };
