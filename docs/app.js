@@ -13395,7 +13395,7 @@ function tennisLeansShown() {
  * owner: "find the edge on each match and post those leans ... filter out
  * those pick'em matches"): both players' results, who they beat, the
  * surface, the week so far, set against the price. A lean is a match
- * where that finds an edge the price leaves room on, or a missed price;
+ * where that finds an edge the price leaves room on (a missed price, off since the first back-test, is the other kind);
  * a pick'em has none, and every match with none says why. Never tracked,
  * never in the day's units; the leans keep a tally of their own.
  */
@@ -13438,7 +13438,7 @@ function renderTennisLower() {
   const before = [s.wins + s.losses ? `${s.wins}-${s.losses} taken alone, ${signedUnits(s.units ?? 0)}u` : '', p.wins + p.losses ? `${p.wins}-${p.losses} as parlay pieces` : '', w.wins + w.losses ? `${w.wins}-${w.losses} priced as all but won` : ''].filter(Boolean);
   const tally = graded ? `<p class="row-sub tennis-lower-tally"><b>The researched leans so far</b> ${esc(now)}.${before.length ? ` Before the research, the leans off the price went ${esc(before.join(' · '))}.` : ''} A result is read from the draw: the player listed in the next round went through, so a final is never counted.</p>` : '';
   const researched = all.filter((m) => m.call?.basis === 'research').length;
-  const note = `Every match is researched: both players' recent results, who they beat and lost to, their record on the surface, the week so far and the head to head, set against the price. A lean is listed only where that finds an edge the price leaves room on, or a missed price. A pick'em gets no lean, and neither does a price that already charges for the edge. Leans, not tracked plays: half a unit at most.`;
+  const note = `Every match is researched: both players' recent results, who they beat and lost to, their record on the surface, the week so far and the head to head, set against the price. A lean is listed only where that finds a player clear of a coin flip at a price that leaves room. It can be the favourite or the underdog. A pick'em gets no lean, and neither does a price that already charges for the edge. Leans, not tracked plays: half a unit at most.`;
   const list = tennisState.lowerLeans
     ? (leans.length ? `<section class="tennis-lower" aria-label="Leans, the strongest first">${leans.map((m) => row(m, { withComp: true })).join('')}</section>` : '<p class="empty">No match with a lean right now. Every match shows the reason.</p>')
     : comps.map((g) => `<section class="tennis-lower" aria-label="${esc(g.comp ?? 'Tournament')}"><h4 class="tennis-lower-h">${esc(g.comp ?? 'Tournament')} <small>${g.rows.length} match${g.rows.length === 1 ? '' : 'es'}</small></h4>${g.rows.map((m) => row(m)).join('')}</section>`).join('');

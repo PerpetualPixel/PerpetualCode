@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { lowerTierOf, lowerTourOf, lowerShares, lowerCall, researchWhy, liveEdgeOf, rankShare, winnerFromDraw, mergeLower, lowerBoard, LOWER_GIVE_UP_MS, LOWER_KEEP_MS } from '../worker/src/tennis-lower.js';
+import { lowerTierOf, lowerTourOf, lowerShares, lowerCall, researchWhy, liveEdgeOf, rankShare, winnerFromDraw, mergeLower, lowerBoard, LOWER_RULE, LOWER_GIVE_UP_MS, LOWER_KEEP_MS } from '../worker/src/tennis-lower.js';
+/** The rule with the missed price on: off in use since the first back-test (2026-11-29), kept for when the numbers say otherwise. */
+const WITH_MISSED = { ...LOWER_RULE, edgeDog: 0.06 };
 
 const H = 3600e3;
 const NOW = Date.parse('2026-11-27T06:00:00Z');
@@ -128,7 +130,9 @@ test('a pick\'em gets no lean, nor does a price that already charges for the edg
 });
 
 test('a missed price: the book has a clear favourite, the facts make it near even, and the lean is the other player at the long price', () => {
-  const c = lowerCall(mm('A One', 'B Two', [240, -320]), null, rd('A One', 'B Two', 0.5));
+  // Off in use: the first back-test had these losing, so the same match is a pick'em on the facts.
+  assert.deepEqual([LOWER_RULE.edgeDog, lowerCall(mm('A One', 'B Two', [240, -320]), null, rd('A One', 'B Two', 0.5)).reason], [null, 'pickem']);
+  const c = lowerCall(mm('A One', 'B Two', [240, -320]), null, rd('A One', 'B Two', 0.5), WITH_MISSED);
   assert.deepEqual([c.kind, c.find, c.side, c.american, c.how], ['lean', 'price', 'a', 240, 'straight']);
   assert.match(c.why[0], /^A missed price: the book has A One at 28%, and the facts make this near even \(A One 50%\)$/);
   assert.ok(c.edge >= 0.06);
@@ -230,11 +234,11 @@ test('a lean from the research is graded from the draw and goes on the research\
     ev('1', 'Monastir Challenger 2026', 'A One', 'B Two', 1, [-150, 120]),
     ev('2', 'Monastir Challenger 2026', 'C Three', 'D Four', 1, [240, -320]),
     ev('3', 'Monastir Challenger 2026', 'E Five', 'F Six', 1, [-115, -115]),
-  ], NOW, null, reads);
+  ], NOW, null, reads, WITH_MISSED);
   assert.deepEqual([log.matches['2'].call.find, log.matches['2'].call.side], ['price', 'a']);
   // The next day: A plays D, and E plays on.
   const next = [ev('5', 'Monastir Challenger 2026', 'A One', 'D Four', 26, [-190, 145]), ev('6', 'Monastir Challenger 2026', 'G Seven', 'E Five', 26, [-150, 115])];
-  log = mergeLower(log, next, NOW + 6 * H, null, reads);
+  log = mergeLower(log, next, NOW + 6 * H, null, reads, WITH_MISSED);
   assert.deepEqual([log.matches['1'].result, log.matches['1'].call.result], ['a', 'win']);
   assert.deepEqual([log.matches['2'].result, log.matches['2'].call.result], ['b', 'loss']);
   assert.deepEqual([log.matches['3'].result, log.matches['3'].call.result], ['a', undefined]);
@@ -244,7 +248,7 @@ test('a lean from the research is graded from the draw and goes on the research\
   assert.deepEqual(log.tally.straight, { wins: 9, losses: 4, units: 1.2 });
   assert.deepEqual(log.tally.value, { wins: 3, losses: 1, units: 0.9 });
   // Read again: nothing is counted twice.
-  log = mergeLower(log, next, NOW + 7 * H, null, reads);
+  log = mergeLower(log, next, NOW + 7 * H, null, reads, WITH_MISSED);
   assert.deepEqual(log.tally.research, { wins: 1, losses: 1, units: -0.33 });
   const board = lowerBoard(log, NOW + 7 * H, null, reads);
   assert.deepEqual(board.recent.map((r) => [r.name, r.result, r.basis]).sort(), [['A One', 'win', 'research'], ['C Three', 'loss', 'research']]);
