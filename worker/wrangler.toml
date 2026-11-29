@@ -70,6 +70,8 @@ REQUIRE_AUTH = "false"
 # DISCORD_PICKS_WEBHOOK (the picks channel: the site's own picks as gold cards)
 # with DISCORD_BOT_TOKEN (the bot's token, so it can reply to a pick's card with
 # the outcome; see src/discord-picks.js),
+# DISCORD_PREGAME_WEBHOOK (the pre-game tennis leans: tomorrow's calls, one
+# message each evening from 9 PM ET, src/discord-pregame.js),
 # DISCORD_WINS_WEBHOOK (the wins channel: the day's winners, every sport, as
 # one collage with the morning's roll-ups). NEVER set any of them here as a
 # plain var: this file is public.
@@ -160,4 +162,4 @@ id = "15a94259af1c4d4cb4bc19076d0be2d9"
 # credits) and the tournament's live moneyline every three minutes at
 # most (its own cache, tennis-picks.js's LIVE_BOARD_TTL): about twenty
 # calls an hour per tournament with a match on court, and none otherwise.
-crons = ["*/15 * * * *", "7,22,37,52 * * * *", "* * * * *"]
+crons = ["*/15 * * * *", "7,22,37,52 * * * *", "* * * * *", "5 * * * *"]

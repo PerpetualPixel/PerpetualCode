@@ -1,0 +1,173 @@
+/**
+ * The pre-game tennis leans to the Discord (worker/src/discord-pregame.js): the owner's odds rules (no straight at -200
+ * or worse, a parlay over +100, a sound spread over a moneyline with less room), the slate's size, the one message with
+ * each call's narrative, grading, and the once-a-night post and its result — against a fake KV and a fake Discord.
+ */
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { callOf, pregameSlate, pregameMessage, gradeEntry, runPregame, pregameStatus, PREGAME_LEDGER_KEY, STRAIGHT_MIN, PARLAY_TARGET, MAX_UNITS, dayLabel } from '../worker/src/discord-pregame.js';
+
+const HOOK = 'https://discord.com/api/webhooks/823456789012345678/pregameDEF_ghi-jklMNOpqrSTUvwxYZ0123456789abcdefghijklmnopqrstuvwxyzABCDEF';
+const UPD = 'https://discord.com/api/webhooks/823456789012345679/updateABC_def-ghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRS';
+const ROLE = '987654321098765432';
+const TOMORROW = '2026-11-29';
+const TIP = Date.parse('2026-11-29T18:00:00Z'); // 1 PM ET on the 29th
+const NINE_PM = Date.parse('2026-11-29T02:05:00Z'); // 9:05 PM ET on the 28th
+const NOON = Date.parse('2026-11-28T17:05:00Z'); // 12:05 PM ET on the 28th
+
+function makeEnv(extra = {}) {
+  const store = new Map();
+  return { store, env: { ...extra, POTD_KV: { async get(k) { return store.get(k) ?? null; }, async put(k, v) { store.set(k, v); }, async delete(k) { store.delete(k); } } } };
+}
+function fakeDiscord() {
+  const calls = [];
+  let n = 0;
+  const fetch = async (url, init = {}) => {
+    const body = init.body ? JSON.parse(init.body) : null;
+    calls.push({ url, method: init.method ?? 'GET', body });
+    return { ok: true, status: 200, json: async () => ({ id: `90000000000000000${++n}` }) };
+  };
+  return { calls, fetch };
+}
+
+const quote = (american, book = 'DraftKings', bookId = 'draftkings') => ({ bookId, book, american, link: `https://sportsbook.${bookId}.com/bet` });
+const opt = (over = {}) => ({
+  id: 'o', market: 'ml', side: 'a', name: 'Taylor Fritz', selection: 'Taylor Fritz', short: 'Taylor Fritz ML', point: null, sideWord: null,
+  prob: 0.66, implied: 0.64, edge: 0.05, american: -180, book: 'DraftKings', bookId: 'draftkings', link: 'https://sportsbook.draftkings.com/bet', quotes: [quote(-180)],
+  ...over,
+});
+const lean = (over = {}) => ({
+  matchId: 'atp:1', tour: 'atp', event: 'Paris', round: 'R32', commenceMs: TIP, a: 'Taylor Fritz', b: 'Jessica Pegula',
+  side: 'a', name: 'Taylor Fritz', opponent: 'Jessica Pegula', thin: false, why: ['Taylor Fritz 66% to win by the read'],
+  main: opt(), sideOptions: [], setBetting: [], ...over,
+});
+const pieceLean = (i, american = -250, prob = 0.8) => {
+  const main = opt({ prob, edge: 0.05, american, quotes: [quote(american)], short: `Player ${i} ML`, selection: `Player ${i}`, name: `Player ${i}` });
+  return lean({ matchId: `atp:${i}`, a: `Player ${i}`, b: `Opp ${i}`, name: `Player ${i}`, opponent: `Opp ${i}`, main, side: 'a' });
+};
+
+test('a sound spread at -150 with more room is taken over a moneyline at -180', () => {
+  const spread = opt({ market: 'games_spread', point: -2.5, short: 'Taylor Fritz -2.5 games', prob: 0.7, edge: 0.06, american: -150, quotes: [quote(-150)] });
+  const c = callOf(lean({ sideOptions: [spread] }));
+  assert.equal(c.kind, 'straight');
+  assert.equal(c.legs[0].market, 'games_spread');
+  assert.equal(c.legs[0].american, -150);
+});
+
+test('a moneyline at -220 is never a straight: it is a parlay piece', () => {
+  const c = callOf(lean({ main: opt({ american: -220, prob: 0.8, edge: 0.05, quotes: [quote(-220)] }) }));
+  assert.equal(c.kind, 'piece');
+});
+
+test('a price of exactly -200 is a parlay piece too (-200 or worse)', () => {
+  const c = callOf(lean({ main: opt({ american: STRAIGHT_MIN, prob: 0.8, edge: 0.05, quotes: [quote(STRAIGHT_MIN)] }) }));
+  assert.equal(c.kind, 'piece');
+});
+
+test('two -250 pieces pay +96, so a third leg is added and the parlay pays over +100', () => {
+  const leans = [pieceLean(1), pieceLean(2), pieceLean(3)];
+  const slate = pregameSlate(leans, { tomorrow: TOMORROW, matchesTomorrow: 12 });
+  assert.equal(slate.calls.length, 1);
+  const p = slate.calls[0];
+  assert.equal(p.kind, 'parlay');
+  assert.equal(p.legs.length, 3);
+  assert.ok(p.american > PARLAY_TARGET, `parlay pays ${p.american}`);
+  assert.ok(p.legs.every((l) => l.american === -250));
+});
+
+test('no straight in any slate sits at -200 or worse', () => {
+  const leans = [
+    lean({ matchId: 'atp:1', main: opt({ american: -150, prob: 0.7, edge: 0.05, quotes: [quote(-150)] }) }),
+    lean({ matchId: 'atp:2', main: opt({ american: -230, prob: 0.82, edge: 0.05, quotes: [quote(-230)] }) }),
+    lean({ matchId: 'atp:3', main: opt({ american: -210, prob: 0.8, edge: 0.05, quotes: [quote(-210)] }) }),
+  ];
+  const slate = pregameSlate(leans, { tomorrow: TOMORROW, matchesTomorrow: 12 });
+  for (const c of slate.calls.filter((x) => x.kind === 'straight')) assert.ok(c.legs[0].american > STRAIGHT_MIN);
+});
+
+test('the slate is one call for every four matches, from one to six, and five units at most', () => {
+  const leans = Array.from({ length: 8 }, (_, i) => lean({ matchId: `atp:${i}`, main: opt({ american: -150, prob: 0.7, edge: 0.05, quotes: [quote(-150)] }) }));
+  assert.equal(pregameSlate(leans, { tomorrow: TOMORROW, matchesTomorrow: 8 }).calls.length, 2);
+  // Big slates: six calls at most, and the units stop it short of six when each call is a unit or more.
+  const big = (prob) => Array.from({ length: 30 }, (_, i) => lean({ matchId: `atp:${i}`, main: opt({ american: -150, prob, edge: 0.05, quotes: [quote(-150)] }) }));
+  const likely = pregameSlate(big(0.85), { tomorrow: TOMORROW, matchesTomorrow: 30 });
+  assert.equal(likely.calls.length, 3, 'three 1.5u calls fit the five units');
+  assert.ok(likely.units <= MAX_UNITS, `units ${likely.units}`);
+  const even = pregameSlate(big(0.62), { tomorrow: TOMORROW, matchesTomorrow: 30 });
+  assert.equal(even.calls.length, 5, 'five 1u calls fill the five units; a sixth would be six');
+  assert.ok(even.units <= MAX_UNITS, `units ${even.units}`);
+});
+
+test('a thin read and a lean on another day are not calls', () => {
+  const leans = [lean({ thin: true }), lean({ matchId: 'atp:9', commenceMs: Date.parse('2026-11-30T18:00:00Z') })];
+  assert.equal(pregameSlate(leans, { tomorrow: TOMORROW, matchesTomorrow: 4 }).calls.length, 0);
+});
+
+test('the message tags the members, says it is for tomorrow, and gives each call who, what, when, where, why', () => {
+  const slate = pregameSlate([lean({ main: opt({ american: -150, prob: 0.7, edge: 0.05, quotes: [quote(-150)] }) })], { tomorrow: TOMORROW, matchesTomorrow: 4 });
+  const { payload } = pregameMessage(slate, { role: ROLE });
+  assert.match(payload.content, new RegExp(`<@&${ROLE}>`));
+  assert.deepEqual(payload.allowed_mentions.roles, [ROLE]);
+  const text = payload.embeds[0].description;
+  assert.match(text, /Sunday, November 29|Sun/);
+  assert.match(text, /\*\*Who:\*\*/);
+  assert.match(text, /\*\*What:\*\*/);
+  assert.match(text, /\*\*When:\*\*/);
+  assert.match(text, /\*\*Where:\*\*/);
+  assert.match(text, /\*\*Why:\*\*/);
+  assert.match(payload.embeds[0].footer.text, /pre-game, not live/);
+});
+
+test('a parlay loses on any losing leg and wins on all of them, paying its price', () => {
+  const legOf = (i, american) => ({ matchId: `atp:${i}`, match: { a: `P${i}`, b: `O${i}` }, market: 'ml', side: 'a', point: null, sideWord: null, short: `P${i} ML`, american, prob: 0.8 });
+  const call = { kind: 'parlay', units: 1, american: 174, legs: [legOf(1, -250), legOf(2, -250), legOf(3, -250)] };
+  const won = (i) => [`atp:${i}`, { tour: 'atp', id: String(i), completed: true, statusName: 'STATUS_FINAL', winner: 'a', sets: [[6, 3], [6, 4]] }];
+  const lost = (i) => [`atp:${i}`, { tour: 'atp', id: String(i), completed: true, statusName: 'STATUS_FINAL', winner: 'b', sets: [[3, 6], [4, 6]] }];
+  const lossG = gradeEntry(call, new Map([won(1), lost(2)]));
+  assert.equal(lossG.result, 'loss');
+  assert.equal(lossG.net, -1);
+  const winG = gradeEntry(call, new Map([won(1), won(2), won(3)]));
+  assert.equal(winG.result, 'win');
+  assert.equal(winG.net, Math.round((1.4 ** 3 - 1) * 100) / 100);
+  assert.equal(gradeEntry(call, new Map([won(1)])).result, null, 'still open while a leg is not settled');
+});
+
+test('the slate posts once in the evening, and its settled calls go to the results channel', async () => {
+  const { env, store } = makeEnv();
+  const leans = [pieceLean(1), pieceLean(2), pieceLean(3)];
+  const card = { slate: [1, 2, 3].map((i) => ({ tour: 'atp', id: String(i), date: '2026-11-29T18:00:00Z', qualifying: false })) };
+  const d = fakeDiscord();
+  const deps = { fetch: d.fetch, record: { leans }, card, config: { hook: HOOK, updates: null, role: ROLE } };
+
+  assert.equal((await runPregame(env, NOON, { deps })).posted, 0, 'not before 9 PM ET');
+  assert.equal(d.calls.length, 0);
+
+  const first = await runPregame(env, NINE_PM, { deps });
+  assert.equal(first.posted, 1);
+  const again = await runPregame(env, NINE_PM + 30 * 60e3, { deps });
+  assert.equal(again.posted, 0, 'not twice');
+  assert.equal(d.calls.filter((c) => c.url.startsWith(HOOK)).length, 1);
+  assert.equal(JSON.parse(store.get(PREGAME_LEDGER_KEY)).dates[0], TOMORROW);
+
+  // Next evening, the match is in: the call settles and its result goes to the results channel once.
+  const done = { ...card, results: [1, 2, 3].map((i) => ({ tour: 'atp', id: String(i), completed: true, statusName: 'STATUS_FINAL', winner: 'a', sets: [[6, 3], [6, 4]] })) };
+  const u = fakeDiscord();
+  const res = await runPregame(env, NINE_PM + 24 * 3600e3, { deps: { fetch: u.fetch, record: { leans: [] }, card: done, config: { hook: HOOK, updates: UPD, role: ROLE } } });
+  assert.ok(res.graded >= 1, `graded ${res.graded}`);
+  assert.equal(u.calls.filter((c) => c.url.startsWith(UPD)).length, res.resultsPosted);
+  assert.ok(res.resultsPosted >= 1);
+  assert.ok([...store.keys()].some((k) => k.startsWith('discord:dayclear:tennis-results:')), 'the result card is cleared with the day');
+});
+
+test('the status says whether the channel and the results channel are set, never an address', async () => {
+  const { env } = makeEnv({ DISCORD_PREGAME_WEBHOOK: HOOK, DISCORD_UPDATES_WEBHOOK: UPD, DISCORD_LIVE_ROLE_ID: ROLE });
+  const s = await pregameStatus(env);
+  assert.equal(s.channel, true);
+  assert.equal(s.results, true);
+  assert.equal(s.role, true);
+  assert.ok(!JSON.stringify(s).includes('webhooks'));
+});
+
+test('dayLabel reads the date in ET', () => {
+  assert.equal(dayLabel(TOMORROW), 'Sunday, November 29');
+});

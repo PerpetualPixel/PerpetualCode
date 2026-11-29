@@ -153,7 +153,7 @@ export function leanFor(legs, { read = {} } = {}) {
     side, name: main.name ?? null, opponent: main.opponent ?? null, confidence: main.prob, how, units, conviction, thin,
     // Played straight, the price to take it at stops at the straight floor: shorter than that it is a parlay piece.
     howText: howText(main, how, units), main: { ...legView(main), playable: how === 'straight' ? Math.max(legView(main).playable, STRAIGHT_FLOOR) : legView(main).playable }, alternates, also, setBetting, why,
-    opponentFlags: main.opponentFlags ?? [], pMarket: read.pMarket ?? null, pModel: read.pModel ?? null, pFinal: read.pFinal ?? null,
+    sideOptions: sides.map(legView), opponentFlags: main.opponentFlags ?? [], pMarket: read.pMarket ?? null, pModel: read.pModel ?? null, pFinal: read.pFinal ?? null,
   };
 }
 

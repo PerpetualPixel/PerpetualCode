@@ -78,6 +78,7 @@ import { syncBasketballDiscord, syncFootballDiscord, basketballStatus, footballS
 import { runResultsDigest, digestStatus, DIGEST_HOUR as RESULTS_DIGEST_HOUR } from './discord-results-digest.js';
 import { purgeLiveCards } from './discord-purge.js';
 import { syncPicksDiscord, picksStatus } from './discord-picks.js';
+import { runPregame, pregameStatus, PREGAME_CRON } from './discord-pregame.js';
 import { playPage, missingPlayPage } from './play-page.js';
 import { getTennisTrends } from './tennis-trends.js';
 import { sendUfcTicketNotifications, sendUfcChangeNotifications } from './notifications.js';
@@ -526,6 +527,13 @@ export default {
     // The minute schedule is live tennis (worker/src/tennis-live-plays.js), a KV
     // read and nothing else while no match is in play, and the live channels'
     // sweep (worker/src/discord-purge.js), a KV list. Nothing below runs on it.
+    // The pre-game tennis leans (worker/src/discord-pregame.js): hourly. Tomorrow's slate goes up once from 9 PM ET,
+    // and the calls posted so far are graded, their results to the tennis results channel. Nothing else runs on it.
+    if (event.cron === PREGAME_CRON) {
+      ctx.waitUntil(runPregame(env, now).catch((e) => console.error('Pre-game leans failed:', String(e?.message ?? e).slice(0, 120))));
+      return;
+    }
+
     if (event.cron === TENNIS_LIVE_CRON) {
       // Every live card comes down 15 minutes after it went up. The sweep touches no ledger, so it runs beside the syncs.
       ctx.waitUntil(purgeLiveCards(env, now).catch((e) => console.error('Live purge failed:', String(e?.message ?? e).slice(0, 120))));
@@ -1840,7 +1848,7 @@ export default {
 
     // Whether the Discord alerts are set up and working (worker/src/discord.js): yes or no and when, never the address.
     if (pathname === '/discord/status' && request.method === 'GET') {
-      return json({ ...(await discordStatus(env)), basketball: await basketballStatus(env), football: await footballStatus(env), digest: await digestStatus(env), picks: await picksStatus(env) }, { headers: { ...cors, 'Cache-Control': 'no-store' } });
+      return json({ ...(await discordStatus(env)), basketball: await basketballStatus(env), football: await footballStatus(env), digest: await digestStatus(env), picks: await picksStatus(env), pregame: await pregameStatus(env) }, { headers: { ...cors, 'Cache-Control': 'no-store' } });
     }
 
     // Owner-only (the settings key): post the results channel's roll-ups now rather than at 6am ET
