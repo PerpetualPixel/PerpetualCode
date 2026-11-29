@@ -7760,7 +7760,13 @@ a.tennis-book:hover { background: rgba(255, 255, 255, 0.06); }
 .lb-board-head b { color: var(--text); font-weight: 700; }
 .lb-board .empty { margin: 6px 0 10px; }
 /* The order of the board, and the rest of a long one. */
-.lb-sort { display: inline-flex; align-items: center; gap: 8px; flex: 1 1 100%; color: var(--muted); font-size: 0.82rem; }
+.lb-tools { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; flex: 1 1 100%; }
+.lb-sort { display: inline-flex; align-items: center; gap: 8px; flex: 1 1 200px; min-width: 0; color: var(--muted); font-size: 0.82rem; }
+/* Unticks every selected line: over the board and on the ticket. */
+.lb-clear { flex: 0 0 auto; min-height: 40px; margin-left: auto; padding: 6px 14px; border-radius: 10px; border: 1px solid rgba(248, 113, 113, 0.55); background: rgba(248, 113, 113, 0.1); color: #fca5a5; font: inherit; font-size: 0.85rem; font-weight: 800; white-space: nowrap; cursor: pointer; touch-action: manipulation; }
+.lb-clear:hover { background: rgba(248, 113, 113, 0.2); color: #fecaca; }
+.lb-clear[hidden] { display: none; }
+.lb-count .lb-clear { min-height: 32px; padding: 3px 12px; }
 .lb-sort select { flex: 1 1 auto; min-width: 0; max-width: 280px; min-height: 40px; padding: 6px 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface-2); color: var(--text); font: inherit; }
 .lb-more { display: block; width: 100%; margin: 10px 0 6px; padding: 11px 14px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface-2); color: var(--text); font: inherit; font-weight: 700; cursor: pointer; touch-action: manipulation; }
 .lb-pick { padding: 1px 7px; border-radius: 999px; border: 1px solid rgba(124, 58, 237, 0.6); color: #c4b5fd; font-size: 0.66rem; font-weight: 800; letter-spacing: 0.04em; text-transform: uppercase; white-space: nowrap; }
@@ -7811,7 +7817,7 @@ a.tennis-book:hover { background: rgba(255, 255, 255, 0.06); }
 .lb-panel-list { display: none; gap: 8px; }
 .lb-panel.is-open .lb-panel-list { display: grid; }
 .lb-kicker { margin: 0; font-size: 0.8rem; font-weight: 800; letter-spacing: 0.04em; text-transform: uppercase; }
-.lb-count { margin: 0; padding-bottom: 8px; border-bottom: 1px solid var(--line); color: var(--muted); font-size: 0.9rem; }
+.lb-count { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0; padding-bottom: 8px; border-bottom: 1px solid var(--line); color: var(--muted); font-size: 0.9rem; }
 .lb-none, .lb-hint { margin: 0; }
 .lb-picked { display: grid; gap: 6px; max-height: 38vh; margin: 0; padding: 0; overflow-y: auto; list-style: none; }
 .lb-picked li { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
