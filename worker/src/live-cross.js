@@ -10,16 +10,21 @@
  * play at the same time, each on a number he has nearly reached, and puts them on one ticket at one book.
  *
  * A leg (safeLegs) is an Over that is short-priced for a reason:
- *   - he needs only a little more: at most CROSS_RULE.needShare of what his pace says he will still add, and
- *     never more than needMax for the stat (points 8, rebounds or assists 3);
+ *   - he needs only a little more: he already has `have` of the number (70%), needs at most CROSS_RULE.needShare
+ *     of what his pace says he will still add, and never more than needMax for the stat (points 8, rebounds or
+ *     assists 3). The first ticket made (2026-11-29) had a player on 4 points for 7.5: inside the pace test,
+ *     and not "a couple more points";
+ *   - he is having a good night: his pace is at least his average over those last games (`hot`). The owner's
+ *     players were "high performers", "hot"; a man merely on course for a quiet line is not that;
  *   - he is on pace: his projection clears the number by `cushion`;
  *   - he usually gets there: in his last `history.games` logged games (the Trends tab's game logs) he reached the
  *     number in at least `history.rate` of them. A player with no log on file is not used: there is nothing to
  *     say he usually does;
  *   - there is game left and it is still a game: between `window` of the way through, not a blowout, his side not
  *     so far ahead that the starters sit (NBA_LEAD_SITS), and he is not in foul trouble;
- *   - the price is a real one: between `legPrice`, read in the last few minutes, and not far out of line with the
- *     other books on the same number (the same test the book lists use).
+ *   - the price is a real one: between `legPrice`, read in the last few minutes, on a number at least one other
+ *     book prices too, and not far out of line with them (the same test the book lists use). A number only one
+ *     book has cannot be checked against anything.
  *
  * The ticket (buildCross) is the combination, one leg a game and all at one book, whose price is nearest `target`
  * (-150) inside `band`; three legs are taken before two. Its stake is what wins about a unit at that price
@@ -43,6 +48,8 @@ export const CROSS_RULE = {
   band: [1.45, 1.95],
   target: 1 + 100 / 150,
   window: [0.35, 0.88],
+  have: 0.7,
+  hot: 1,
   needShare: 0.6,
   needMax: { points: 8, rebounds: 3, assists: 3 },
   cushion: 0.12,
@@ -121,16 +128,22 @@ export function safeLegs(game, payload, tick, logs, { rule = CROSS_RULE, taken =
         const need = Math.ceil(o.point - cur);
         const toCome = proj - cur;
         if (!(toCome > 0) || need > rule.needMax[stat] || need > rule.needShare * toCome) continue;
+        if (cur < rule.have * o.point) continue;
         const cushion = (proj - o.point) / o.point;
         if (cushion < rule.cushion) continue;
-        const hist = historyAt(logs?.[`${p.id}:${stat}`] ?? logs?.[`${o.description}:${stat}`], o.point, rule.history.games);
+        const played = logs?.[`${p.id}:${stat}`] ?? logs?.[`${o.description}:${stat}`];
+        const hist = historyAt(played, o.point, rule.history.games);
         if (!hist || hist.games < rule.history.min || hist.hits / hist.games < rule.history.rate) continue;
-        // Out of line with the other books on this number: not a price to build on.
+        // A good night by his own measure: on pace for at least what he has averaged over those games.
+        const usual = played.map((g) => Number(g?.value)).filter(Number.isFinite).slice(0, rule.history.games);
+        const average = usual.reduce((a, v) => a + v, 0) / usual.length;
+        if (proj < rule.hot * average) continue;
+        // The number has to be priced somewhere else too, and this price not far out of line with those.
         const others = [...(market.get(lineKey(o.description, stat, o.point)) ?? new Map())].filter(([id]) => id !== bookId).map(([, price]) => implied(price));
-        if (others.length && median(others) - implied(o.price) > OUT_OF_LINE) continue;
+        if (!others.length || median(others) - implied(o.price) > OUT_OF_LINE) continue;
         const safety = Math.round((0.6 * (1 - need / toCome) + 0.4 * (hist.hits / hist.games)) * 1000) / 1000;
         const leg = { gameId: String(game.id), game: game.name ?? '', league, bookId, book: SPORTSBOOKS[bookId]?.name ?? b.key, market: m.key, stat, label: LIVE_LABEL[stat] ?? stat, player: o.description, team: p.team ?? null, athleteId: p.id ?? null,
-          point: o.point, price: o.price, decimal: americanToDecimal(o.price), current: cur, pace: proj, cushion: Math.round(cushion * 100) / 100, need, hist, safety, link: o.link ?? null, elapsed: Math.round(elapsed * 1000) / 1000, clock: tick.detail ?? null };
+          point: o.point, price: o.price, decimal: americanToDecimal(o.price), current: cur, pace: proj, cushion: Math.round(cushion * 100) / 100, need, hist, average: Math.round(average * 10) / 10, safety, link: o.link ?? null, elapsed: Math.round(elapsed * 1000) / 1000, clock: tick.detail ?? null };
         const k = `${bookId}|${lineKey(o.description, stat, o.point)}`;
         const had = out.get(k);
         if (!had || leg.price > had.price) out.set(k, leg);

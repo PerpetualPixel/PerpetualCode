@@ -50,6 +50,12 @@ test('a safe leg: needs a little more, on pace for it, usually gets there, at a 
   assert.equal(one({ tick: tickOf([{ ...man('1', 'Shai Gilgeous-Alexander', 'OKC', { points: 28 }), stats: { points: '28', fouls: '5' } }], { score: { OKC: 80, DEN: 78 } }) }), 0, 'foul trouble: his minutes are not his own');
   assert.equal(one({ logs: { '1:points': log(33, 20, 21, 29, 40, 22, 25, 31, 28, 34) } }), 0, 'over the number in 4 of 10: not usual');
   assert.equal(one({ logs: { '1:points': log(33, 31, 36) } }), 0, 'three games is too few to say what is usual');
+  assert.equal(one({ logs: { '1:points': log(52, 49, 55, 47, 51, 50, 48, 53, 46, 50) } }), 0, 'on pace for 45 when he averages 50: over the number, but not a good night by his own measure');
+  assert.equal(one({ payload: { ...P1, bookmakers: [book('fanduel', [['p', 'Shai Gilgeous-Alexander', 30.5, -600]])] } }), 0, 'a number only one book prices cannot be checked against anything');
+  // 2026-11-29, the first ticket made: a player on 4 points for 7.5 with over half the game left. Inside the pace test, and not "a couple more".
+  const quiet = safeLegs(G1, { ...P1, bookmakers: [book('fanduel', [['p', 'Shai Gilgeous-Alexander', 7.5, -425]]), book('draftkings', [['p', 'Shai Gilgeous-Alexander', 7.5, -450]])] }, tickOf([man('1', 'Shai Gilgeous-Alexander', 'OKC', { points: 4 })], { period: 2, clock: '4:48', detail: '4:48 - 2nd', score: { OKC: 40, DEN: 38 } }), { '1:points': log(9, 8, 12, 10, 7, 11, 9, 8, 10, 12) });
+  assert.deepEqual(quiet, [], 'he has barely half the number: not a leg');
+  assert.equal(sga.average, 32.9);
   assert.equal(one({ payload: { ...P1, bookmakers: [book('fanduel', [['p', 'Shai Gilgeous-Alexander', 30.5, -1200]])] } }), 0, 'shorter than -800 pays nothing');
   assert.equal(one({ payload: { ...P1, bookmakers: [book('fanduel', [['p', 'Shai Gilgeous-Alexander', 30.5, -150]])] } }), 0, 'longer than -250 is not a safe leg\'s price');
   assert.equal(one({ payload: { ...P1, bookmakers: [book('fanduel', [['p', 'Shai Gilgeous-Alexander', 30.5, -260]]), book('draftkings', [['p', 'Shai Gilgeous-Alexander', 30.5, -650]]), book('betmgm', [['p', 'Shai Gilgeous-Alexander', 30.5, -700]])] } }), 0, 'far better than every other book on the same number: not a price to build on');
