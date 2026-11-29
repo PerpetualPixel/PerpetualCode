@@ -661,13 +661,18 @@ export async function ensureLivePlays(env, game, payload, tick, { league = 'nfl'
   return record;
 }
 
-/** One watched game against its final box: {id, name, league, date, state, score, detail, built, slips}, each slip settled at one unit. */
-async function recapGame(env, g) {
+/**
+ * One watched game against its final box: {id, name, league, date, state, score, detail, built, slips}, each slip
+ * settled at one unit. The slips are the game's last build, or with `plays` (a list, even an empty one) the plays
+ * that were posted for it, each as it was posted.
+ */
+async function recapGame(env, g, { plays = null } = {}) {
   const watch = JSON.parse((await env.POTD_KV.get(liveWatchKey(g.id)).catch(() => null)) ?? 'null');
   const play = JSON.parse((await env.POTD_KV.get(livePlayKey(g.id)).catch(() => null)) ?? 'null');
   const fin = watch?.ticks?.[watch.ticks.length - 1] ?? null;
   const box = new Map((fin?.box ?? []).map((p) => [String(p.name ?? '').toLowerCase(), p]));
-  const slips = (play?.slips ?? []).map((s) => {
+  const source = plays ? [...plays].sort((a, b) => (a.postedAt ?? 0) - (b.postedAt ?? 0)) : (play?.slips ?? []);
+  const slips = source.map((s) => {
     const legs = s.legs.map((l) => {
       const p = box.get(String(l.player).toLowerCase()); const final = p ? num(p.stats?.[l.stat]) : null;
       // Where the player stood and what the pace said when the slip was built, kept with the result: the next review can ask what cushion the misses had.
@@ -675,7 +680,7 @@ async function recapGame(env, g) {
     });
     const result = legs.every((l) => l.hit === true) ? 'win' : legs.some((l) => l.hit === false) ? 'loss' : 'open';
     const decimal = Number(s.decimal) || americanToDecimal(s.american);
-    return { bookId: s.bookId, book: s.book, american: s.american, decimal, diversified: Boolean(s.diversified), result, units: result === 'win' ? Math.round((decimal - 1) * 100) / 100 : result === 'loss' ? -1 : 0, legs };
+    return { bookId: s.bookId, book: s.book, american: s.american, decimal, diversified: Boolean(s.diversified), postedAt: plays ? s.postedAt ?? null : null, result, units: result === 'win' ? Math.round((decimal - 1) * 100) / 100 : result === 'loss' ? -1 : 0, legs };
   });
   return { id: g.id, name: g.name, league: g.league ?? null, date: g.date ?? null, state: fin?.state ?? null, score: fin?.score ?? null, detail: fin?.detail ?? null,
     built: play ? { at: play.builtAt, firstAt: play.firstBuiltAt ?? null, builds: play.builds ?? null, period: play.period ?? null, clock: play.clock ?? null, elapsed: play.elapsed ?? null, score: play.score ?? null } : null, slips };
@@ -718,23 +723,56 @@ const monthOf = (iso) => { const t = Date.parse(iso); return Number.isFinite(t) 
  * read says (a game the watcher lost). Returns how many were written.
  * A few KV reads when there is nothing new: the watch index and the
  * month's ledger.
+ *
+ * What is kept for a game is every play that was POSTED for it (2026-11-29,
+ * the owner: "just ensure the website and the discord have the same
+ * plays"). `posted(league)` answers the plays a league's channel was sent
+ * (worker/src/discord-nba.js postedPlays), or null for a league with no
+ * channel. Until now the record kept the last build of each game's slips,
+ * and a slip is replaced mid-game exactly when one of its legs falls
+ * behind: what was kept was the survivors (the NBA read 40-58 and 22 units
+ * up over a week in which the plays actually posted lost). A league with
+ * no channel keeps the last build, as before; an entry says which it holds
+ * (`basis`).
  */
-export async function archiveLiveResults(env, now = Date.now()) {
+export async function archiveLiveResults(env, now = Date.now(), { posted = null } = {}) {
   const { games } = await readWatchIndex(env);
   const due = (games ?? []).filter((g) => g?.id && Number.isFinite(Date.parse(g.date)) && Date.parse(g.date) < now - 2 * 3600e3);
   const months = new Map(); let written = 0; const touched = new Set();
   const ledger = async (m) => { if (!months.has(m)) months.set(m, JSON.parse((await env.POTD_KV.get(liveResultsKey(m)).catch(() => null)) ?? 'null') ?? { month: m, games: [] }); return months.get(m); };
+  // Each league's posted plays, read once a run and grouped by game; null for a league with no channel.
+  const byLeague = new Map();
+  const postsOf = async (g) => {
+    if (!posted) return null;
+    const lg = g.league ?? 'nfl';
+    if (!byLeague.has(lg)) {
+      const list = await Promise.resolve(posted(lg)).catch(() => null);
+      const map = list ? new Map() : null;
+      for (const p of list ?? []) { const k = String(p.gameId); if (!map.has(k)) map.set(k, []); map.get(k).push(p); }
+      byLeague.set(lg, map);
+    }
+    const map = byLeague.get(lg);
+    return map ? (map.get(String(g.id)) ?? []) : null;
+  };
   for (const g of due) {
     const m = monthOf(g.date); if (!m) continue;
     const book = await ledger(m);
     const at = book.games.findIndex((x) => String(x.id) === String(g.id));
+    const plays = await postsOf(g);
     // Kept already. A slip kept while a leg's player was still missing from the box is looked at again for a day and a half, in case the box filled in.
     const reopen = at >= 0 && book.games[at].slips.some((s) => s.result === 'open') && Date.parse(g.date) > now - 36 * 3600e3;
-    if (at >= 0 && !reopen) continue;
-    const r = await recapGame(env, g);
+    // Kept as its last build while its posted plays are still on file: written again from those, once.
+    const rebase = at >= 0 && book.games[at].basis !== 'posted' && Boolean(plays?.length);
+    if (at >= 0 && !reopen && !rebase) continue;
+    const r = await recapGame(env, g, { plays });
     if (r.state !== 'post' && Date.parse(g.date) > now - 12 * 3600e3) continue;
-    const entry = { id: r.id, name: r.name, league: r.league, date: r.date, slips: r.slips.map((s) => ({ bookId: s.bookId, book: s.book, american: s.american, result: s.result, units: s.units, legs: s.legs.map((l) => ({ player: l.player, label: l.label, point: l.point, hit: l.hit })) })) };
-    if (at >= 0) { if (!entry.slips.length || JSON.stringify(entry.slips.map((s) => s.result)) === JSON.stringify(book.games[at].slips.map((s) => s.result))) continue; book.games[at] = entry; }
+    const entry = { id: r.id, name: r.name, league: r.league, date: r.date, ...(plays ? { basis: 'posted' } : {}), slips: r.slips.map((s) => ({ bookId: s.bookId, book: s.book, american: s.american, result: s.result, units: s.units, ...(s.postedAt ? { postedAt: s.postedAt } : {}), legs: s.legs.map((l) => ({ player: l.player, label: l.label, point: l.point, hit: l.hit })) })) };
+    if (at >= 0) {
+      const same = JSON.stringify(entry.slips.map((s) => s.result)) === JSON.stringify(book.games[at].slips.map((s) => s.result));
+      // A game re-read with nothing new to say is left; one being put on its posted plays is written whatever they say.
+      if (!rebase && (!entry.slips.length || same)) continue;
+      book.games[at] = entry;
+    }
     else book.games.push(entry);
     written++; touched.add(m);
   }
