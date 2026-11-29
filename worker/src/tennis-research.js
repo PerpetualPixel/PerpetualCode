@@ -42,9 +42,11 @@
  */
 import { nameKey } from './tennis-card-parse.js';
 import { rankOf, getLowerRanks } from './tennis-lower-ranks.js';
+import { edgeCall, LOWER_RULE } from './tennis-lower.js';
 
 export const RESEARCH_STATE_KEY = 'tennis:research:state';
 export const RESEARCH_RATINGS_KEY = 'tennis:research:ratings';
+export const RESEARCH_BACKTEST_KEY = 'tennis:research:backtest';
 const HOST = 'tennis-api-atp-wta-itf.p.rapidapi.com';
 /** The free plan's share of the source's 50 calls a day: the live scores take 10, the grading a handful, the rankings a few on a Monday. */
 export const RESEARCH_DAILY = 20;
@@ -234,17 +236,21 @@ const expect = (ra, rb) => 1 / (1 + 10 ** ((rb - ra) / 400));
  * rankings. Returns a Map of `${tour}:${id}` to {name, c, r, n, last,
  * r30, ranked, s: {hard: [r, n], clay: [r, n], grass: [r, n]}}: `r` the
  * rating, `n` the matches on file, `last` the day of the latest, `r30`
- * the rating thirty days before `now`.
+ * the rating thirty days before `now`. `onMatch(m, winner, loser, net)`
+ * is shown each match before it is counted, the two players as they
+ * stood going in and the winner's net head to head: what a read of that
+ * match would have had (the back-test).
  */
-export function rateMatches(rows, ranks = null, { now = Date.now() } = {}) {
+export function rateMatches(rows, ranks = null, { now = Date.now(), onMatch = null } = {}) {
   const players = new Map();
+  const met = new Map();
   const monthAgo = dayStr(now - 30 * 864e5);
   const get = (tour, id, name, c, tier) => {
     const key = `${tour}:${id}`;
     let p = players.get(key);
     if (!p) {
       const rk = rankOf(ranks?.[tour] ?? null, name);
-      p = { name, c: c ?? null, r: rk ? ratingFromPoints(rk.points) : UNRANKED_START[tier] ?? UNRANKED_START.other, n: 0, last: null, r30: null, ranked: Boolean(rk), s: {} };
+      p = { name, c: c ?? null, r: rk ? ratingFromPoints(rk.points) : UNRANKED_START[tier] ?? UNRANKED_START.other, n: 0, last: null, r30: null, ranked: Boolean(rk), s: {}, days: [], retLoss: false };
       players.set(key, p);
     }
     if (name) p.name = name;
@@ -254,6 +260,13 @@ export function rateMatches(rows, ranks = null, { now = Date.now() } = {}) {
   for (const m of rows) {
     const w = get(m.tour, m.w_id, m.w_name, m.w_c, m.tier); const l = get(m.tour, m.l_id, m.l_name, m.l_c, m.tier);
     if (m.day >= monthAgo) { if (w.r30 == null) w.r30 = w.r; if (l.r30 == null) l.r30 = l.r; }
+    const pair = `${m.tour}:${Math.min(m.w_id, m.l_id)}:${Math.max(m.w_id, m.l_id)}`;
+    const net = (met.get(pair) ?? 0) * (m.w_id < m.l_id ? 1 : -1);
+    if (onMatch) onMatch(m, w, l, net);
+    met.set(pair, (met.get(pair) ?? 0) + (m.w_id < m.l_id ? 1 : -1));
+    const played = setsOf(m.score).length;
+    for (const p of [w, l]) { p.days.push([m.day, played]); if (p.days.length > 6) p.days.shift(); }
+    w.retLoss = false; l.retLoss = m.kind === 'ret';
     const weight = m.kind === 'ret' ? RET_WEIGHT : 1;
     const e = expect(w.r, l.r);
     const kw = kOf(w.n, w.ranked ? RANKED_PRIOR : UNRANKED_PRIOR) * weight; const kl = kOf(l.n, l.ranked ? RANKED_PRIOR : UNRANKED_PRIOR) * weight;
@@ -338,11 +351,123 @@ export async function rebuildRatings(env, now = Date.now(), days = RESEARCH_DAYS
   await ensureResearchTables(env);
   const rows = await allRows(env, dayStr(now - days * 864e5));
   const ranks = await getLowerRanks(env).catch(() => null);
-  const players = rateMatches(rows, ranks, { now });
+  // The same pass tests the rule: each match's read as it would have stood going in, against the price the source kept and the result.
+  const samples = [];
+  const players = rateMatches(rows, ranks, { now, onMatch: (m, w, l, net) => { const s = sampleOf(m, w, l, net); if (s) samples.push(s); } });
   await env.POTD_KV.put(RESEARCH_RATINGS_KEY, JSON.stringify(packRatings(players, now, { matches: rows.length, from: rows[0]?.day ?? null, to: rows.at(-1)?.day ?? null })), { expirationTtl: STATE_TTL });
+  await env.POTD_KV.put(RESEARCH_BACKTEST_KEY, JSON.stringify({ at: now, from: rows[0]?.day ?? null, to: rows.at(-1)?.day ?? null, matches: rows.length, ...summariseBacktest(samples) }), { expirationTtl: STATE_TTL }).catch(() => {});
   return { players: players.size, matches: rows.length };
 }
 export const getResearchRatings = (env) => readJson(env, RESEARCH_RATINGS_KEY);
+export const getResearchBacktest = (env) => readJson(env, RESEARCH_BACKTEST_KEY);
+
+/* ---------------------------------------------------------------- what is set on a rating for the match, and the test of the rule */
+
+/**
+ * What is set on a rating for the match itself, in rating points (twenty
+ * is about three points of win share between even players). They are
+ * small on purpose: the results are the read, and these are the things a
+ * results table cannot see. Each is said on the card when it applies.
+ */
+export const READ_ADJUST = { home: 20, rust: -30, load: -15, retired: -40, h2h: 15, h2hCap: 30 };
+/** No match in this many days is rust; a retirement inside RETIRED_DAYS is still a doubt. */
+export const RUST_DAYS = 35;
+export const RETIRED_DAYS = 14;
+const daysBetween = (from, to) => Math.round((Date.parse(`${to}T12:00:00Z`) - Date.parse(`${from}T12:00:00Z`)) / 864e5);
+/** The rating points a player's flags are worth: {home, rust, load, retired}. */
+export const flagPoints = (f) => (f.home ? READ_ADJUST.home : 0) + (f.rust ? READ_ADJUST.rust : 0) + (f.load ? READ_ADJUST.load : 0) + (f.retired ? READ_ADJUST.retired : 0);
+/** The rating points of a head to head, for the player who leads it by `net`. */
+export const h2hPoints = (net) => Math.sign(net) * Math.min(READ_ADJUST.h2hCap, Math.abs(net) * READ_ADJUST.h2h);
+/** A player's flags going into a match on `day`, from the ratings' running state. */
+function flagsGoingIn(p, day, country) {
+  const off = p.last ? daysBetween(p.last, day) : null;
+  const from = addDays(day, -3);
+  const last3 = p.days.filter(([d]) => d >= from);
+  return { home: Boolean(country && p.c && String(country).toUpperCase() === String(p.c).toUpperCase()), rust: off != null && off > RUST_DAYS, retired: Boolean(p.retLoss) && off != null && off <= RETIRED_DAYS, load: last3.length >= 3 && last3.reduce((n, [, s]) => n + s, 0) >= 7 };
+}
+
+/** The matches each player needs on file for a read: fewer than the first is no read, fewer than the second a partial one. */
+export const READ_PARTIAL = 4;
+export const READ_FULL = 8;
+
+/**
+ * One match as the back-test keeps it, from the two players as they stood
+ * going in: the research's share for the winner with and without the
+ * match's adjustments, the price's share for the winner, the two prices.
+ * Null for a match with no prices, above the Challenger and ITF levels,
+ * or with too little on file for either player.
+ */
+function sampleOf(m, w, l, net) {
+  if (!(m.w_odd > 1) || !(m.l_odd > 1) || (m.tier ?? 0) > 1) return null;
+  const least = Math.min(w.n, l.n);
+  if (least < READ_PARTIAL) return null;
+  const surface = surfaceOf(m.court, m.court_name);
+  const rw = ratingOn(w, surface); const rl = ratingOn(l, surface);
+  const fw = flagsGoingIn(w, m.day, m.country); const fl = flagsGoingIn(l, m.day, m.country);
+  const iw = 1 / m.w_odd; const il = 1 / m.l_odd;
+  return { p0: expect(rw, rl), p: expect(rw + flagPoints(fw) + h2hPoints(net), rl + flagPoints(fl)), mk: iw / (iw + il), iw, il, wOdd: m.w_odd, lOdd: m.l_odd, depth: least >= READ_FULL ? 'full' : 'partial', odd: (m.w_id + m.l_id) % 2 === 1, ret: m.kind === 'ret' };
+}
+
+/** The rules the back-test runs side by side: the one in use, and each of its numbers moved. */
+export const BACKTEST_RULES = {
+  'in use': LOWER_RULE,
+  'weight 0.3': { ...LOWER_RULE, weight: { full: 0.3, partial: 0.2 } },
+  'weight 0.7': { ...LOWER_RULE, weight: { full: 0.7, partial: 0.5 } },
+  'edge 0.02': { ...LOWER_RULE, edge: 0.02 },
+  'edge 0.05': { ...LOWER_RULE, edge: 0.05, edgeDog: 0.08 },
+  'edge 0.08': { ...LOWER_RULE, edge: 0.08, edgeDog: 0.1 },
+  'no missed prices': { ...LOWER_RULE, edgeDog: 9 },
+  'full reads only': { ...LOWER_RULE, weight: { full: 0.5 } },
+  'no limit apart': { ...LOWER_RULE, apart: 9 },
+};
+
+/**
+ * The back-test's figures from its samples: how well the price, the
+ * research and blends of the two called the winners (log loss, lower is
+ * better); how the research's disagreements with the price turned out;
+ * and each rule's leans at a unit each, at the prices the source kept.
+ */
+export function summariseBacktest(samples) {
+  const r3 = (x) => Math.round(x * 1000) / 1000; const r2 = (x) => Math.round(x * 100) / 100;
+  const n = samples.length;
+  if (!n) return { samples: 0 };
+  const loss = (f) => r3(-samples.reduce((t, s) => t + Math.log(Math.min(0.999, Math.max(0.001, f(s)))), 0) / n);
+  const calls = { price: loss((s) => s.mk), research: loss((s) => s.p), 'research, no adjustments': loss((s) => s.p0) };
+  for (const w of [0.2, 0.3, 0.4, 0.5, 0.6, 0.7]) calls[`blend ${w}`] = loss((s) => s.mk + w * (s.p - s.mk));
+  // Where the research and the price disagree about a player, how often that player won, against what the price said.
+  const gaps = [[0.05, 0.1], [0.1, 0.15], [0.15, 0.25], [0.25, 1]].map(([lo, hi]) => {
+    let k = 0; let won = 0; let priced = 0; let units = 0;
+    for (const s of samples) {
+      // The side the research likes more than the price does: the winner's when its share by research is the higher of the two.
+      const up = s.p - s.mk; const side = up >= 0 ? 'w' : 'l'; const gap = Math.abs(up);
+      if (gap < lo || gap >= hi) continue;
+      k += 1; priced += side === 'w' ? s.mk : 1 - s.mk;
+      if (side === 'w') { won += 1; units += s.wOdd - 1; } else units -= 1;
+    }
+    return { gap: `${lo}-${hi}`, n: k, won: k ? r3(won / k) : null, priced: k ? r3(priced / k) : null, units: r2(units), roi: k ? r3(units / k) : null };
+  });
+  const rules = {};
+  for (const [name, rule] of Object.entries(BACKTEST_RULES)) {
+    const t = { leans: 0, wins: 0, units: 0, edge: { n: 0, wins: 0, units: 0 }, price: { n: 0, wins: 0, units: 0 }, fav: { n: 0, wins: 0, units: 0 }, dog: { n: 0, wins: 0, units: 0 }, none: {} };
+    for (const s of samples) {
+      // Which of the two is called player A is the match's own coin: the rule must not know the winner.
+      const aWon = s.odd;
+      const pModel = aWon ? s.p : 1 - s.p; const mA = aWon ? s.mk : 1 - s.mk;
+      const implied = aWon ? { a: s.iw, b: s.il } : { a: s.il, b: s.iw };
+      const c = edgeCall({ pModel, market: { a: mA, b: 1 - mA }, implied, depth: s.depth }, rule);
+      if (c.kind !== 'lean') { t.none[c.reason] = (t.none[c.reason] ?? 0) + 1; continue; }
+      const win = (c.side === 'a') === aWon; const taken = win ? s.wOdd : s.lOdd; const u = win ? taken - 1 : -1;
+      t.leans += 1; t.wins += win ? 1 : 0; t.units += u;
+      // By what was found (a clear edge, a missed price) and by the price taken (under even money, or even and over).
+      for (const b of [t[c.find], taken >= 2 ? t.dog : t.fav]) { b.n += 1; b.wins += win ? 1 : 0; b.units += u; }
+    }
+    const fin = (b) => ({ n: b.n, wins: b.wins, units: r2(b.units), roi: b.n ? r3(b.units / b.n) : null });
+    rules[name] = { leans: t.leans, wins: t.wins, units: r2(t.units), roi: t.leans ? r3(t.units / t.leans) : null, share: r3(t.leans / n), edge: fin(t.edge), price: fin(t.price), fav: fin(t.fav), dog: fin(t.dog), none: t.none };
+  }
+  // Every favourite by the price at a unit each: what the book's cut costs with no read at all.
+  let favUnits = 0; for (const s of samples) favUnits += s.mk >= 0.5 ? s.wOdd - 1 : -1;
+  return { samples: n, full: samples.filter((s) => s.depth === 'full').length, cut: r3(samples.reduce((t, s) => t + s.iw + s.il - 1, 0) / n), calls, gaps, rules, favourites: { units: r2(favUnits), roi: r3(favUnits / n) } };
+}
 
 /* ---------------------------------------------------------------- the reader */
 
@@ -474,22 +599,8 @@ const READS_VERSION = 1;
 const READS_TTL = 3 * 86400;
 /** A player's latest matches read for a match. */
 export const HISTORY_ROWS = 40;
-/** The matches each player needs on file in the last READ_WINDOW_DAYS for a read: fewer than the first is no read, fewer than the second a partial one. */
-export const READ_PARTIAL = 4;
-export const READ_FULL = 8;
+/** The days back a player's matches count toward a read's depth. */
 export const READ_WINDOW_DAYS = 120;
-/**
- * What is set on a rating for the match itself, in rating points (twenty
- * is about three points of win share between even players). They are
- * small on purpose: the results are the read, and these are the things a
- * results table cannot see. Each is said on the card when it applies.
- */
-export const READ_ADJUST = { home: 20, rust: -30, load: -15, retired: -40, h2h: 15, h2hCap: 30 };
-/** No match in this many days is rust; a retirement inside RETIRED_DAYS is still a doubt. */
-export const RUST_DAYS = 35;
-export const RETIRED_DAYS = 14;
-
-const daysBetween = (from, to) => Math.round((Date.parse(`${to}T12:00:00Z`) - Date.parse(`${from}T12:00:00Z`)) / 864e5);
 const STOP = new Set(['itf', 'atp', 'wta', 'men', 'mens', 'women', 'womens', 'challenger', 'ch', 'singles', 'open', 'de', 'the', 'tour', 'world', 'tennis', 'cup', 'trophy', 'international', '125', '125k']);
 const eventWords = (name) => String(name ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9 ]+/g, ' ').split(/\s+/).filter((w) => w && !STOP.has(w) && !/^\d+$/.test(w));
 const levelWord = (name) => /\b([mw])\s?(\d{2,3})\b/i.exec(String(name ?? ''))?.slice(1).join('').toLowerCase() ?? null;
@@ -577,13 +688,8 @@ export function matchRead(m, { playerA, playerB, rowsA, rowsB, event = null, now
   const least = Math.min(a.n, b.n);
   const depth = least >= READ_FULL ? 'full' : least >= READ_PARTIAL ? 'partial' : 'thin';
   const adjust = [];
-  for (const [side, p] of [['a', a], ['b', b]]) {
-    if (p.home) adjust.push({ side, points: READ_ADJUST.home, what: 'home' });
-    if (p.flags.includes('rust')) adjust.push({ side, points: READ_ADJUST.rust, what: 'rust' });
-    if (p.flags.includes('load')) adjust.push({ side, points: READ_ADJUST.load, what: 'load' });
-    if (p.flags.includes('retired')) adjust.push({ side, points: READ_ADJUST.retired, what: 'retired' });
-  }
-  if (h2h && h2h.a !== h2h.b) { const net = h2h.a - h2h.b; adjust.push({ side: net > 0 ? 'a' : 'b', points: Math.min(READ_ADJUST.h2hCap, Math.abs(net) * READ_ADJUST.h2h), what: 'h2h' }); }
+  for (const [side, p] of [['a', a], ['b', b]]) for (const what of ['home', 'rust', 'load', 'retired']) if (what === 'home' ? p.home : p.flags.includes(what)) adjust.push({ side, points: READ_ADJUST[what], what });
+  if (h2h && h2h.a !== h2h.b) { const net = h2h.a - h2h.b; adjust.push({ side: net > 0 ? 'a' : 'b', points: Math.abs(h2hPoints(net)), what: 'h2h' }); }
   const plus = (side) => adjust.filter((x) => x.side === side).reduce((n, x) => n + x.points, 0);
   const pModel = depth === 'thin' ? null : Math.round(shareFromRatings(ratingOn(playerA, surface) + plus('a'), ratingOn(playerB, surface) + plus('b')) * 1000) / 1000;
   return { ...base, depth, ...(depth === 'thin' ? { missing: [a.n < READ_PARTIAL ? m.a : null, b.n < READ_PARTIAL ? m.b : null].filter(Boolean) } : {}), a, b, h2h, adjust, pModel };

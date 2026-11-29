@@ -69,7 +69,7 @@ import { getTennisLive } from './tennis-live.js';
 import { runTennisLiveTick, getTennisLivePlays, TENNIS_LIVE_CRON } from './tennis-live-plays.js';
 import { runLowerLiveTick, getLowerLive } from './tennis-lower-live.js';
 import { runLowerRanksTick, lowerRanksStatus } from './tennis-lower-ranks.js';
-import { runResearchTick, researchStatus } from './tennis-research.js';
+import { runResearchTick, researchStatus, getResearchBacktest } from './tennis-research.js';
 // After a read of the Challenger and ITF scores the Discord sync runs each minute for this long, so every lean it opened is posted and a refused post is tried again.
 const LOWER_SYNC_MS = 6 * 60e3;
 let lowerSyncUntil = 0;
@@ -1742,6 +1742,10 @@ export default {
     // Where the research behind the Challenger and ITF reads stands: public results and counts, nothing of an account.
     if (pathname === '/tennis/research' && request.method === 'GET') {
       return json(await researchStatus(env), { headers: { ...cors, 'Cache-Control': 'no-store' } });
+    }
+    // The lean rule tested against the results on file and the prices kept with them: made with the ratings, read here.
+    if (pathname === '/tennis/research/backtest' && request.method === 'GET') {
+      return json((await getResearchBacktest(env)) ?? { samples: 0 }, { headers: { ...cors, 'Cache-Control': 'no-store' } });
     }
     if (pathname === '/tennis/parlay' && request.method === 'GET') {
       return json(await getTennisParlay(env), { headers: { ...cors, 'Cache-Control': 'public, max-age=120' } });
