@@ -19,17 +19,26 @@
  *   node scripts/tennis-fanduel.mjs --dry-run  read and print, write nothing
  *   node scripts/tennis-fanduel.mjs --dump     print every market and runner name read
  *   node scripts/tennis-fanduel.mjs --list     print every singles match on FanDuel's page and whether the card has it
+ *   node scripts/tennis-fanduel.mjs --post-leans  after the read, ask the worker for a manual post of today's pre-game slate
  *
  * The same read of the page also keeps the board of the matches below the
  * tours (2026-11-27, worker/src/tennis-lower.js): every Challenger and ITF
  * singles match with its moneyline, which the page itself carries, so it
  * costs no read of its own. A match the page lists without its moneyline
  * is read from its own page, the soonest first, a few a run.
+ *
+ * A side on that board whose moneyline is too short for a parlay leg
+ * (2026-11-30, the owner: "a -600 ML, we need to look at the players
+ * spread or to win 2-0 sets at a better price or not at all") has its
+ * match's own page read for the two other ways in: the set betting and
+ * the game spread, kept with the match (`alt`, worker/src/tennis-lower.js
+ * lowerAltOf). A few matches a run, the soonest first, each again once
+ * its read is twenty minutes old.
  */
 import { readKv, writeKv } from './lib/kv.mjs';
 import { trimFanduelMarket, fanduelSlipId } from '../worker/src/ufc-fanduel.js';
 import { TENNIS_FANDUEL_KEY, FANDUEL_TENNIS_TABS, FANDUEL_TENNIS_TYPES, fanduelPlayers, samePlayer } from '../worker/src/tennis-fanduel.js';
-import { TENNIS_LOWER_KEY, LOWER_READS_KEY, lowerTierOf, mergeLower, lowerBoard } from '../worker/src/tennis-lower.js';
+import { TENNIS_LOWER_KEY, LOWER_READS_KEY, lowerTierOf, mergeLower, lowerBoard, lowerAltOf, altLegOf, LOWER_LEG_FLOOR, LOWER_ALT_EVERY_MS, LOWER_ALT_READS, PREGAME_ASK_KEY } from '../worker/src/tennis-lower.js';
 import { LOWER_RANKS_KEY } from '../worker/src/tennis-lower-ranks.js';
 
 const API = 'https://sbapi.nj.sportsbook.fanduel.com/api';
@@ -63,7 +72,7 @@ function moneyline(market, [pa, pb]) {
 }
 
 /** The Challenger and ITF singles on the page with their moneylines, folded into the log (KV tennis:lower). Never stops the card's own read. */
-async function readLower({ att, comps, now, dry, list, say }) {
+async function readLower({ att, comps, now, dry, list, dump, post, say }) {
   const pageMoney = new Map();
   // An event carries no word on whether it is in play; its market does.
   const inPlay = new Set();
@@ -91,6 +100,26 @@ async function readLower({ att, comps, now, dry, list, say }) {
   // The research's read of each match (worker/src/tennis-research.js): a lean is made from it, never from the price alone.
   const reads = (await readKv(LOWER_READS_KEY).catch(() => null))?.reads ?? null;
   const log = mergeLower(before, board, now, ranks, reads);
+  // The other ways in for a side too short to be a parlay leg: the match's own page, its set markets beside the default tab.
+  const short = Object.values(log.matches).filter((m) => !m.live && !m.result && m.start > now && m.ml && Math.min(m.ml.a, m.ml.b) < LOWER_LEG_FLOOR && (m.call?.kind === 'lean' || m.call?.reason === 'priced'));
+  const due = short.filter((m) => !(now - (m.alt?.at ?? 0) < LOWER_ALT_EVERY_MS)).sort((x, y) => x.start - y.start).slice(0, LOWER_ALT_READS);
+  for (const m of due) {
+    const markets = new Map();
+    for (const tab of [null, ...FANDUEL_TENNIS_TABS]) {
+      try {
+        const body = await getJson(`${API}/event-page?_ak=${AK}&eventId=${m.id}${tab ? `&tab=${tab}` : ''}&timezone=America%2FNew_York`);
+        for (const mk of Object.values((body.attachments ?? body).markets ?? {})) { if (!FANDUEL_TENNIS_TYPES.has(mk.marketType)) continue; const t = trimFanduelMarket(mk); if (t && !markets.has(t.marketId)) markets.set(t.marketId, t); }
+      } catch (err) { say(`  ! ${m.a} v ${m.b}${tab ? ` tab ${tab}` : ''}: ${err.message}`); }
+      await pause(500);
+    }
+    const found = [...markets.values()];
+    // A page with neither market is kept as an empty read, so it is not asked again until the next one is due.
+    m.alt = lowerAltOf({ name: `${m.a} v ${m.b}`, markets: found }, now) ?? { at: now, a: [], b: [] };
+    const side = m.ml.a < m.ml.b ? 'a' : 'b'; const leg = altLegOf(m, side, now);
+    say(`  other markets, ${m[side]} (${m.ml[side]}) v ${m[side === 'a' ? 'b' : 'a']}: ${m.alt[side].map((o) => `${o.market} ${o.point} ${o.american}`).join(', ') || 'none read'}; the leg: ${leg ? `${leg.market} ${leg.point} at ${leg.american}` : 'none inside the band'}`);
+    if (dump) for (const mk of found) console.log(`    ${mk.marketType} | ${mk.marketName} | ${mk.runners.map((r) => `${r.runnerName}${r.handicap ? ` (${r.handicap})` : ''} ${r.american ?? '-'}`).join(' ; ').slice(0, 500)}`);
+  }
+  if (short.length) say(`lower tiers: ${short.length} sides too short for a parlay leg, ${due.length} matches' own pages read for the set betting and the game spread`);
   const view = lowerBoard(log, now, ranks, reads);
   const leans = view.matches.filter((m) => m.call.kind === 'lean');
   const graded = Object.values(log.matches).filter((m) => m.gradedAt === now && m.result && m.result !== 'unknown').length;
@@ -109,6 +138,8 @@ async function readLower({ att, comps, now, dry, list, say }) {
   if (!board.length && !before) return;
   await writeKv([{ key: TENNIS_LOWER_KEY, value: log }], { ttlSeconds: 14 * 86400, say });
   say(`wrote ${TENNIS_LOWER_KEY}: ${Object.keys(log.matches).length} matches, ${bytes} bytes`);
+  // A manual post of today's pre-game slate, asked for here because this read is the one it should be made from: the worker answers it once, inside a few minutes.
+  if (post) { await writeKv([{ key: PREGAME_ASK_KEY, value: { at: Date.now() } }], { ttlSeconds: 1800, say }); say(`asked the worker for a manual post of today's pre-game slate`); }
 }
 
 async function main() {
@@ -134,7 +165,7 @@ async function main() {
     for (const m of slate) console.log(`    card: ${m.tour} ${m.eventName} [${m.tier}] ${m.round} | ${m.a.name} v ${m.b.name} | ${m.date}`);
     const all = Object.values(att.events ?? {}); console.log(`    events on the page: ${all.length}; competitions: ${[...new Set(all.map((e) => comps[e.competitionId]?.name ?? '?'))].join(' | ')}`);
   }
-  try { await readLower({ att, comps, now, dry, list: args.includes('--list'), say }); } catch (e) { say(`! lower tiers: ${e.message}`); }
+  try { await readLower({ att, comps, now, dry, list: args.includes('--list'), dump, post: args.includes('--post-leans'), say }); } catch (e) { say(`! lower tiers: ${e.message}`); }
   const events = [];
   for (const f of wanted) {
     const markets = new Map();

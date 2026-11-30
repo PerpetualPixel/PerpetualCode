@@ -6,7 +6,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { linesOf } from '../worker/src/tennis-leans.js';
-import { callOf, pregameSlate, pregameMessage, gradeEntry, runPregame, pregameStatus, PREGAME_LEDGER_KEY, STRAIGHT_MIN, PARLAY_TARGET, MAX_UNITS, dayLabel } from '../worker/src/discord-pregame.js';
+import { callOf, pregameSlate, pregameMessage, gradeEntry, runPregame, runPregameAsk, pregameStatus, PREGAME_LEDGER_KEY, PREGAME_SLATE_KEY, STRAIGHT_MIN, PARLAY_TARGET, MAX_UNITS, LEG_FLOOR, SCORE_WAIT_MS, dayLabel } from '../worker/src/discord-pregame.js';
 
 const HOOK = 'https://discord.com/api/webhooks/823456789012345678/pregameDEF_ghi-jklMNOpqrSTUvwxYZ0123456789abcdefghijklmnopqrstuvwxyzABCDEF';
 const UPD = 'https://discord.com/api/webhooks/823456789012345679/updateABC_def-ghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRS';
@@ -226,7 +226,7 @@ test('dayLabel reads the date in ET', () => {
 
 // --- the researched leans below the tours ---
 import { lowerCalls, lowerLegId, LOWER_UNITS } from '../worker/src/discord-pregame.js';
-import { mergeLower, lowerBoard, TENNIS_LOWER_KEY, LOWER_RULE } from '../worker/src/tennis-lower.js';
+import { mergeLower, lowerBoard, TENNIS_LOWER_KEY, LOWER_RULE, PREGAME_ASK_KEY } from '../worker/src/tennis-lower.js';
 /** The rule with the missed price on (it is off in use since 2026-11-29): the card still has to say one right when it is turned back on. */
 const WITH_MISSED = { ...LOWER_RULE, edgeDog: 0.06 };
 
@@ -247,7 +247,17 @@ test('the researched leans below the tours are calls: an edge or a missed price 
   assert.deepEqual(lowerCalls(lowerBoard(log, NINE_PM, null, reads), { tomorrow: TOMORROW }).straights.map((c) => c.legs[0].short), ['A One ML']);
   const { straights, pieces } = lowerCalls(board, { tomorrow: TOMORROW });
   assert.deepEqual(straights.map((c) => [c.legs[0].short, c.american, c.units, c.legs[0].find, c.legs[0].matchId]), [['A One ML', -150, LOWER_UNITS, 'edge', 'lower:1'], ['C Three ML', 240, LOWER_UNITS, 'price', 'lower:2']]);
-  assert.deepEqual(pieces.map((p) => [p.leg.short, p.leg.american]), [['E Five ML', -400], ['G Seven ML', -400]]);
+  // A lean at -400 is too short for a parlay leg: with nothing else read from its page it is no piece at all.
+  assert.deepEqual(pieces, []);
+  // With the match's own page read (straight sets at -150, the game spread at -120) it goes on a ticket to win 2-0, never on the moneyline.
+  const alt = (id) => ({ at: NINE_PM, a: [{ market: 'games_spread', point: -4.5, american: -120, link: `https://sportsbook.fanduel.com/addToBetslip?marketId=g${id}&selectionId=1` }, { market: 'set_spread', point: -1.5, american: -150, link: `https://sportsbook.fanduel.com/addToBetslip?marketId=s${id}&selectionId=1` }], b: [] });
+  const withAlt = { ...log, matches: { ...log.matches, 3: { ...log.matches['3'], alt: alt(3) }, 4: { ...log.matches['4'], alt: alt(4) } } };
+  const short = lowerCalls(lowerBoard(withAlt, NINE_PM, null, reads, WITH_MISSED), { tomorrow: TOMORROW }).pieces;
+  assert.deepEqual(short.map((p) => [p.leg.short, p.leg.market, p.leg.point, p.leg.american, p.leg.ml]), [['E Five 2-0', 'set_spread', -1.5, -150, -400], ['G Seven 2-0', 'set_spread', -1.5, -150, -400]]);
+  assert.ok(short.every((p) => p.prob < 0.8 && p.prob > 0.5 && /marketId=s\d/.test(p.leg.link)), 'the chance is scaled down with the price, and the link is the 2-0\'s own');
+  // Two of them at -150 pay +178: one call, a parlay.
+  const two = pregameSlate([], { tomorrow: TOMORROW, lower: lowerBoard(withAlt, NINE_PM, null, reads, WITH_MISSED) }).calls.find((c) => c.kind === 'parlay');
+  assert.deepEqual([two.legs.map((l) => l.short), two.american], [['E Five 2-0', 'G Seven 2-0'], 178]);
   const why = straights[0].legs[0].why;
   assert.match(why[0], /^The edge: A One is 75% on the facts/);
   assert.match(why[1], /^Form: A One 7-3 in the last 10/);
@@ -280,7 +290,7 @@ test('a call below the tours is graded from the board\'s own result, and one the
   assert.equal(gradeEntry(call, new Map()).result, null);
   const won = gradeEntry(call, new Map([[lowerLegId('1'), { lower: true, winner: 'a' }]]));
   assert.deepEqual([won.result, won.net, won.legs[0].actual], ['win', 0.33, 'A One won']);
-  assert.deepEqual([gradeEntry(call, new Map([[lowerLegId('1'), { lower: true, winner: 'b' }]])).result, gradeEntry(call, new Map([[lowerLegId('1'), { lower: true, winner: null }]])).result], ['loss', 'void']);
+  assert.deepEqual([gradeEntry(call, new Map([[lowerLegId('1'), { lower: true, winner: 'b' }]])).result, gradeEntry(call, new Map([[lowerLegId('1'), { lower: true, settled: true, winner: null }]])).result], ['loss', 'void']);
 
   // The night's run: the board's leans go up with no tour lean at all, and the result follows the board's log.
   const { env, store } = makeEnv({ DISCORD_PREGAME_WEBHOOK: HOOK, DISCORD_UPDATES_WEBHOOK: UPD, DISCORD_LIVE_ROLE_ID: ROLE });
@@ -355,9 +365,9 @@ test('the board keeps the favourite\'s price and slip link on a match the resear
 
 test('favourites parlays: two or three favourites the research agrees with, from different matches, paired until the ticket pays over +100, a quarter unit, two a night at most', () => {
   const board = { matches: [
-    pricedMatch(1, 'Al One', 'Bo Two', -260, 0.81), pricedMatch(2, 'Cy Three', 'Di Four', -250, 0.74), pricedMatch(3, 'Ed Five', 'Fy Six', -400, 0.78),
+    pricedMatch(1, 'Al One', 'Bo Two', -240, 0.81), pricedMatch(2, 'Cy Three', 'Di Four', -250, 0.74), pricedMatch(3, 'Ed Five', 'Fy Six', -230, 0.78),
     pricedMatch(4, 'Gu Seven', 'Hy Eight', -150, 0.66), pricedMatch(5, 'Io Nine', 'Jo Ten', -180, 0.7),
-    pricedMatch(6, 'Ka Eleven', 'Lu Twelve', -1100, 0.9), // shorter than -600: adds nothing to a ticket
+    pricedMatch(6, 'Ka Eleven', 'Lu Twelve', -1100, 0.9), // shorter than -250 with no other way in read: left off
     pricedMatch(7, 'Mo Thirteen', 'Ny Fourteen', 116, 0.6), // an underdog by the price is no favourite
     pricedMatch(8, 'Ob Fifteen', 'Pa Sixteen', -200, 0.55), // the research barely has him: not agreed
     pricedMatch(9, 'Qi Seventeen', 'Ro Eighteen', -220, 0.75, { start: TIP + 24 * 3600e3 }), // the day after
@@ -370,8 +380,8 @@ test('favourites parlays: two or three favourites the research agrees with, from
   assert.equal(new Set(used).size, used.length, 'a match is on one ticket only');
   assert.ok(used.every((id) => ['lower:1', 'lower:2', 'lower:3', 'lower:4', 'lower:5'].includes(id)), used.join(','));
   assert.ok(favs.flatMap((f) => f.legs).every((l) => l.american >= FAV_LEG[0] && l.american <= FAV_LEG[1]));
-  // The likeliest by the read lead: -260 at 79% and -400 at 76% pay +73 together, so a third is added.
-  assert.deepEqual(favs[0].legs.map((l) => l.short), ['Al One ML', 'Ed Five ML', 'Cy Three ML']);
+  // The likeliest by the read lead: -240 at 79% and -230 at 76% pay +103 together, so they are a ticket of two.
+  assert.deepEqual(favs[0].legs.map((l) => l.short), ['Al One ML', 'Ed Five ML']);
   assert.deepEqual(favouriteParlays(board, { tomorrow: TOMORROW, taken: new Set(['lower:1', 'lower:2', 'lower:3', 'lower:4']) }), [], 'one favourite left is no parlay');
   assert.deepEqual(favouriteParlays(null, { tomorrow: TOMORROW }), []);
 
@@ -384,8 +394,9 @@ test('favourites parlays: two or three favourites the research agrees with, from
   assert.match(msg.split('\n')[0], /^\*\*1 lean · [\d.]+u\*\* and 2 favourites parlays \(no edge found\) · 0\.5u for tomorrow\./);
   assert.ok(msg.includes('**🎲 Favourites parlay · no edge found**'));
   assert.ok(msg.includes('The research agrees with each favourite, and the price already charges for it. A bigger price, not a better bet. Counted on its own tally.'));
-  assert.match(msg, /• Al One over Bo Two \(−260\)/);
-  assert.match(msg, /✅ \*\*Play:\*\* Parlay · A\. One ML \+ E\. Five ML \+ C\. Three ML \(\+\d+\) · 0\.25u · FanDuel/);
+  assert.match(msg, /• Al One over Bo Two \(−240\)/);
+  assert.match(msg, /✅ \*\*Play:\*\* Parlay · A\. One ML \+ E\. Five ML \(\+\d+\) · 0\.25u · FanDuel/);
+  assert.ok(!msg.includes('never on the moneyline'), 'a ticket of moneylines says nothing of the other ways in');
   // With no lean at all the night still carries them, and the head says so.
   const alone = pregameSlate([], { tomorrow: TOMORROW, matchesTomorrow: 0, lower: board });
   assert.deepEqual(alone.calls.map((c) => c.tag), [FAV_TAG, FAV_TAG]);
@@ -441,4 +452,100 @@ test('the app is sent the favourites parlays as they were posted, each leg with 
   assert.deepEqual([done.tally.wins, done.tally.losses, done.tally.units], [1, 1, 0.19]);
   assert.deepEqual((await favouritesBoard(env, NINE_PM + 6 * 864e5)).parlays, [], 'a slate from days ago is no longer shown; its count stays');
   assert.ok(!JSON.stringify(done).includes('discord.com'), 'nothing of the channel is sent');
+});
+
+const altOf = (id, sets, games = null) => ({ alt: { market: sets != null ? 'set_spread' : 'games_spread', point: sets != null ? -1.5 : games[0], american: sets ?? games[1], link: `https://sportsbook.fanduel.com/addToBetslip?marketId=x${id}&selectionId=${id}b` } });
+const shortFav = (id, a, b, ml, model, alt, over = {}) => { const m = pricedMatch(id, a, b, ml, model, over); return { ...m, call: { ...m.call, ...(alt ?? {}) } }; };
+
+test('no parlay leg is shorter than -250: a heavier favourite is on the ticket to win 2-0 or on the game spread, or not at all', () => {
+  const board = { matches: [
+    shortFav(1, 'Al One', 'Bo Two', -600, 0.84, altOf(1, -160)),
+    shortFav(2, 'Cy Three', 'Di Four', -2000, 0.9, altOf(2, null, [-6.5, -125])),
+    shortFav(3, 'Ed Five', 'Fy Six', -800, 0.86, null), // its page had only the moneyline and the set winners
+    pricedMatch(4, 'Gu Seven', 'Hy Eight', -180, 0.7), pricedMatch(5, 'Io Nine', 'Jo Ten', -150, 0.6),
+  ] };
+  const favs = favouriteParlays(board, { tomorrow: TOMORROW });
+  const legs = favs.flatMap((f) => f.legs);
+  assert.ok(legs.length >= 2 && legs.every((l) => l.american >= LEG_FLOOR), JSON.stringify(legs.map((l) => [l.short, l.american])));
+  assert.ok(!legs.some((l) => l.matchId === 'lower:3'), 'no other way in, so no leg');
+  const one = legs.find((l) => l.matchId === 'lower:1'); const two = legs.find((l) => l.matchId === 'lower:2');
+  assert.deepEqual([one.short, one.market, one.point, one.american, one.ml], ['Al One 2-0', 'set_spread', -1.5, -160, -600]);
+  assert.deepEqual([two.short, two.market, two.point, two.american, two.ml], ['Cy Three -6.5 games', 'games_spread', -6.5, -125, -2000]);
+  assert.match(one.link, /marketId=x1/);
+  const msg = pregameMessage(pregameSlate([], { tomorrow: TOMORROW, lower: board })).payload.embeds[0].description;
+  assert.ok(msg.includes('A favourite shorter than −250 is on the ticket to win 2-0 or on the game spread, never on the moneyline.'), msg);
+  assert.match(msg, /• Al One to win 2-0 over Bo Two \(−160\) · moneyline −600 · /);
+  assert.match(msg, /• Cy Three −6\.5 games over Di Four \(−125\) · moneyline −2000 · /);
+  assert.match(msg, /✅ \*\*Play:\*\* Parlay · .*A\. One 2-0/);
+  assert.ok(!/−600\)|−2000\)|−800/.test(msg.replace(/moneyline −\d+/g, '')), 'a short moneyline is never the leg\'s price');
+  // On the tours the same floor picks among the read's own pieces: a -600 moneyline is no piece, straight sets at -170 is.
+  const tour = callOf(lean({ main: opt({ american: -600, prob: 0.84, edge: 0.03, quotes: [quote(-600)] }), setBetting: [opt({ id: 's', market: 'set_spread', point: -1.5, short: 'Taylor Fritz -1.5 sets', american: -220, prob: 0.66, edge: 0.03, quotes: [quote(-220)] })] }));
+  assert.deepEqual([tour.kind, tour.leg.market, tour.leg.american], ['piece', 'set_spread', -220]);
+  assert.equal(callOf(lean({ main: opt({ american: -600, prob: 0.84, edge: 0.03, quotes: [quote(-600)] }), sideOptions: [], setBetting: [] })), null, 'nothing at the floor or longer: no call');
+});
+
+test('a leg that is not a moneyline is graded from the score on file: straight sets lost the moment the other player goes through, void when no score ever comes', () => {
+  const board = { matches: [shortFav(1, 'Al One', 'Bo Two', -600, 0.84, altOf(1, -160)), shortFav(2, 'Cy Three', 'Di Four', -900, 0.88, altOf(2, null, [-4.5, -130]))] };
+  const [call] = favouriteParlays(board, { tomorrow: TOMORROW });
+  assert.deepEqual(call.legs.map((l) => l.market).sort(), ['games_spread', 'set_spread']);
+  const at = TIP + 6 * 3600e3;
+  const grade = (one, two, now = at) => gradeEntry(call, new Map([['lower:1', { lower: true, ...one }], ['lower:2', { lower: true, ...two }]]), now);
+  assert.equal(grade({}, {}).result, null, 'nothing read yet');
+  assert.equal(grade({ settled: true, winner: 'a' }, { settled: true, winner: 'a' }).result, null, 'the winner alone does not settle 2-0 or a spread');
+  const lost = grade({ settled: true, winner: 'b' }, {});
+  assert.deepEqual([lost.result, lost.net, lost.legs.find((l) => l.matchId === 'lower:1').actual], ['loss', -0.25, 'Bo Two won']);
+  const won = grade({ winner: 'a', sets: [[6, 3], [6, 4]] }, { winner: 'a', sets: [[6, 2], [6, 3]] });
+  assert.equal(won.result, 'win');
+  assert.ok(won.net > 0.4 && won.net < 0.5, String(won.net));
+  assert.equal(grade({ winner: 'a', sets: [[6, 3], [4, 6], [6, 4]] }, { winner: 'a', sets: [[6, 2], [6, 3]] }).result, 'loss', 'a set dropped');
+  assert.equal(grade({ winner: 'a', sets: [[6, 3], [6, 4]] }, { winner: 'a', sets: [[7, 6], [7, 5]] }).result, 'loss', 'won by three games against a spread of 4.5');
+  assert.equal(grade({}, {}, TIP + SCORE_WAIT_MS + 60e3).result, 'void', 'two days with no score');
+});
+
+test('a manual post adds to the day\'s slate once: only matches on no call already out, the day\'s units still capped, graded with the rest', async () => {
+  const TODAY = '2026-11-29';
+  const MORNING = Date.parse('2026-11-29T14:00:00Z'); // 9 AM ET, four hours before the matches
+  const board = { matches: [pricedMatch(1, 'Al One', 'Bo Two', -150, 0.7), pricedMatch(2, 'Cy Three', 'Di Four', -150, 0.7), shortFav(3, 'Ed Five', 'Fy Six', -700, 0.85, altOf(3, -170)), pricedMatch(5, 'Io Nine', 'Jo Ten', -140, 0.66, { start: MORNING + 60e3 })] };
+  const { env, store } = makeEnv();
+  const d = fakeDiscord();
+  const config = { hook: HOOK, updates: UPD, role: ROLE };
+  const deps = (over = {}) => ({ deps: { fetch: d.fetch, config, record: { leans: [] }, card: { slate: [], results: [] }, lower: board, ...over } });
+  // Nothing asked: nothing read past the one key, nothing sent.
+  assert.deepEqual(await runPregameAsk(env, MORNING, deps()), { asked: false });
+  // Last night's post put a lean on match 1.
+  const posted = [{ kind: 'straight', n: 1, units: 0.5, prob: 0.6, american: -110, book: 'FanDuel', legs: [{ matchId: 'lower:1', match: { matchId: 'lower:1', tour: 'atp', a: 'Al One', b: 'Bo Two', commenceMs: TIP }, market: 'ml', side: 'a', short: 'Al One ML', american: -110, book: 'FanDuel' }] }];
+  store.set(PREGAME_SLATE_KEY(TODAY), JSON.stringify({ date: TODAY, postedAt: NINE_PM, messageId: '1', calls: posted }));
+  store.set(PREGAME_LEDGER_KEY, JSON.stringify({ posted: { [TODAY]: { state: 'open', at: NINE_PM, messageId: '1', calls: 1, units: 0.5 } }, dates: [TODAY] }));
+  store.set(PREGAME_ASK_KEY, JSON.stringify({ at: MORNING - 60e3 }));
+  const out = await runPregameAsk(env, MORNING, deps({ ask: undefined }));
+  assert.deepEqual([out.asked, out.posted, out.units, out.date], [true, 1, 0.25, TODAY]);
+  assert.equal(store.has(PREGAME_ASK_KEY), false, 'the ask is taken down');
+  assert.equal(d.calls.length, 1);
+  const body = d.calls[0].body;
+  assert.equal(body.content, `<@&${ROLE}> more of today's tennis leans are up`);
+  assert.match(body.embeds[0].title, /^🎾 Today's tennis leans, added · /);
+  const text = body.embeds[0].description;
+  assert.match(text.split('\n')[0], /for today\. Added to the slate already posted\./);
+  assert.ok(!text.includes('Al One'), 'the match already called is not called again');
+  assert.ok(!text.includes('Io Nine'), 'a match about to start is no pre-game call');
+  assert.match(text, /Ed Five to win 2-0 over Fy Six \(−170\) · moneyline −700/);
+  assert.ok(!/workers\.dev/.test(JSON.stringify(body)));
+  const rec = JSON.parse(store.get(PREGAME_SLATE_KEY(TODAY)));
+  assert.deepEqual(rec.calls.map((c) => [c.n, c.tag ?? 'lean']), [[1, 'lean'], [2, FAV_TAG]]);
+  assert.equal(rec.calls[1].postedAt, MORNING);
+  const status = await pregameStatus({ ...env, DISCORD_PREGAME_WEBHOOK: HOOK });
+  assert.deepEqual([status.calls, status.units, status.lastAsk.posted], [2, 0.75, 1]);
+  // Asked again a minute later (the store slow to forget the ask): answered already, nothing sent.
+  assert.equal((await runPregameAsk(env, MORNING + 60e3, deps({ ask: { at: MORNING - 60e3 } }))).reason, 'answered');
+  // A fresh ask twenty minutes on: every remaining favourite is on a ticket or alone, so nothing new, and it says so.
+  const again = await runPregameAsk(env, MORNING + 20 * 60e3, deps({ ask: { at: MORNING + 19 * 60e3 } }));
+  assert.deepEqual([again.posted, again.reason], [0, 'nothing new clears the rules']);
+  assert.equal(d.calls.length, 1);
+  // An ask left lying for an hour is dropped.
+  assert.equal((await runPregameAsk(env, MORNING + 3 * 3600e3, deps({ ask: { at: MORNING + 3600e3 } }))).reason, 'stale');
+  // The added ticket is graded with the rest: the 2-0 leg from the score.
+  const graded = await runPregame(env, MORNING + 12 * 3600e3, { deps: { fetch: d.fetch, config, record: { leans: [] }, card: { slate: [], results: [] }, lower: { matches: [] }, lowerLog: { matches: { 1: { id: '1', result: 'a' }, 2: { id: '2', result: 'a' }, 3: { id: '3', result: 'a' } } }, scores: new Map([['lower:3', { winner: 'a', sets: [[6, 2], [6, 4]], ret: false }]]) } });
+  assert.equal(graded.graded, 2);
+  const fav = JSON.parse(store.get(PREGAME_SLATE_KEY(TODAY))).calls[1];
+  assert.deepEqual([fav.result, fav.legs.find((l) => l.market === 'set_spread').actual], ['win', '6-2 6-4: straight sets']);
 });

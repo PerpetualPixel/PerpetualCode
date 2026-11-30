@@ -842,6 +842,31 @@ export async function buildResearchReads(env, log, now = Date.now(), { force = f
   await env.POTD_KV.put(RESEARCH_READS_KEY, JSON.stringify({ at: now, ratingsAt: ratings.at, reads }), { expirationTtl: READS_TTL });
   return { read: due.length, kept: Object.keys(reads).length };
 }
+/**
+ * The scores of matches below the tours from the results on file, for the legs the draw cannot grade (straight
+ * sets, a game spread). `asks` is [{id, tour, a, b, start}], the names a sportsbook's. Returns a Map of id to
+ * {winner: 'a'|'b', sets: [[a's games, b's games]...], ret}: the one result of those two players from the day
+ * before the start on. A match with no result on file yet, or a player the ratings cannot place, has no entry.
+ */
+export async function lowerScores(env, asks) {
+  const out = new Map();
+  if (!env?.DB || !asks?.length) return out;
+  const ratings = await getResearchRatings(env);
+  if (!ratings?.players) return out;
+  await ensureResearchTables(env);
+  const found = asks.map((x) => ({ x, a: findPlayer(ratings, x.tour, x.a), b: findPlayer(ratings, x.tour, x.b) })).filter((f) => f.a && f.b && Number.isFinite(f.x.start));
+  if (!found.length) return out;
+  const q = env.DB.prepare('SELECT w_id, l_id, score, kind FROM tennis_matches WHERE tour = ? AND day >= ? AND ((w_id = ? AND l_id = ?) OR (w_id = ? AND l_id = ?)) ORDER BY day DESC LIMIT 1');
+  const got = await env.DB.batch(found.map(({ x, a, b }) => q.bind(x.tour, dayStr(x.start - 864e5), a.id, b.id, b.id, a.id)));
+  found.forEach(({ x, a }, i) => {
+    const row = got[i]?.results?.[0]; if (!row) return;
+    // The score is kept the winner's games first: turned to player A's first.
+    const aWon = row.w_id === a.id; const sets = setsOf(row.score).map(([w, l]) => (aWon ? [w, l] : [l, w]));
+    if (sets.length) out.set(x.id, { winner: aWon ? 'a' : 'b', sets, ret: row.kind === 'ret' });
+  });
+  return out;
+}
+
 /** The reads on file: {at, ratingsAt, reads: {matchId: read}}, or null. */
 export const getResearchReads = (env) => readJson(env, RESEARCH_READS_KEY);
 

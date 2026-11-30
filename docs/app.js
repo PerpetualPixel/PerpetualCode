@@ -13525,14 +13525,14 @@ function renderTennisFavourites() {
     const state = p.result === 'win' ? `Won · ${signedUnits(p.net ?? 0)}u` : p.result === 'loss' ? `Lost · ${signedUnits(p.net ?? 0)}u` : p.result ? 'Void · stake returned' : 'Open';
     return `<div class="tennis-fav ${p.result ? `is-${esc(p.result)}` : ''}">
       <div class="tennis-fav-head"><strong>${p.legs.length}-leg parlay</strong><span class="tennis-fav-price">${esc(formatAmerican(p.american))}</span><span class="tennis-fav-units">${esc(String(p.units))}u</span><span class="tennis-fav-state">${esc(state)}</span></div>
-      <ul class="tennis-fav-legs">${p.legs.map((l) => `<li>${mark(l.result)}<span><strong>${esc(l.name)}</strong> over ${esc(l.opponent)} <b>${esc(formatAmerican(l.american))}</b><small>${l.event ? `${esc(l.event)} · ` : ''}${l.start ? esc(tennisTimeFmt.format(new Date(l.start))) : ''}</small></span></li>`).join('')}</ul>
+      <ul class="tennis-fav-legs">${p.legs.map((l) => `<li>${mark(l.result)}<span><strong>${esc(l.name)}</strong>${l.how ? ` ${esc(l.how)}` : ''} over ${esc(l.opponent)} <b>${esc(formatAmerican(l.american))}</b><small>${l.event ? `${esc(l.event)} · ` : ''}${l.start ? esc(tennisTimeFmt.format(new Date(l.start))) : ''}${Number.isFinite(l.ml) ? ` · moneyline ${esc(formatAmerican(l.ml))}` : ''}${l.actual ? ` · ${esc(l.actual)}` : ''}</small></span></li>`).join('')}</ul>
       ${p.link ? `<a class="parlay-btn is-slip tennis-fav-go" href="${escUrl(p.link)}" target="_blank" rel="noopener">Add all ${p.legs.length} legs at ${esc(p.book ?? 'FanDuel')} ↗</a>` : ''}
     </div>`;
   };
   const count = t && t.wins + t.losses + (t.voids ?? 0) ? `<p class="row-sub tennis-fav-tally"><b>Favourites parlays so far</b> ${t.wins}-${t.losses}${t.voids ? `-${t.voids}` : ''}, ${esc(signedUnits(t.units ?? 0))}u. Counted apart from the leans.</p>` : '';
   return `<section class="tennis-favs" aria-label="Favourites parlays">
     <h4 class="tennis-lower-h">Favourites parlays <small>no edge found</small></h4>
-    <p class="row-sub">Two or three favourites our research agrees with, on one ticket for a quarter unit. The price already accounts for each of them: this is a bigger price, not a better bet.</p>
+    <p class="row-sub">Two or three favourites our research agrees with, on one ticket for a quarter unit. The price already accounts for each of them: this is a bigger price, not a better bet. No leg is priced shorter than -250: a heavier favourite is on the ticket to win 2-0 or on the game spread, or left off.</p>
     ${count}
     ${list.map(card).join('')}
   </section>`;

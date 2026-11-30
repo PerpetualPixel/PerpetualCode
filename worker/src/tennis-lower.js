@@ -36,7 +36,8 @@
  * reads it for the Tennis tab.
  */
 import { nameKey } from './tennis-card-parse.js';
-import { fanduelSlipLink } from './ufc-fanduel.js';
+import { fanduelSlipLink, fanduelSlipId } from './ufc-fanduel.js';
+import { fanduelPlayers, fanduelFeedEvent, samePlayer } from './tennis-fanduel.js';
 import { rankOf, getLowerRanks } from './tennis-lower-ranks.js';
 
 export const TENNIS_LOWER_KEY = 'tennis:lower';
@@ -49,6 +50,23 @@ export const LOWER_MAX = 600;
 /** A price shorter than the first is a parlay piece, not a bet alone; shorter than the second has no bet in it (the Tennis tab's own floors). */
 export const LOWER_STRAIGHT_FLOOR = -250;
 export const LOWER_SHORT = -700;
+/**
+ * A parlay leg is never a price shorter than this (2026-11-30, the owner, of a favourites parlay that would have
+ * carried a -600 moneyline: "we need to look at the players spread or to win 2-0 sets at a better price or not at
+ * all. Losing a -600 ML is diabolical"). A side whose moneyline is shorter is taken another way in (altLegOf, below)
+ * or left off the ticket.
+ */
+export const LOWER_LEG_FLOOR = -250;
+/** The leg taken in a short moneyline's place is itself odds-on: no longer than this, no shorter than the floor. */
+export const LOWER_ALT_LONGEST = -110;
+/** A match's other markets are read again by the runner this often, and are no price to post on once this old. */
+export const LOWER_ALT_EVERY_MS = 20 * 60e3;
+export const LOWER_ALT_MAX_AGE = 3 * 3600e3;
+/** The most matches whose own page is read for those markets in one run of the runner, the soonest first. */
+export const LOWER_ALT_READS = 12;
+/** Where a manual post of the day's pre-game slate is asked for (the runner writes it, worker/src/discord-pregame.js answers it once). */
+export const PREGAME_ASK_KEY = 'discord:pregame:ask';
+
 /** The favourite's share fallen this far since the price was first seen: the money is against it, no lean. */
 export const LOWER_DRIFT = 0.05;
 /** The favourite's share up this far since the price was first seen is said on the card. */
@@ -141,6 +159,46 @@ export function edgeCall({ pModel, market, implied, depth }, rule = LOWER_RULE) 
   if (best.model >= rule.pickem && best.edge >= rule.edge) return { kind: 'lean', find: 'edge', ...best };
   if (rule.edgeDog != null && best.model >= rule.dogFloor && best.model < rule.pickem && best.edge >= rule.edgeDog) return { kind: 'lean', find: 'price', ...best };
   return { kind: 'none', reason: fav.model < rule.pickem ? 'pickem' : 'priced', ...fav };
+}
+
+/**
+ * A match's other ways in, from its own page at FanDuel (`e` is {name: "A v B", markets: the page's trimmed
+ * markets}): {at, a: [...], b: [...]}, each side's options as {market: 'set_spread', point: -1.5} (to win 2-0:
+ * the set betting's own 2-0, or the other player's "to win at least a set: no", whichever pays more) and
+ * {market: 'games_spread', point} (the game spread, the side giving games), each with its price and the link that
+ * puts it on a slip. Null when the page has neither for either player.
+ */
+export function lowerAltOf(e, now = Date.now()) {
+  const players = fanduelPlayers(e?.name); const feed = players ? fanduelFeedEvent(e) : null;
+  if (!feed) return null;
+  const sideOf = (name) => (samePlayer(name, players[0]) ? 'a' : samePlayer(name, players[1]) ? 'b' : null);
+  const out = { at: now, a: [], b: [] };
+  const add = (market, name, point, american, link) => {
+    const side = sideOf(name);
+    if (!side || !Number.isFinite(point) || !Number.isFinite(american) || !link) return;
+    const had = out[side].find((o) => o.market === market && o.point === point);
+    if (!had) out[side].push({ market, point, american, link });
+    else if (american > had.american) Object.assign(had, { american, link });
+  };
+  for (const mk of feed.board.bookmakers[0].markets) if (mk.key === 'spreads') for (const o of mk.outcomes) if (o.point < 0) add('games_spread', o.name, o.point, o.price, o.link);
+  for (const mk of feed.deep.bookmakers[0].markets) if (mk.key === 'alternate_set_spreads') for (const o of mk.outcomes) if (o.point === -1.5) add('set_spread', o.name, -1.5, o.price, o.link);
+  for (const m of e.markets ?? []) {
+    if (m.marketType !== 'SET_BETTING') continue;
+    for (const r of m.runners ?? []) { const hit = /^(.*?)\s*\(?2\s*-\s*0\)?$/.exec(String(r.runnerName ?? '').trim()); if (hit) add('set_spread', hit[1], -1.5, r.american, fanduelSlipLink(fanduelSlipId(m), r.selectionId)); }
+  }
+  return out.a.length || out.b.length ? out : null;
+}
+
+/**
+ * The leg taken in place of a side's short moneyline: of the match's other ways in, the ones priced between
+ * LOWER_LEG_FLOOR and LOWER_ALT_LONGEST: straight sets where its price is in that band (one thing to follow, and
+ * the set score settles it), else the game spread. {market, point, american, link}, or null when the page had
+ * neither in the band (the heaviest favourites' pages carry only the moneyline and the set winners) or the read is old.
+ */
+export function altLegOf(m, side, now = Date.now()) {
+  if (!m?.alt || !(now - (m.alt.at ?? 0) < LOWER_ALT_MAX_AGE)) return null;
+  const fits = (m.alt[side] ?? []).filter((o) => Number.isFinite(o.american) && o.american >= LOWER_LEG_FLOOR && o.american <= LOWER_ALT_LONGEST);
+  return fits.sort((x, y) => Number(y.market === 'set_spread') - Number(x.market === 'set_spread') || x.american - y.american)[0] ?? null;
 }
 
 /** Player A's share of a match on ranking points alone. */
@@ -330,10 +388,12 @@ export function mergeLower(log, board, now = Date.now(), ranks = null, reads = n
     if (prev?.result) continue;
     const started = e.inPlay === true || e.start <= now;
     const base = { id: String(e.id), comp: e.comp ?? null, compId: e.compId ?? null, tour: lowerTourOf(e.comp), tier, a: e.a, b: e.b, start: e.start, firstAt: prev?.firstAt ?? now, seenAt: now };
-    if (started) { matches[e.id] = { ...base, ml: prev?.ml ?? null, open: prev?.open ?? null, call: prev?.call ?? null, live: true }; continue; }
+    // The match's other markets (the runner reads them after this merge) stay with it from one read of the page to the next.
+    const alt = prev?.alt ? { alt: prev.alt } : {};
+    if (started) { matches[e.id] = { ...base, ml: prev?.ml ?? null, open: prev?.open ?? null, call: prev?.call ?? null, ...alt, live: true }; continue; }
     const ml = e.ml && Number.isFinite(e.ml.a) && Number.isFinite(e.ml.b) ? e.ml : prev?.ml ?? null;
     const open = prev?.open ?? (ml ? { a: ml.a, b: ml.b } : null);
-    const m = { ...base, ml, open };
+    const m = { ...base, ml, open, ...alt };
     const call = lowerCall(m, ranks, reads?.[e.id] ?? null, rule);
     m.call = call.kind === 'lean' ? { kind: 'lean', side: call.side, how: call.how, american: call.american, basis: call.basis, find: call.find ?? null, ...(call.value ? { value: true } : {}) } : { kind: 'none', reason: call.reason };
     matches[e.id] = m;
@@ -380,7 +440,9 @@ export function lowerBoard(log, now = Date.now(), ranks = null, reads = null, ru
     // A match the research agrees with the favourite on, and the price already charges for (no lean): the side's price and slip
     // link are kept beside the call, for the favourites parlays (worker/src/discord-pregame.js favouriteParlays).
     const fav = call.kind === 'none' && call.reason === 'priced' && Number.isFinite(m.ml?.[call.side]) ? { american: m.ml[call.side], link: slip } : null;
-    return { id: m.id, tour: m.tour, tier: m.tier, comp: m.comp, a: m.a, b: m.b, start: m.start, ml: m.ml ? { a: m.ml.a, b: m.ml.b } : null, open: m.open ?? null, pricedAt: m.seenAt ?? null, call: { ...call, link, ...(fav ? { fav } : {}) } };
+    // A side whose moneyline is shorter than a parlay leg may be: the way in a ticket takes instead (straight sets, the game spread), where the page has one.
+    const alt = (call.kind === 'lean' || fav) && m.ml[call.side] < LOWER_LEG_FLOOR ? altLegOf(m, call.side, now) : null;
+    return { id: m.id, tour: m.tour, tier: m.tier, comp: m.comp, a: m.a, b: m.b, start: m.start, ml: m.ml ? { a: m.ml.a, b: m.ml.b } : null, open: m.open ?? null, pricedAt: m.seenAt ?? null, call: { ...call, link, ...(fav ? { fav } : {}), ...(alt ? { alt } : {}) } };
   });
   const recent = all.filter((m) => m.call?.result).sort((x, y) => (y.gradedAt ?? 0) - (x.gradedAt ?? 0)).slice(0, 12).map((m) => ({ id: m.id, comp: m.comp, tour: m.tour, a: m.a, b: m.b, start: m.start, name: m[m.call.side], american: m.call.american, how: m.call.how, basis: m.call.basis ?? null, result: m.call.result }));
   return { at: log?.at ?? null, ranksAt: ranks?.at ?? null, researchAt: reads ? Math.max(0, ...Object.values(reads).map((r) => r?.at ?? 0)) || null : null, matches, tally: { ...emptyTally(), ...(log?.tally ?? {}) }, recent };
