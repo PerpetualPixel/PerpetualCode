@@ -186,7 +186,10 @@ test('runTennisLiveTick follows a match game by game, posts a play once, grades 
   // The play keeps the moneyline at every book when it posted; the read carries both players' live prices at every book.
   assert.deepEqual(ml.quotes, [{ bookId: 'draftkings', book: 'DraftKings', american: -320, link: 'https://sportsbook.draftkings.com/x' }], 'the moneyline at every book when it posted, each with its bet-slip link (the Discord card links them)');
   assert.deepEqual(Object.keys(ml.stats).sort(), ['holds', 'last', 'setGames', 'streak'], 'and the numbers behind it, for the card');
-  assert.deepEqual(reads.matches[0].books, { a: [{ bookId: 'draftkings', book: 'DraftKings', american: -320 }], b: [{ bookId: 'draftkings', book: 'DraftKings', american: 250 }] });
+  assert.deepEqual(reads.matches[0].books.a.map((q) => [q.bookId, q.book, q.american]), [['draftkings', 'DraftKings', -320]]);
+  assert.deepEqual(reads.matches[0].books.b.map((q) => [q.bookId, q.book, q.american]), [['draftkings', 'DraftKings', 250]]);
+  // Each book's link to its slip rides with its live price, where the feed sent one: the card links every book.
+  assert.equal(reads.matches[0].books.a[0].link, 'https://sportsbook.draftkings.com/x');
   sets = [[4, 1]]; await runTennisLiveTick(env, {}, now, { deps }); now += 60e3;
   assert.equal(day().filter((p) => p.market === 'live_ml').length, 1, 'posted once, however long the edge lasts');
   // The match ends: the play is graded at the price it was posted at.

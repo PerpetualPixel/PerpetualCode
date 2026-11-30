@@ -12736,6 +12736,51 @@ function renderTennisLivePlay(p, { withMatch = false } = {}) {
   const stake = p.lean ? '<span class="pick-board-units is-lean" title="A lean: the best call on the match when nothing clears the bar for a tracked play. Graded, not counted in the record.">Lean</span>' : `<span class="pick-board-units" title="${p.market === 'live_set_total' ? 'One unit while this play has no record of its own' : 'Stake sized by confidence'}">${esc(unitsLabel(p.units))}</span>`;
   return `<div class="live-tennis-play is-liveplay ${p.lean ? 'is-lean' : ''}"><span><strong>${esc(p.selection)}</strong> <small>${esc(pct(p.prob))} · ${postedTag(p.postedAt)} at ${esc(p.score ?? '')}${p.nowScore && p.nowScore !== p.score ? ` <span class="live-move is-up" title="The score when it was posted, and now">→ <b>${esc(p.nowScore)}</b></span>` : ''}${withMatch ? ` · ${esc(p.a)} vs ${esc(p.b)}` : ''}</small></span>${stake}${price}${badge}</div>`;
 }
+/** The sportsbooks a tennis bet is looked for at when the feed has no live price on it, in the order shown (the reader's own books go first). */
+const TENNIS_FIND_BOOKS = ['fanduel', 'draftkings', 'betmgm', 'caesars', 'hardrock', 'fanatics', 'bet365', 'betrivers', 'espnbet'];
+const TENNIS_BOOKS_SHOWN = 3;
+/**
+ * Every book on a live tennis call (2026-11-30, the owner, of a lean that named only a price to take: "can we have the links for
+ * all books available listed on these tennis lives leans?"), stacked under the call the way a live NBA or NFL play has them:
+ *   - the books with a price on it, the best first, each a link to its slip (or to the book where the feed sent no slip link);
+ *     a price shorter than the one the call needs says so. Three are shown, the rest open on a tap.
+ *   - with no price in the feed (a small tournament, a set no book quotes): a link to each sportsbook, the reader's own first,
+ *     to look the bet up there, beside the price to take it at.
+ * `quotes` is [{bookId, book, american, link}], `live` whether they are the prices now or the ones when the call posted.
+ */
+function tennisLiveBooks(p, quotes, { key, live = true } = {}) {
+  const mine = myBooks() ?? [];
+  const need = Number.isFinite(p.playable) ? p.playable : null;
+  const hrefOf = (bookId, link) => (link && !/[{}]/.test(link) ? link : SPORTSBOOKS[bookIdFor(bookId) ?? bookId]?.url ?? null);
+  const list = [...(quotes ?? [])].filter((q) => q && Number.isFinite(q.american)).sort((x, y) => y.american - x.american);
+  if (!list.length) {
+    const ids = [...mine.filter((b) => TENNIS_FIND_BOOKS.includes(b)), ...TENNIS_FIND_BOOKS.filter((b) => !mine.includes(b))];
+    const chip = (id) => `<a class="tennis-book is-find${mine.includes(id) ? ' is-mine' : ''}" href="${escUrl(SPORTSBOOKS[id].url)}" target="_blank" rel="noopener" title="Open ${esc(SPORTSBOOKS[id].name)} and look for this match${mine.includes(id) ? ': one of your books' : ''}" data-price-link>${bookBadge(id, SPORTSBOOKS[id].name)}<span class="tennis-book-name">${esc(SPORTSBOOKS[id].name)}</span><span aria-hidden="true">↗</span></a>`;
+    return `<div class="live-tennis-books is-find"><span class="tennis-ways-h">No live price in our feed <small>find it at a book${need != null ? ` and take it at ${esc(formatAmerican(need))} or better` : ''}</small></span><div class="tennis-books-row">${ids.map(chip).join('')}</div></div>`;
+  }
+  const open = Boolean(liveState.open[key]);
+  const row = (q, i) => {
+    const id = bookIdFor(q.bookId) ?? q.bookId; const name = SPORTSBOOKS[id]?.name ?? q.book ?? q.bookId ?? '';
+    const slip = q.link && !/[{}]/.test(q.link);
+    const href = hrefOf(q.bookId, q.link);
+    const short = need != null && q.american < need;
+    const note = short ? `<span class="live-book-diff">Shorter than ${esc(formatAmerican(need))}: wait for a better price</span>` : i === 0 && list.length > 1 ? '<span class="live-best-tag">Best price</span>' : slip ? 'Opens on your slip' : 'Open the book and add it';
+    const inner = `${bookBadge(q.bookId, q.book, 'book-badge is-large')}<span class="live-book-name"><strong>${esc(name)}${mine.includes(id) ? ' <span class="live-mine">your book</span>' : ''}</strong><small>${note}</small></span><b class="live-book-price">${esc(formatAmerican(q.american))}</b>`;
+    return href ? `<a class="live-book${i === 0 && !short ? ' is-best' : ''}" href="${escUrl(href)}" target="_blank" rel="noopener" data-price-link title="${slip ? `Add it to your ${esc(name)} slip` : `Open ${esc(name)}`}">${inner}<span class="live-book-go" aria-hidden="true">›</span></a>` : `<div class="live-book">${inner}</div>`;
+  };
+  const shown = open ? list : list.slice(0, TENNIS_BOOKS_SHOWN);
+  const more = list.length > TENNIS_BOOKS_SHOWN ? `<button type="button" class="parlay-btn sc-why" data-tennis-live-books="${esc(key)}" aria-expanded="${open}">${open ? 'Fewer books' : `All ${list.length} books`}</button>` : '';
+  return `<div class="live-tennis-books"><span class="tennis-ways-h">${live ? 'Live price at every book' : 'Price at every book when it posted'} <small>${list.length === 1 ? 'one book prices this' : `${list.length} books, best first`}</small></span>${shown.map(row).join('')}${more}</div>`;
+}
+/** The books' prices for a call on a match in play: the live moneyline for a match bet (and for a deciding set, which is the match), else what the call was posted with. */
+function tennisLiveCallBooks(p, r) {
+  const need = r.bestOf === 5 ? 3 : 2;
+  const deciding = p.market === 'live_set' && r.state?.setsA === need - 1 && r.state?.setsB === need - 1;
+  const now = p.market === 'live_ml' || deciding ? r.books?.[p.side] ?? [] : [];
+  // The games in a set are never read from a book: the call is the price to take, with the books to look it up at.
+  const quotes = now.length ? now : p.market === 'live_set_total' ? [] : p.quotes ?? [];
+  return tennisLiveBooks(p, quotes, { key: `tlb:${p.id}`, live: now.length > 0 });
+}
 /**
  * A match's one line (2026-11-24: "Lots of words but not 'Take Luna to win a set +160' ... Use less words and allow the user to tap on
  * more info"): the open play or lean as "Take ...", with its price; else the worker's watch or pass, a few words. Everything else is under More.
@@ -12750,7 +12795,7 @@ function renderTennisLiveCall(r) {
       <strong class="live-call-text">Take ${esc(p.selection)}</strong>
       <span class="live-call-price">${price}</span>
       <small class="live-call-sub">${esc(pct(p.prob))} · ${postedTag(p.postedAt)} at ${esc(p.score ?? '')}${nowScore && nowScore !== p.score ? `, now ${esc(nowScore)}` : ''}${p.basis === 'score' ? ' · from the score alone' : ''}</small>
-    </div>`;
+    </div>${tennisLiveCallBooks(p, r)}`;
   }).join('');
   const c = r.call ?? (r.already?.length ? { kind: 'pass', text: `On from before the match: ${r.already.join(', ')}.` } : { kind: 'pass', text: 'No call right now.' });
   return `<div class="live-call is-${esc(c.kind)}"><span class="live-call-tag">${c.kind === 'watch' ? 'Watch' : 'No call'}</span><strong class="live-call-text">${esc(String(c.text ?? '').replace(/^No call: /, ''))}</strong>${c.watch ? `<small class="live-call-sub">${esc(c.watch)}</small>` : ''}</div>`;
@@ -12775,7 +12820,7 @@ function renderTennisLiveRead(r) {
       ${r.waiting?.length ? `<span class="tennis-ways-h">What a tracked play needs</span><ul class="live-tennis-wait">${r.waiting.map((w) => `<li>${esc(w)}</li>`).join('')}</ul>` : ''}
       <span class="tennis-ways-h">The read</span>
       <ul class="tennis-why-list">${(r.why ?? []).map((w) => `<li>${esc(w)}</li>`).join('')}<li>Serve numbers from ${esc(r.serve?.source ?? 'the tour average')}. The scoreboard gives the score game by game and no serve statistics, so the holds and breaks are read from the order of the games.</li></ul>
-      ${tennisBookPrices(r.books?.a, `${r.a} to win, live`)}${tennisBookPrices(r.books?.b, `${r.b} to win, live`)}${(r.plays ?? []).map((p) => tennisBookPrices(p.quotes, `${p.selection}, when it posted`)).join('')}
+      ${tennisBookPrices(r.books?.a, `${r.a} to win, live`)}${tennisBookPrices(r.books?.b, `${r.b} to win, live`)}${(r.plays ?? []).filter((p) => p.status !== 'pending').map((p) => tennisBookPrices(p.quotes, `${p.selection}, when it posted`)).join('')}
     </div>` : '';
   return `<div class="live-tennis-read">
     <div class="live-tennis-bar" role="img" aria-label="${esc(r.a)} ${a}% to win, ${esc(r.b)} ${100 - a}%"><span class="is-a" style="width:${a}%">${a >= 12 ? `${a}%` : ''}</span><span class="is-b">${100 - a >= 12 ? `${100 - a}%` : ''}</span></div>
@@ -12837,7 +12882,7 @@ function renderLiveTennisLower(lw) {
         <strong class="live-call-text">Take ${esc(lean.selection)}</strong>
         <span class="live-call-price"><span class="trend-price live-tennis-fair" title="No live price is read for this match: take it at this price or better">${esc(formatAmerican(lean.playable))} or better</span></span>
         <small class="live-call-sub">${esc(pct(lean.prob))} · called at ${esc(lean.score ?? '')}${score && score !== lean.score ? `, now ${esc(score)}` : ''} · ${lean.basis === 'score' ? 'from the score alone' : 'from the score and the pre-match price'}</small>
-      </div>`
+      </div>${tennisLiveBooks(lean, [], {})}`
       : `<div class="live-call is-${c.kind === 'watch' ? 'watch' : 'pass'}"><span class="live-call-tag">${c.kind === 'watch' ? 'Watch' : 'No call'}</span><strong class="live-call-text">${esc(String(c.text ?? '').replace(/^No call: /, ''))}</strong>${c.watch ? `<small class="live-call-sub">${esc(c.watch)}</small>` : ''}</div>`;
     const a = Math.round((m.read?.prob ?? 0.5) * 100);
     const why = m.read?.why ?? [];
@@ -13206,6 +13251,8 @@ el.liveView?.addEventListener('click', (event) => {
   if (event.target.closest('[data-live-showall]')) { liveState.books.clear(); liveState.showAll = false; persistLiveBooks(); renderLive(); return; }
   const tlWhy = event.target.closest('[data-tennis-live-why]');
   if (tlWhy) { const k = `tl:${tlWhy.dataset.tennisLiveWhy}`; liveState.open[k] = !liveState.open[k]; renderLive(); return; }
+  const tlBooks = event.target.closest('[data-tennis-live-books]');
+  if (tlBooks) { const k = tlBooks.dataset.tennisLiveBooks; liveState.open[k] = !liveState.open[k]; renderLive(); return; }
   // A folded section on a game card (the box score, the books posting): remembered, so the next refresh draws it the same way.
   // A live play's head: one click folds the card to that line, one opens it. Done in place, so the page stays where it is.
   const playHead = event.target.closest('[data-live-play]');

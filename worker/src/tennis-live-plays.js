@@ -293,7 +293,9 @@ export async function runTennisLiveTick(env, ctx, now = Date.now(), { deps = {},
         prob: Math.round(read.prob * 1000) / 1000, model: { match: Math.round(read.model.match * 1000) / 1000, set: Math.round(read.model.set * 1000) / 1000, nextSet: Math.round(read.model.nextSet * 1000) / 1000, setGames: read.model.setGames && read.serve.first ? { mean: Math.round(read.model.setGames.mean * 10) / 10, over: Object.fromEntries(Object.entries(read.model.setGames.over).map(([k, v]) => [k, Math.round(v * 1000) / 1000])) } : null },
         market: read.market != null ? Math.round(read.market * 1000) / 1000 : null, fair: read.fair, state: read.state, momentum: read.momentum,
         serve: { first: read.serve.first, sure: read.serve.sure, aServesNext: read.serve.aServesNext, a: read.serve.a, b: read.serve.b, breaks: read.serve.breaks, source: serve?.source ?? 'the tour average: no pre-match read and no live price' },
-        why: read.why, quotes: { a: best('a'), b: best('b') }, books: { a: bookPrices(odds?.quotes?.a), b: bookPrices(odds?.quotes?.b) }, games: timeline.games.length,
+        // Every book's live price on each player, with the link to its slip (2026-11-30, the owner, of a live lean's card: "can we have the
+        // links for all books available listed on these tennis lives leans?"): the read is written again each minute, so the links are current.
+        why: read.why, quotes: { a: best('a'), b: best('b') }, books: { a: bookPrices(odds?.quotes?.a, { links: true }), b: bookPrices(odds?.quotes?.b, { links: true }) }, games: timeline.games.length,
         plays: mine(), call, already: [...new Set(already)], waiting,
       });
     }
