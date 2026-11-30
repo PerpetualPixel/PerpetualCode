@@ -21,12 +21,12 @@
      only page that reads the feed; the other pages' connect-src stays the
      worker alone. -->
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: https:; connect-src 'self' https://pixel-pick-odds.mgbouldering.workers.dev https://perpetualpixel.github.io; object-src 'none'; base-uri 'self'; form-action 'self'">
-<script src="frame-guard.js?v=1.456"></script>
+<script src="frame-guard.js?v=1.457"></script>
 <!-- The first board is asked for here, while the rest of the page is still arriving (docs/early.js). -->
 <link rel="preconnect" href="https://pixel-pick-odds.mgbouldering.workers.dev" crossorigin>
-<script src="early.js?v=1.456"></script>
+<script src="early.js?v=1.457"></script>
 <!-- The loader's animation (docs/loader-fx.js): deferred, it draws the loaders already in the page as soon as the page has arrived. -->
-<script src="loader-fx.js?v=1.456" defer></script>
+<script src="loader-fx.js?v=1.457" defer></script>
 <title>Perpetual Picks - App</title>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#05050A">
@@ -42,7 +42,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Syne:wght@600;700;800&family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="styles.css?v=1.456">
+<link rel="stylesheet" href="styles.css?v=1.457">
 <!-- modulepreload:start (written by update-version.js: every file app.js imports, fetched alongside it rather than one after another) -->
 <link rel="modulepreload" href="config.js">
 <link rel="modulepreload" href="demo.js">
@@ -76,7 +76,7 @@
 <link rel="modulepreload" href="take-or-fade.js">
 <!-- modulepreload:end -->
 <!-- Before first paint: a desktop reader who chose "Fit screen" gets the wide shell without a flash of the narrow one. -->
-<script src="wide.js?v=1.456"></script>
+<script src="wide.js?v=1.457"></script>
 </head>
 <body>
 
@@ -206,6 +206,7 @@
       <li><strong>Live, faster:</strong> while an NFL or NBA game is in play its prices are now checked about every two minutes, where it was every seven or eight. A new play is posted as soon as it is made, and each game shows when its prices were last checked. Always check the price at your sportsbook before you place a live bet.</li>
       <li><strong>Live, custom parlay mode:</strong> a Clear button over the board unticks every line you have selected in one tap. The same button is on your ticket.</li>
       <li><strong>Live, custom parlay mode:</strong> the Create link button now checks your lines at the sportsbook first. Any line the book has taken down comes off your ticket, you are told which, and the slip is made from the rest. Live lines move in seconds, so one can still close between the check and the slip.</li>
+      <li><strong>Tennis, favourites parlays:</strong> the nightly tennis post on Discord can now carry up to two "favourites parlays". Each joins two or three favourites our research agrees with, at a combined price over +100, for a quarter unit. They are marked "no edge found": the sportsbook's price already accounts for each favourite, so the parlay is a bigger price, not a better bet. Their results are counted separately from the leans.</li>
       <li><strong>Live, multi-game parlays:</strong> a new kind of live play that takes one player from each of two or three NBA games in play at once. Each player is close to a number he is on pace for and has reached in most of his recent games, so the parlay is priced short (around -150) and carries a stake to match, shown on the card. They sit above the games on the Live tab and are posted to the live channel on Discord.</li>
       <li><strong>Live, every sportsbook:</strong> a live play now shows the best price first and every other sportsbook that has it underneath, each with its own odds and one tap to its slip, Hard Rock and PrizePicks included. Tap the top of a play to fold it or open it. The Discord post lists the same sportsbooks with a button for each, and a button that opens the play in the app.</li>
       <li><strong>Your state:</strong> sign-up now asks for the state you bet in, and it is on your Account page to change. With it saved, FanDuel links on a computer open your state's FanDuel and no longer ask where you are. Caesars and BetMGM already used it.</li>
@@ -1270,6 +1271,6 @@
   </div>
 </aside>
 
-<script type="module" src="app.js?v=1.456"></script>
+<script type="module" src="app.js?v=1.457"></script>
 </body>
 </html>

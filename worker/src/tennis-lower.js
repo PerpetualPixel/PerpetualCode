@@ -375,8 +375,12 @@ export function lowerBoard(log, now = Date.now(), ranks = null, reads = null, ru
     // The week so far is in the research's own lines; a match with no read still says it from the draw.
     const run = { a: winsHere(m.a, m, all), b: winsHere(m.b, m, all) };
     if (!read?.a && (run.a || run.b)) call.why.unshift(`Here this week: ${m.a} ${run.a} win${run.a === 1 ? '' : 's'}, ${m.b} ${run.b}`);
-    const link = call.kind === 'lean' && m.ml?.market && m.ml[call.side === 'a' ? 'selA' : 'selB'] != null ? fanduelSlipLink(m.ml.market, m.ml[call.side === 'a' ? 'selA' : 'selB']) : null;
-    return { id: m.id, tour: m.tour, tier: m.tier, comp: m.comp, a: m.a, b: m.b, start: m.start, ml: m.ml ? { a: m.ml.a, b: m.ml.b } : null, open: m.open ?? null, pricedAt: m.seenAt ?? null, call: { ...call, link } };
+    const slip = (call.kind === 'lean' || call.reason === 'priced') && m.ml?.market && m.ml[call.side === 'a' ? 'selA' : 'selB'] != null ? fanduelSlipLink(m.ml.market, m.ml[call.side === 'a' ? 'selA' : 'selB']) : null;
+    const link = call.kind === 'lean' ? slip : null;
+    // A match the research agrees with the favourite on, and the price already charges for (no lean): the side's price and slip
+    // link are kept beside the call, for the favourites parlays (worker/src/discord-pregame.js favouriteParlays).
+    const fav = call.kind === 'none' && call.reason === 'priced' && Number.isFinite(m.ml?.[call.side]) ? { american: m.ml[call.side], link: slip } : null;
+    return { id: m.id, tour: m.tour, tier: m.tier, comp: m.comp, a: m.a, b: m.b, start: m.start, ml: m.ml ? { a: m.ml.a, b: m.ml.b } : null, open: m.open ?? null, pricedAt: m.seenAt ?? null, call: { ...call, link, ...(fav ? { fav } : {}) } };
   });
   const recent = all.filter((m) => m.call?.result).sort((x, y) => (y.gradedAt ?? 0) - (x.gradedAt ?? 0)).slice(0, 12).map((m) => ({ id: m.id, comp: m.comp, tour: m.tour, a: m.a, b: m.b, start: m.start, name: m[m.call.side], american: m.call.american, how: m.call.how, basis: m.call.basis ?? null, result: m.call.result }));
   return { at: log?.at ?? null, ranksAt: ranks?.at ?? null, researchAt: reads ? Math.max(0, ...Object.values(reads).map((r) => r?.at ?? 0)) || null : null, matches, tally: { ...emptyTally(), ...(log?.tally ?? {}) }, recent };
