@@ -334,3 +334,87 @@ test('a night that did post is not posted again in the morning, and nothing goes
   assert.equal((await runPregame(fresh.env, Date.parse('2026-11-29T17:05:00Z'), { deps })).posted, 0, '12:05 PM ET: the catch-up is over');
   assert.equal((await runPregame(fresh.env, Date.parse('2026-11-29T16:05:00Z'), { deps })).posted, 1, '11:05 AM ET: still caught up');
 });
+
+// ---- the favourites parlays (2026-11-30) ----
+import { favouriteParlays, resultMessage, FAV_UNITS, FAV_PARLAYS, FAV_TAG, FAV_LEG } from '../worker/src/discord-pregame.js';
+const pricedMatch = (id, a, b, american, model, { side = 'a', start = TIP, link = `https://sportsbook.fanduel.com/addToBetslip?marketId=m${id}&selectionId=${id}a` } = {}) => ({
+  id: String(id), tour: 'atp', tier: 'challenger', comp: 'Test Challenger', a, b, start, ml: { a: side === 'a' ? american : 300, b: side === 'b' ? american : 300 },
+  call: { kind: 'none', reason: 'priced', text: `${side === 'a' ? a : b} has the edge on the facts`, side, name: side === 'a' ? a : b, opponent: side === 'a' ? b : a, share: model - 0.02, market: model - 0.04, model, implied: 0.72, edge: -0.01, basis: 'research', depth: 'full', why: [], link: null, fav: { american, link } },
+});
+
+test('the board keeps the favourite\'s price and slip link on a match the research agrees with and the price charges for', () => {
+  const reads = { 1: research('P One', 'Q Two', 0.75) };
+  const log = mergeLower(null, [listed('1', 'P One', 'Q Two', [-400, 280])], NINE_PM, null, reads);
+  const [m] = lowerBoard(log, NINE_PM, null, reads).matches;
+  assert.deepEqual([m.call.kind, m.call.reason, m.call.link], ['none', 'priced', null], 'no lean, and nothing offered as one');
+  assert.equal(m.call.fav.american, -400);
+  assert.match(m.call.fav.link, /marketId=m1&selectionId=1a/);
+  const lean = lowerBoard(mergeLower(null, [listed('1', 'A One', 'B Two', [-150, 120])], NINE_PM, null, { 1: research('A One', 'B Two', 0.75) }), NINE_PM, null, { 1: research('A One', 'B Two', 0.75) }).matches[0];
+  assert.deepEqual([lean.call.kind, 'fav' in lean.call], ['lean', false], 'a lean is a lean: it is not a favourites leg');
+});
+
+test('favourites parlays: two or three favourites the research agrees with, from different matches, paired until the ticket pays over +100, a quarter unit, two a night at most', () => {
+  const board = { matches: [
+    pricedMatch(1, 'Al One', 'Bo Two', -260, 0.81), pricedMatch(2, 'Cy Three', 'Di Four', -250, 0.74), pricedMatch(3, 'Ed Five', 'Fy Six', -400, 0.78),
+    pricedMatch(4, 'Gu Seven', 'Hy Eight', -150, 0.66), pricedMatch(5, 'Io Nine', 'Jo Ten', -180, 0.7),
+    pricedMatch(6, 'Ka Eleven', 'Lu Twelve', -1100, 0.9), // shorter than -600: adds nothing to a ticket
+    pricedMatch(7, 'Mo Thirteen', 'Ny Fourteen', 116, 0.6), // an underdog by the price is no favourite
+    pricedMatch(8, 'Ob Fifteen', 'Pa Sixteen', -200, 0.55), // the research barely has him: not agreed
+    pricedMatch(9, 'Qi Seventeen', 'Ro Eighteen', -220, 0.75, { start: TIP + 24 * 3600e3 }), // the day after
+    { id: '10', tour: 'atp', comp: 'Test', a: 'Su Nineteen', b: 'Ty Twenty', start: TIP, ml: { a: -220, b: 170 }, call: { kind: 'none', reason: 'pickem', side: 'a', name: 'Su Nineteen', model: 0.52, share: 0.6 } },
+  ] };
+  const favs = favouriteParlays(board, { tomorrow: TOMORROW });
+  assert.equal(favs.length, FAV_PARLAYS);
+  assert.ok(favs.every((f) => f.kind === 'parlay' && f.tag === FAV_TAG && f.units === FAV_UNITS && f.american > PARLAY_TARGET && f.book === 'FanDuel' && f.legs.length >= 2 && f.legs.length <= 3));
+  const used = favs.flatMap((f) => f.legs.map((l) => l.matchId));
+  assert.equal(new Set(used).size, used.length, 'a match is on one ticket only');
+  assert.ok(used.every((id) => ['lower:1', 'lower:2', 'lower:3', 'lower:4', 'lower:5'].includes(id)), used.join(','));
+  assert.ok(favs.flatMap((f) => f.legs).every((l) => l.american >= FAV_LEG[0] && l.american <= FAV_LEG[1]));
+  // The likeliest by the read lead: -260 at 79% and -400 at 76% pay +73 together, so a third is added.
+  assert.deepEqual(favs[0].legs.map((l) => l.short), ['Al One ML', 'Ed Five ML', 'Cy Three ML']);
+  assert.deepEqual(favouriteParlays(board, { tomorrow: TOMORROW, taken: new Set(['lower:1', 'lower:2', 'lower:3', 'lower:4']) }), [], 'one favourite left is no parlay');
+  assert.deepEqual(favouriteParlays(null, { tomorrow: TOMORROW }), []);
+
+  // In the slate they ride beside the leans, never in their place, and say what they are.
+  const slate = pregameSlate([lean()], { tomorrow: TOMORROW, matchesTomorrow: 4, lower: board });
+  assert.deepEqual(slate.calls.map((c) => c.tag ?? 'lean'), ['lean', FAV_TAG, FAV_TAG]);
+  assert.equal(slate.units, Math.round((slate.calls[0].units + 2 * FAV_UNITS) * 100) / 100);
+  assert.ok(slate.units <= MAX_UNITS);
+  const msg = pregameMessage(slate, { role: ROLE }).payload.embeds[0].description;
+  assert.match(msg.split('\n')[0], /^\*\*1 lean · [\d.]+u\*\* and 2 favourites parlays \(no edge found\) · 0\.5u for tomorrow\./);
+  assert.ok(msg.includes('**🎲 Favourites parlay · no edge found**'));
+  assert.ok(msg.includes('The research agrees with each favourite, and the price already charges for it. A bigger price, not a better bet. Counted on its own tally.'));
+  assert.match(msg, /• Al One over Bo Two \(−260\)/);
+  assert.match(msg, /✅ \*\*Play:\*\* Parlay · A\. One ML \+ E\. Five ML \+ C\. Three ML \(\+\d+\) · 0\.25u · FanDuel/);
+  // With no lean at all the night still carries them, and the head says so.
+  const alone = pregameSlate([], { tomorrow: TOMORROW, matchesTomorrow: 0, lower: board });
+  assert.deepEqual(alone.calls.map((c) => c.tag), [FAV_TAG, FAV_TAG]);
+  assert.match(pregameMessage(alone).payload.embeds[0].description.split('\n')[0], /^\*\*2 favourites parlays \(no edge found\) · 0\.5u\*\* for tomorrow\./);
+});
+
+test('a favourites parlay is graded like any parlay, its result says what it was, and the ledger keeps their count apart from the leans\'', async () => {
+  const board = { matches: [pricedMatch(1, 'Al One', 'Bo Two', -150, 0.7), pricedMatch(2, 'Cy Three', 'Di Four', -150, 0.7), pricedMatch(3, 'Ed Five', 'Fy Six', -150, 0.68), pricedMatch(4, 'Gu Seven', 'Hy Eight', -150, 0.66)] };
+  const store = new Map();
+  const env = { POTD_KV: { async get(k) { return store.get(k) ?? null; }, async put(k, v) { store.set(k, v); }, async delete(k) { store.delete(k); } } };
+  const sent = []; let n = 0;
+  const fetch = async (url, init) => { sent.push({ url, body: JSON.parse(init.body) }); return { ok: true, status: 200, json: async () => ({ id: `7000000000000000${++n}` }) }; };
+  const UPD = 'https://discord.com/api/webhooks/923456789012345678/resultsDEF_ghi-jklMNOpqrSTUvwxYZ0123456789abcdefghijklmnopqrstuvwxyzABCDEF';
+  const deps = (lowerLog) => ({ deps: { fetch, config: { hook: HOOK, updates: UPD, role: null }, record: { leans: [] }, card: { slate: [], results: [] }, lower: board, lowerLog } });
+  const posted = await runPregame(env, NINE_PM, deps({ matches: {} }));
+  assert.equal(posted.posted, 2, 'two tickets: -150 twice pays +178');
+  const lines = sent[0].body.embeds[0].description;
+  assert.ok(lines.includes('Favourites parlay · no edge found'));
+  // The first ticket wins both legs; the second loses one.
+  const lowerLog = { matches: { 1: { id: '1', result: 'a' }, 2: { id: '2', result: 'a' }, 3: { id: '3', result: 'a' }, 4: { id: '4', result: 'b' } } };
+  const graded = await runPregame(env, NINE_PM + 20 * 3600e3, deps(lowerLog));
+  assert.deepEqual([graded.graded, graded.resultsPosted], [2, 2]);
+  const results = sent.slice(1).map((s) => s.body.embeds[0]);
+  assert.match(results[0].title, /^✅ WON · Favourites parlay \(no edge found\) · /);
+  assert.match(results[1].title, /^❌ LOST · Favourites parlay \(no edge found\) · /);
+  assert.match(results[0].description, /Stake 0\.25u · \*\*\+0\.44u\*\*\nFavourites parlays so far: 1-0, \+0\.44u$/);
+  assert.match(results[1].description, /Favourites parlays so far: 1-1, \+0\.19u$/);
+  const status = await pregameStatus({ ...env });
+  assert.deepEqual([status.tally.favourites.wins, status.tally.favourites.losses, status.tally.favourites.units, status.tally.leans], [1, 1, 0.19, undefined], 'their own line; the leans\' is untouched');
+  // A lean's result is worded as it always was.
+  assert.match(resultMessage({ kind: 'straight', result: 'win', net: 0.4, units: 0.5, legs: [{ short: 'A One ML', american: -125, book: 'FanDuel', result: 'win' }] }, TOMORROW).payload.embeds[0].title, /^✅ WON · Pre-game lean · /);
+});
