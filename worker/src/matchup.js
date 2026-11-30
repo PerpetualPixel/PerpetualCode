@@ -18,9 +18,10 @@
  *                     spot on the floor): in the paint, the rest inside the
  *                     arc, from three, at the line. And for every team, the
  *                     points in the paint and the threes its opponents
- *                     make a game. A player who gets half his points in the
- *                     paint, against one of the five teams that allow the
- *                     fewest there, has a tough matchup for a points over.
+ *                     make a game. A player who gets half his points from
+ *                     the field in the paint, against one of the five teams
+ *                     that allow the fewest there, has a tough matchup for
+ *                     a points over.
  *
  *   against his kind  NBA and NFL. What a defence gives players of his
  *                     position in this stat, set against what those same
@@ -152,13 +153,17 @@ export function zoneRanks(record) {
   return { teams: out, count: teams.length };
 }
 
-/** Where a player's points come from this season: {games, points, paint, mid, three, ft} as shares of his points, or null with too few games. */
+/**
+ * Where a player's points come from this season: {games, points, paint, mid, three, ft}, or null with too few
+ * games. The three zones are shares of his points from the field (where he scores his baskets: free throws are
+ * won all over the floor, so they are left out of it); `ft` is the line's share of all his points.
+ */
 export function scoringMix(record, athleteId) {
   const v = record?.players?.[String(athleteId)];
   if (!v || v[0] < MATCHUP.playerGames) return null;
-  const points = v[1] + v[2] + v[3] + v[4];
-  if (!(points > 0)) return null;
-  return { games: v[0], points: round1(points / v[0]), paint: v[1] / points, mid: v[2] / points, three: v[3] / points, ft: v[4] / points };
+  const field = v[1] + v[2] + v[3]; const points = field + v[4];
+  if (!(field > 0)) return null;
+  return { games: v[0], points: round1(points / v[0]), paint: v[1] / field, mid: v[2] / field, three: v[3] / field, ft: v[4] / points };
 }
 
 const POINTS_STATS = ['points', 'pra', 'pr', 'pa'];
@@ -183,13 +188,13 @@ export function zoneFlags(row, zones) {
   if (POINTS_STATS.includes(row.statKey) && mix && mix.paint >= MATCHUP.paintShare) {
     const e = end(d.paintRank);
     if (e) say('paint', e === 'tough', e === 'tough' ? 'Tough matchup at the basket' : 'Soft matchup at the basket',
-      `${name} gets ${pct(mix.paint)} of his points in the paint, and ${opp} allow the ${e === 'tough' ? nth(d.paintRank, 'fewest') : nth(count - d.paintRank + 1, 'most')} paint points in the league (${d.paint} a game).`);
+      `${name} gets ${pct(mix.paint)} of his points from the field in the paint, and ${opp} allow the ${e === 'tough' ? nth(d.paintRank, 'fewest') : nth(count - d.paintRank + 1, 'most')} paint points in the league (${d.paint} a game).`);
   }
   const threesLine = row.statKey === 'threes';
   if (threesLine || (POINTS_STATS.includes(row.statKey) && mix && mix.three >= MATCHUP.threeShare)) {
     const e = end(d.threesRank);
     if (e) say('three', e === 'tough', e === 'tough' ? 'Tough matchup from three' : 'Soft matchup from three',
-      `${threesLine || !mix ? '' : `${name} gets ${pct(mix.three)} of his points from three. `}${opp} allow the ${e === 'tough' ? nth(d.threesRank, 'fewest') : nth(count - d.threesRank + 1, 'most')} made threes in the league (${d.threes} a game).`);
+      `${threesLine || !mix ? '' : `${name} gets ${pct(mix.three)} of his points from the field on threes. `}${opp} allow the ${e === 'tough' ? nth(d.threesRank, 'fewest') : nth(count - d.threesRank + 1, 'most')} made threes in the league (${d.threes} a game).`);
   }
   return flags;
 }
@@ -296,6 +301,15 @@ export async function matchupFlags(env, row, { position = null, now = Date.now()
   const flags = [...zoneFlags(row, zones), ...defenceFlags(row, table, position)];
   // One line of a kind: where he scores says more than the position's average when both speak of the same points.
   return flags.some((f) => f.key === 'matchup:paint' || f.key === 'matchup:three') && POINTS_STATS.includes(row.statKey) ? flags.filter((f) => f.key !== 'matchup:defence') : flags;
+}
+
+/** For a status route: one player's scoring mix and one team's ranks, as the flags read them. */
+export async function matchupLook(env, { athleteId = null, team = null } = {}) {
+  const zones = await readJson(env, zonesKey('basketball_nba'));
+  const { teams, count } = zoneRanks(zones);
+  const mix = athleteId ? scoringMix(zones, athleteId) : null;
+  const r2 = (x) => Math.round(x * 100) / 100;
+  return { player: mix ? { games: mix.games, points: mix.points, paint: r2(mix.paint), mid: r2(mix.mid), three: r2(mix.three), ft: r2(mix.ft) } : null, team: team ? teams[String(team).toUpperCase()] ?? null : null, teams: count };
 }
 
 /** For a status route: how much is on file. */

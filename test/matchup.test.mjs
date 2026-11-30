@@ -60,7 +60,7 @@ function league({ players = {} } = {}) {
   return { ...emptyZones('basketball_nba', 2027), builtAt: Date.now(), allowed, players };
 }
 const row = (over = {}) => ({ sportKey: 'basketball_nba', athleteId: '7', playerName: 'Cooper Flagg', team: 'DAL', opponent: 'T01', statKey: 'points', statLabel: 'Pts', side: 'over', point: 17.5, ...over });
-// 12 games, 240 points: 60% in the paint, 5% mid, 20% from three, 15% at the line.
+// 12 games, 240 points, 204 of them from the field: 71% of those in the paint, 6% mid, 24% from three; 15% of all his points at the line.
 const flagg = { 7: [12, 144, 12, 48, 36] };
 
 test('where a player scores, set against what the opponent allows there: amber on the side it works against', () => {
@@ -68,13 +68,13 @@ test('where a player scores, set against what the opponent allows there: amber o
   const { teams, count } = zoneRanks(zones);
   assert.deepEqual([count, teams.T01.paintRank, teams.T01.paint, teams.T30.paintRank, teams.T30.threesRank], [30, 1, 36, 30, 1]);
   const mix = scoringMix(zones, '7');
-  assert.deepEqual([mix.games, mix.points, Math.round(mix.paint * 100), Math.round(mix.three * 100)], [12, 20, 60, 20]);
+  assert.deepEqual([mix.games, mix.points, Math.round(mix.paint * 100), Math.round(mix.three * 100), Math.round(mix.ft * 100)], [12, 20, 71, 24, 15]);
   assert.equal(scoringMix(league({ players: { 7: [MATCHUP.playerGames - 1, 100, 0, 0, 0] } }), '7'), null, 'too few games to say where he scores');
 
   // The owner's case: most of his points at the basket, against the team that allows the fewest there.
   const [f] = zoneFlags(row(), zones);
   assert.deepEqual([f.key, f.tone, f.title], ['matchup:paint', 'warn', 'Tough matchup at the basket']);
-  assert.equal(f.text, 'Cooper Flagg gets 60% of his points in the paint, and T01 allow the fewest paint points in the league (36 a game). Weigh it before the over.');
+  assert.equal(f.text, 'Cooper Flagg gets 71% of his points from the field in the paint, and T01 allow the fewest paint points in the league (36 a game). Weigh it before the over.');
   assert.match(zoneFlags(row({ opponent: 'T03' }), zones)[0].text, /T03 allow the 3rd-fewest paint points in the league \(38 a game\)/);
   // The same matchup on an under is in its favour, and said as that.
   const [u] = zoneFlags(row({ side: 'under' }), zones);
@@ -95,7 +95,7 @@ test('where a player scores, set against what the opponent allows there: amber o
   const shooter = league({ players: { 8: [12, 40, 20, 140, 40] } });
   const [t] = zoneFlags(row({ athleteId: '8', playerName: 'Klay Thompson', opponent: 'T30' }), shooter);
   assert.deepEqual([t.key, t.tone], ['matchup:three', 'warn']);
-  assert.match(t.text, /^Klay Thompson gets 58% of his points from three\. T30 allow the fewest made threes in the league \(10 a game\)\./);
+  assert.match(t.text, /^Klay Thompson gets 70% of his points from the field on threes\. T30 allow the fewest made threes in the league \(10 a game\)\./);
   assert.equal(zoneFlags(row({ athleteId: '9', statKey: 'threes', opponent: 'T30' }), shooter)[0].text, 'T30 allow the fewest made threes in the league (10 a game). Weigh it before the over.');
   // Pra, pr and pa are points lines too.
   assert.equal(zoneFlags(row({ statKey: 'pra' }), zones).length, 1);

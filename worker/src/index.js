@@ -85,7 +85,7 @@ import { getTennisTrends } from './tennis-trends.js';
 import { sendUfcTicketNotifications, sendUfcChangeNotifications } from './notifications.js';
 import { legBreakdown } from './parlay-builder.js';
 import { lineCheck, redFlags, RED_CHECK_LINES } from './line-check.js';
-import { matchupStatus } from './matchup.js';
+import { matchupStatus, matchupLook } from './matchup.js';
 import { runTrendPicksDaily, runTrendPicksGrading, getTrendPicks } from './trend-picks.js';
 import { runMvpPicksDaily, runMvpPicksGrading, getMvpPicks } from './mvp-picks.js';
 import { runLiveProbe, runLiveFast, liveFastStatus, getLiveProbe, checkLiveLines, liveCheckStatus } from './live-probe.js';
@@ -1762,7 +1762,9 @@ export default {
     }
     // The matchup read's records (worker/src/matchup.js): how many games, players and teams are on file. Counts only.
     if (pathname === '/matchup/status' && request.method === 'GET') {
-      return json({ nba: await matchupStatus(env, 'basketball_nba'), nfl: await matchupStatus(env, 'americanfootball_nfl') }, { headers: { ...cors, 'Cache-Control': 'no-store' } });
+      const q = new URL(request.url).searchParams;
+      const look = q.get('player') || q.get('team') ? await matchupLook(env, { athleteId: (q.get('player') ?? '').slice(0, 12) || null, team: (q.get('team') ?? '').slice(0, 5) || null }) : null;
+      return json({ nba: await matchupStatus(env, 'basketball_nba'), nfl: await matchupStatus(env, 'americanfootball_nfl'), ...(look ? { look } : {}) }, { headers: { ...cors, 'Cache-Control': 'no-store' } });
     }
     // The Tennis tab (worker/src/tennis-picks.js): today's plays that clear the bar, the matches read, the record.
     if (pathname === '/tennis/picks' && request.method === 'GET') {
