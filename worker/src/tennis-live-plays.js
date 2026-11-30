@@ -49,7 +49,8 @@ import { loadTennisScoreboard } from './tennis-live.js';
 import { tennisPicksKey, tennisSportKeys, feedEventFor, quotesOf, marketWinShare, liveTournamentBoard, cachedTournamentBoard, liveSetMarket, bookPrices } from './tennis-picks.js';
 import { advanceTimeline, liveRead, livePlays, liveWaiting, liveCall, serveFromMarket, scoreState, LIVE_SET_PRICE, LIVE_LEAN_UNITS } from './tennis-live-model.js';
 import { TOUR_AVG } from './tennis-model.js';
-import { setDone } from './tennis-card-parse.js';
+import { setDone, surfaceOf } from './tennis-card-parse.js';
+import { getResearchRatings, findPlayer, ratingOn, shareFromRatings } from './tennis-research.js';
 
 export const TENNIS_LIVE_STATE_KEY = 'tennis:live:state';
 export const TENNIS_LIVE_READS_KEY = 'tennis:live:reads';
@@ -79,6 +80,22 @@ export function alreadyPlayed(play, matchId, prePlays) {
   return null;
 }
 const KV_TTL = 60 * 86400;
+/** The fewest results on file for each player before the ratings' share of a match is taken as its starting point. */
+export const PRIOR_MIN_MATCHES = 5;
+
+/**
+ * Player A's share of a match from the research's ratings (worker/src/tennis-research.js: every player's results of
+ * the last six months, on this surface), or null when either player cannot be placed or has too few results. It is
+ * where a live read starts when no book prices the match and no serve numbers are on file (2026-11-30: a WTA 125
+ * match read as two equals, so a top-60 player's 6-0 set brought "take her at -245 or better" with the book at -6000).
+ */
+export function ratingPrior(ratings, m) {
+  const a = findPlayer(ratings, m.tour, m.a?.name); const b = findPlayer(ratings, m.tour, m.b?.name);
+  if (!a || !b || !(a.n >= PRIOR_MIN_MATCHES) || !(b.n >= PRIOR_MIN_MATCHES)) return null;
+  const surface = surfaceOf(m.eventName);
+  const share = shareFromRatings(ratingOn(a, surface), ratingOn(b, surface));
+  return Number.isFinite(share) ? Math.round(share * 1000) / 1000 : null;
+}
 
 const readJson = async (env, key) => { const raw = await env.POTD_KV.get(key).catch(() => null); if (!raw) return null; try { return JSON.parse(raw); } catch { return null; } };
 const putJson = (env, key, value, ttl = KV_TTL) => env.POTD_KV.put(key, JSON.stringify(value), { expirationTtl: ttl }).catch(() => {});
@@ -227,6 +244,9 @@ export async function runTennisLiveTick(env, ctx, now = Date.now(), { deps = {},
     const pre = {}; const prePlays = [];
     for (const d of [today, yesterday]) { const rec = await readJson(env, tennisPicksKey(d)); Object.assign(pre, rec?.reads ?? {}); prePlays.push(...(rec?.plays ?? [])); }
     const postedIds = new Set([...records[today].plays, ...records[yesterday].plays].map((p) => p.id));
+    // The ratings are read once a tick, and only when a match has nothing else to start from.
+    let ratings;
+    const ratingsOnce = async () => { if (ratings === undefined) ratings = deps.ratings ? await deps.ratings() : await getResearchRatings(env).catch(() => null); return ratings; };
     for (const m of inPlay) {
       const id = idOf(m);
       const names = { a: m.a.name, b: m.b.name };
@@ -238,14 +258,23 @@ export async function runTennisLiveTick(env, ctx, now = Date.now(), { deps = {},
       let serve = prev.serve ?? null;
       if (!serve && pre[id]?.serve) serve = { ...pre[id].serve, source: 'the pre-match read' };
       if (!serve && odds?.market != null) serve = { ...serveFromMarket(odds.market, { tour: m.tour, ...scoreState(m.sets), bestOf: m.bestOf }), source: 'the live price when the match was first seen' };
+      // With neither: our own ratings of the two players, looked for once a match. Calls are made from it; nothing is tracked on it.
+      let priorTried = Boolean(prev.priorTried);
+      if (!serve && !priorTried) {
+        priorTried = true;
+        const share = ratingPrior(await ratingsOnce(), m);
+        if (share != null) serve = { ...serveFromMarket(share, { tour: m.tour, bestOf: m.bestOf }), source: 'our ratings from both players\' results: no price on file', rated: true, prior: share };
+      }
       const thin = !serve;
+      const rated = Boolean(serve?.rated);
       const base = (TOUR_AVG[m.tour] ?? TOUR_AVG.atp).serve;
       const read = liveRead({ sets: m.sets, games: timeline.games, serve: serve ?? { pA: base, pB: base }, market: odds?.market ?? null, bestOf: m.bestOf, names });
-      // No serve numbers and no price: the score alone is not a play.
-      const plays = thin ? [] : livePlays(read, { quotes: odds?.quotes ?? { a: [], b: [] }, names, gamesSeen: timeline.games.length, sets: m.sets });
+      // No serve numbers and no price: the score alone is not a play, and neither is a read that starts from our ratings alone.
+      const plays = thin || rated ? [] : livePlays(read, { quotes: odds?.quotes ?? { a: [], b: [] }, names, gamesSeen: timeline.games.length, sets: m.sets });
       // What a play would take, for the match's card when it has none (liveWaiting).
       const waiting = thin
         ? ['No book prices this match and neither player has serve numbers on file, so there is nothing to measure a play against. Plays post on matches the books carry.']
+        : rated ? ['No book in our feed prices this match, so nothing is tracked on it. The call is read from the score and our own ratings of the two players.']
         : liveWaiting(read, { quotes: odds?.quotes ?? { a: [], b: [] }, names, gamesSeen: timeline.games.length, sets: m.sets });
       for (const play of plays) {
         const playId = play.market === 'live_ml' ? `${id}:live_ml` : `${id}:${play.market}:${play.set}`;
@@ -271,7 +300,7 @@ export async function runTennisLiveTick(env, ctx, now = Date.now(), { deps = {},
       const mine = () => [...records[today].plays, ...records[yesterday].plays].filter((p) => p.matchId === id);
       let call = null;
       if (!mine().some((p) => p.status === 'pending')) {
-        call = liveCall(read, { quotes: odds?.quotes ?? { a: [], b: [] }, names, gamesSeen: timeline.games.length, thin });
+        call = liveCall(read, { quotes: odds?.quotes ?? { a: [], b: [] }, names, gamesSeen: timeline.games.length, thin, rated, sets: m.sets });
         if (call.kind === 'lean') {
           const leanId = `${id}:lean:${call.market}:${call.set ?? 0}`;
           const dup = alreadyPlayed(call, id, prePlays);
@@ -286,7 +315,7 @@ export async function runTennisLiveTick(env, ctx, now = Date.now(), { deps = {},
           }
         }
       }
-      state.matches[id] = { ...timeline, serve, firstAt: prev.firstAt ?? now, lastAt: now };
+      state.matches[id] = { ...timeline, serve, ...(priorTried ? { priorTried: true } : {}), firstAt: prev.firstAt ?? now, lastAt: now };
       const best = (side) => [...(odds?.quotes?.[side] ?? [])].sort((x, y) => y.american - x.american)[0] ?? null;
       reads.push({
         id, tour: m.tour, event: m.eventName, round: m.round, a: m.a.name, b: m.b.name, sets: m.sets, bestOf: m.bestOf, detail: m.detail ?? null,

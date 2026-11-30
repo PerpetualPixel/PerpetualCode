@@ -12794,7 +12794,7 @@ function renderTennisLiveCall(r) {
       <span class="live-call-tag" title="${p.lean ? 'A lean: the best call on this match. Graded, not counted in the record.' : 'A tracked play: counted in the record at this stake.'}">${p.lean ? 'Lean' : `Play · ${esc(unitsLabel(p.units))}`}</span>
       <strong class="live-call-text">Take ${esc(p.selection)}</strong>
       <span class="live-call-price">${price}</span>
-      <small class="live-call-sub">${esc(pct(p.prob))} · ${postedTag(p.postedAt)} at ${esc(p.score ?? '')}${nowScore && nowScore !== p.score ? `, now ${esc(nowScore)}` : ''}${p.basis === 'score' ? ' · from the score alone' : ''}</small>
+      <small class="live-call-sub">${esc(pct(p.prob))} · ${postedTag(p.postedAt)} at ${esc(p.score ?? '')}${nowScore && nowScore !== p.score ? `, now ${esc(nowScore)}` : ''}${p.basis === 'score' ? ' · from the score alone' : p.basis === 'ratings' ? ' · from the score and our ratings' : ''}</small>
     </div>${tennisLiveCallBooks(p, r)}`;
   }).join('');
   const c = r.call ?? (r.already?.length ? { kind: 'pass', text: `On from before the match: ${r.already.join(', ')}.` } : { kind: 'pass', text: 'No call right now.' });

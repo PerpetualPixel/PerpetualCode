@@ -255,7 +255,7 @@ export function advanceLower(prevMatches, prevTally, log, events, now = Date.now
     let read = prev?.read ?? null; let call = prev?.call ?? null;
     if (live) {
       const r = liveRead({ sets, games: timeline.games, serve, market: null, bestOf: 3, names });
-      call = liveCall(r, { names, gamesSeen: timeline.games.length, thin: share == null });
+      call = liveCall(r, { names, gamesSeen: timeline.games.length, thin: share == null, sets });
       // The research's gate: a lean only on the player it had clear going in.
       if (edge && call.kind === 'lean' && call.side !== pre?.side) call = { kind: 'pass', text: pre ? `No call: the score has ${names[call.side]} ahead, and the research had ${names[pre.side]}.` : 'No call: the research found no clear edge on this match.' };
       read = { prob: round3(r.prob), set: round3(r.model.set), setNumber: r.state.setNumber, inSet: r.state.inSet, why: r.why.slice(0, 4) };
