@@ -101,8 +101,9 @@ async function readLower({ att, comps, now, dry, list, dump, post, say }) {
   const reads = (await readKv(LOWER_READS_KEY).catch(() => null))?.reads ?? null;
   const log = mergeLower(before, board, now, ranks, reads);
   // The other ways in for a side too short to be a parlay leg: the match's own page, its set markets beside the default tab.
-  const short = Object.values(log.matches).filter((m) => !m.live && !m.result && m.start > now && m.ml && Math.min(m.ml.a, m.ml.b) < LOWER_LEG_FLOOR && (m.call?.kind === 'lean' || m.call?.reason === 'priced'));
-  const due = short.filter((m) => !(now - (m.alt?.at ?? 0) < LOWER_ALT_EVERY_MS)).sort((x, y) => x.start - y.start).slice(0, LOWER_ALT_READS);
+  // A lean's page is read whatever its price: its player to win a set, or to win 2-0, may be the better way to take it (lowerWays).
+  const short = Object.values(log.matches).filter((m) => !m.live && !m.result && m.start > now && m.ml && (m.call?.kind === 'lean' || (m.call?.reason === 'priced' && Math.min(m.ml.a, m.ml.b) < LOWER_LEG_FLOOR)));
+  const due = short.filter((m) => !(now - (m.alt?.at ?? 0) < LOWER_ALT_EVERY_MS)).sort((x, y) => Number(y.call?.kind === 'lean') - Number(x.call?.kind === 'lean') || x.start - y.start).slice(0, LOWER_ALT_READS);
   for (const m of due) {
     const markets = new Map();
     for (const tab of [null, ...FANDUEL_TENNIS_TABS]) {
@@ -119,7 +120,7 @@ async function readLower({ att, comps, now, dry, list, dump, post, say }) {
     say(`  other markets, ${m[side]} (${m.ml[side]}) v ${m[side === 'a' ? 'b' : 'a']}: ${m.alt[side].map((o) => `${o.market} ${o.point} ${o.american}`).join(', ') || 'none read'}; the leg: ${leg ? `${leg.market} ${leg.point} at ${leg.american}` : 'none inside the band'}`);
     if (dump) for (const mk of found) console.log(`    ${mk.marketType} | ${mk.marketName} | ${mk.runners.map((r) => `${r.runnerName}${r.handicap ? ` (${r.handicap})` : ''} ${r.american ?? '-'}`).join(' ; ').slice(0, 500)}`);
   }
-  if (short.length) say(`lower tiers: ${short.length} sides too short for a parlay leg, ${due.length} matches' own pages read for the set betting and the game spread`);
+  if (short.length) say(`lower tiers: ${short.length} leans and sides too short for a parlay leg, ${due.length} matches' own pages read for the set betting and the game spread`);
   const view = lowerBoard(log, now, ranks, reads);
   const leans = view.matches.filter((m) => m.call.kind === 'lean');
   const graded = Object.values(log.matches).filter((m) => m.gradedAt === now && m.result && m.result !== 'unknown').length;

@@ -287,7 +287,8 @@ test('a short favourite\'s other ways in are read from the match\'s own page: st
   // 2-0 at the better of its two prices (the other player's "at least a set: no" pays more than the set betting's 2-0), and the spread only for the side giving games.
   assert.deepEqual(alt.a.map((o) => [o.market, o.point, o.american]).sort(), [['games_spread', -4.5, -145], ['set_spread', -1.5, -158]]);
   assert.match(alt.a.find((o) => o.market === 'set_spread').link, /marketId=e2&selectionId=22/);
-  assert.deepEqual(alt.b.map((o) => [o.market, o.american]), [['set_spread', 700]]);
+  // The other player's lines: 2-0 at its price, and to win at least a set.
+  assert.deepEqual(alt.b.map((o) => [o.market, o.point, o.american]).sort((x, y) => x[1] - y[1]), [['set_spread', -1.5, 700], ['set_spread', 1.5, 118]]);
   // The heaviest favourites' pages carry the moneyline and the set winners alone: nothing to take.
   assert.equal(lowerAltOf({ name: 'Jack Loge v Mathys Braun', markets: [{ marketId: '1', marketType: 'MATCH_BETTING', runners: [run(1, 'Jack Loge', -7000), run(2, 'Mathys Braun', 1280)] }, { marketId: '2', marketType: 'SET_1_WINNER', runners: [run(3, 'Jack Loge', -4000), run(4, 'Mathys Braun', 1000)] }] }, NOW), null);
   assert.equal(lowerAltOf({ name: 'A / B v C / D', markets: [] }, NOW), null);
@@ -317,4 +318,37 @@ test('the other markets stay with a match from one read of the page to the next,
   assert.deepEqual([one.call.reason, one.call.fav.american, one.call.alt.market, one.call.alt.american], ['priced', -600, 'set_spread', -165]);
   assert.equal('alt' in two.call, false, 'a moneyline at -240 is a leg as it is');
   assert.equal(altLegOf(log.matches['1'], 'a', NOW + 20 * 60e3).american, -165);
+});
+
+test('a lean\'s other ways in: the same player to win a set, or to win 2-0, where the page prices it and the read still has room', async () => {
+  const { lowerWays, setShareOf, altLegOf } = await import('../worker/src/tennis-lower.js');
+  // A set's share from the match's: even is even, and 70% of matches is about 63.7% of sets.
+  assert.ok(Math.abs(setShareOf(0.5) - 0.5) < 1e-6);
+  const s = setShareOf(0.7);
+  assert.ok(Math.abs(s * s * (3 - 2 * s) - 0.7) < 1e-6 && s > 0.63 && s < 0.645, String(s));
+  const sets = (point, american) => ({ market: 'set_spread', point, american, link: `https://sportsbook.fanduel.com/addToBetslip?marketId=s&selectionId=${point}` });
+  const c = { kind: 'lean', side: 'a', share: 0.7 };
+  // To win a set is 1 - (1 - s)^2, about 87%; at -500 the price asks 83%: room. 2-0 is s^2, about 41%: under the bar however it is priced.
+  const m = { alt: { at: NOW, a: [sets(1.5, -500), sets(-1.5, 170), { market: 'games_spread', point: -3.5, american: -120, link: 'x' }], b: [sets(1.5, 110)] } };
+  const ways = lowerWays(m, c, NOW);
+  assert.deepEqual(ways.map((o) => [o.market, o.point, o.american]), [['set_spread', 1.5, -500]]);
+  assert.ok(ways[0].prob > 0.86 && ways[0].prob < 0.88 && ways[0].edge > 0.03, JSON.stringify(ways[0]));
+  // Priced at -900 the same line asks 90%: no room, no way in. Shorter than the board's shortest price is never one.
+  assert.deepEqual(lowerWays({ alt: { at: NOW, a: [sets(1.5, -900)], b: [] } }, c, NOW), []);
+  // A heavier lean's 2-0 clears the bar: 90% of matches is about 80% of sets, 65% to win 2-0; at -130 the price asks 57%.
+  const heavy = lowerWays({ alt: { at: NOW, a: [sets(-1.5, -130)], b: [] } }, { kind: 'lean', side: 'a', share: 0.9 }, NOW);
+  assert.deepEqual(heavy.map((o) => [o.point, o.american]), [[-1.5, -130]]);
+  // No lean, no read of the page, or an old one: nothing.
+  assert.deepEqual(lowerWays(m, { kind: 'none', side: 'a', share: 0.7 }, NOW), []);
+  assert.deepEqual(lowerWays({}, c, NOW), []);
+  assert.deepEqual(lowerWays(m, c, NOW + 4 * 3600e3), []);
+  // The leg taken in a short favourite's place is still the one giving something up: to win a set is never it.
+  assert.equal(altLegOf({ alt: { at: NOW, a: [sets(1.5, -200)], b: [] } }, 'a', NOW), null);
+  // On the board a lean carries its ways.
+  const reads = { 1: rd('A One', 'B Two', 0.9) };
+  const log = mergeLower(null, [ev('1', 'Monastir Challenger 2026', 'A One', 'B Two', 5, [-300, 230])], NOW, null, reads);
+  log.matches['1'].alt = { at: NOW, a: [sets(1.5, -700)], b: [] };
+  const call = lowerBoard(log, NOW, null, reads).matches[0].call;
+  assert.equal(call.kind, 'lean');
+  assert.deepEqual((call.ways ?? []).map((o) => [o.point, o.american]), [[1.5, -700]]);
 });

@@ -48,6 +48,19 @@
  *     between -250 and -110 (worker/src/tennis-lower.js altLegOf, from the match's own page), or not at all. On the
  *     tours the same floor picks among the read's own pieces. Such a leg is graded from the score on file
  *     (worker/src/tennis-research.js lowerScores), which the draw alone cannot give.
+ *   - The other lines (2026-11-30, the owner: "most tennis plays and leans are MLs, 2-0 set betting. Don't forget
+ *     there is a player to win a set, over under games, over under games in sets ... if there are alternative
+ *     lines that are very likely to hit, include them as straights or parlays"). The tours' read already prices
+ *     them (worker/src/tennis-picks.js builderLegs: the match's games, each set's games, the sets played, the set
+ *     spread both ways); what reached this channel was a side's lines only. Now a total that clears the tab's own
+ *     bar for one (66% by the read, five points over the price) is a call like any other: a straight where its
+ *     price allows, a parlay piece where it is shorter. The -250 floor is the moneyline's: another line with an
+ *     edge found may be a piece down to the tab's own shortest price, and a parlay whose every leg the read has at
+ *     SAFE_LEG_PROB or better is taken down to SAFE_TARGET, under the +100 the other parlays pay over (the owner,
+ *     of the same kind of ticket in the NBA: "So maybe it's -150 but it's 3 guys"). Below the tours a lean too
+ *     short to take alone may go on a ticket as its player to win a set, or to win 2-0, where the read still has
+ *     room on that price (worker/src/tennis-lower.js lowerWays). No total is called there: no serve numbers are on
+ *     file at that level, so there is nothing to read one from.
  *   - A manual post (the same day, the owner: "push a manual post of leans for today's slate ASAP"): asked for
  *     through the runner (scripts/tennis-fanduel.mjs --post-leans writes PREGAME_ASK_KEY), answered once by
  *     runPregameAsk: today's calls on the matches still to start that are on no call already out, added to the
@@ -114,6 +127,11 @@ export const FAV_MIN_MODEL = 0.6;
 export const FAV_TAG = 'favourites';
 /** No parlay leg at a price shorter than this, whatever the ticket. */
 export const LEG_FLOOR = LOWER_LEG_FLOOR;
+/** The totals a call may be: the match's games, a set's games, the sets played. (Aces are the tab's own prop, graded apart.) */
+export const TOTAL_CALLS = ['games_total', 'set1_total', 'set2_total', 'sets_total'];
+/** A parlay whose every leg the read has this likely may pay under PARLAY_TARGET, down to SAFE_TARGET. */
+export const SAFE_LEG_PROB = 0.75;
+export const SAFE_TARGET = -150;
 /** A leg graded from the score waits this long for one after the match's start; then it is void. */
 export const SCORE_WAIT_MS = 48 * 3600e3;
 /** A manual post is answered only this fresh, and never inside this long of the last one. */
@@ -198,7 +216,14 @@ export function tourBrief(lean, o) {
   if (mine && theirs) parts.push(fits ? `${sm}'s ${GAME[mine] ?? `${mine} game`} fits ${court} better than ${so}'s ${GAME[theirs] ?? `${theirs} game`}` : `${cap(surface)}: ${sm} (${mine}) against ${so} (${theirs})`);
   const hold = lean.hold ? { me: lean.hold[lean.side], opp: lean.hold[lean.side === 'a' ? 'b' : 'a'] } : null;
   if (hold && Number.isFinite(hold.me) && Number.isFinite(hold.opp)) parts.push(`${sm} projects to hold ${(hold.me * 100).toFixed(1)}% of service games to ${so}'s ${(hold.opp * 100).toFixed(1)}%`);
-  const edge = parts.length ? `${parts.join(parts.length > 1 && fits ? ', and ' : '; ')}.` : `The read makes ${o.short} ${pct(o.prob)} to land against a price asking ${pct(impliedOf(o.american))}.`;
+  const landing = `The read makes ${o.short} ${pct(o.prob)} to land against a price asking ${pct(impliedOf(o.american))}.`;
+  // A total is no player's side: what speaks to it is how well the two hold serve, then the read's share at the number.
+  if (TOTAL_CALLS.includes(o.market)) {
+    const h = lean.hold;
+    const holds = h && Number.isFinite(h.a) && Number.isFinite(h.b) ? `${shortName(lean.a)} projects to hold ${(h.a * 100).toFixed(1)}% of service games and ${shortName(lean.b)} ${(h.b * 100).toFixed(1)}%. ` : '';
+    return { surface, lines, edge: `${holds}${landing}`, angle: null };
+  }
+  const edge = parts.length ? `${parts.join(parts.length > 1 && fits ? ', and ' : '; ')}.` : landing;
 
   // Angle: the two players' form, a flag on the opponent, the surface Elo.
   const formOf = (name) => why.find((w) => /^Form: /.test(w))?.slice(6).split('; ').find((s) => s.startsWith(`${name}: `))?.match(/: (\d+-\d+) in the last (\d+)(?:, ([+-][\d.]+) games a match)?/);
@@ -256,12 +281,14 @@ export function lowerBrief(m, c) {
 
 const matchOf = (lean) => ({ matchId: lean.matchId, tour: lean.tour, event: lean.event ?? null, round: lean.round ?? null, commenceMs: lean.commenceMs, a: lean.a, b: lean.b });
 
-/** Every side option on a lean that clears the call bar and is one of the priced markets, each with its match. */
+/** Every option on a lean that clears the call bar, each with its match: the lean side's lines, and the totals the read has room on (they have no side). */
 const optionsOf = (lean) => {
   const seen = new Set();
-  return [lean.main, ...(lean.sideOptions ?? []), ...(lean.setBetting ?? [])]
-    .filter((o) => o && o.side === lean.side && PIECE_MARKETS.includes(o.market) && Number.isFinite(o.american) && Number.isFinite(o.prob) && Number.isFinite(o.edge) && o.prob >= CALL_MIN_PROB && o.edge >= CALL_MIN_EDGE)
-    .filter((o) => { const k = `${o.market}|${o.point}|${o.side}`; if (seen.has(k)) return false; seen.add(k); return true; })
+  const clears = (o) => o && Number.isFinite(o.american) && Number.isFinite(o.prob) && Number.isFinite(o.edge) && o.prob >= CALL_MIN_PROB && o.edge >= CALL_MIN_EDGE;
+  const sides = lean.side ? [lean.main, ...(lean.sideOptions ?? []), ...(lean.setBetting ?? [])].filter((o) => clears(o) && o.side === lean.side && PIECE_MARKETS.includes(o.market)) : [];
+  const totals = [lean.main, ...(lean.also ?? [])].filter((o) => clears(o) && TOTAL_CALLS.includes(o.market));
+  return [...sides, ...totals]
+    .filter((o) => { const k = `${o.market}|${o.point}|${o.side}|${o.sideWord}`; if (seen.has(k)) return false; seen.add(k); return true; })
     .map((o) => ({ ...o, match: matchOf(lean), why: lean.why ?? [], brief: tourBrief(lean, o) }));
 };
 
@@ -289,6 +316,12 @@ function altPiece(leg, c, ml) {
   return { ...leg, market: o.market, point: o.point, short, prob, american: o.american, link, quotes: [{ bookId: 'fanduel', book: 'FanDuel', american: o.american, link }], ml };
 }
 
+/** A lean's leg taken one of the read's other ways (worker/src/tennis-lower.js lowerWays): the same player to win a set, or to win 2-0, at its own chance and room. */
+function wayPiece(leg, c, o) {
+  const link = linkOk(o.link) ? o.link : null;
+  return { ...leg, market: o.market, point: o.point, short: o.point > 0 ? `${c.name} to win a set` : `${c.name} 2-0`, prob: o.prob, edge: o.edge, american: o.american, link, quotes: [{ bookId: 'fanduel', book: 'FanDuel', american: o.american, link }], ml: c.american };
+}
+
 /**
  * The board's leans below the tours for `tomorrow` as this channel's calls: {straights, pieces}. `board` is the
  * Tennis tab's lower board (worker/src/tennis-lower.js lowerBoard). A lean at a price longer than -200 is a straight
@@ -309,8 +342,14 @@ export function lowerCalls(board, { tomorrow, after = 0 } = {}) {
       quotes: [{ bookId: 'fanduel', book: 'FanDuel', american: c.american, link }], why, deep: true, find: c.find ?? null, brief: lowerBrief(m, c),
     };
     if (c.american > STRAIGHT_MIN) { straights.push({ kind: 'straight', legs: [slim(leg)], prob: c.share, units: LOWER_UNITS, american: c.american, book: 'FanDuel', link }); continue; }
-    // A parlay piece: the moneyline down to the floor; shorter than that, straight sets or the game spread, or no piece.
-    const piece = c.american >= LEG_FLOOR ? leg : altPiece(leg, c, c.american);
+    // Too short to take alone. The read's other ways in on the same player (to win a set, to win 2-0), where the price still leaves it room:
+    // one priced as a straight is the call; else the likeliest of them is the parlay piece, ahead of a moneyline at the floor or longer.
+    const ways = (c.ways ?? []).map((o) => wayPiece(leg, c, o));
+    const alone = ways.filter((w) => w.american > STRAIGHT_MIN).sort((x, y) => room(y) - room(x))[0];
+    if (alone) { straights.push({ kind: 'straight', legs: [slim(alone)], prob: alone.prob, units: LOWER_UNITS, american: alone.american, book: 'FanDuel', link: alone.link }); continue; }
+    // A parlay piece: the moneyline down to the floor (the read is of the match, so that is its own line). Shorter than that, the likeliest
+    // way in the read has room on; failing one, straight sets or the game spread in the band; else no piece.
+    const piece = c.american >= LEG_FLOOR ? leg : ways[0] ?? altPiece(leg, c, c.american);
     if (piece) pieces.push({ matchId: leg.match.matchId, prob: piece.prob, leg: piece });
   }
   return { straights, pieces };
@@ -353,13 +392,19 @@ export function callOf(lean) {
     const second = opts.filter((o) => o !== straight && o.prob > straight.prob && o.prob >= ALT_MIN_PROB).sort((x, y) => y.prob - x.prob)[0];
     return { kind: 'straight', ...(second ? { alt: { short: second.short, american: second.american, book: second.book ?? null } } : {}), legs: [slim(straight)], prob: straight.prob, units: Math.min(STRAIGHT_MAX_UNITS, suggestedUnits({ prob: straight.prob })), american: straight.american, book: straight.book ?? null, link: linkOk(straight.link) ? straight.link : null };
   }
-  // A parlay piece is never shorter than the floor: the likeliest of the read's pieces at a price that is not, or none.
-  const piece = opts.filter((o) => o.american >= LEG_FLOOR).sort((x, y) => y.prob - x.prob)[0];
+  // A parlay piece: the likeliest of the read's pieces. A moneyline is never one shorter than the floor; another line may be (the tab
+  // takes nothing shorter than its own shortest price, so that is as short as one comes).
+  const piece = opts.filter((o) => o.market !== 'ml' || o.american >= LEG_FLOOR).sort((x, y) => y.prob - x.prob)[0];
   return piece ? { kind: 'piece', leg: piece, prob: piece.prob } : null;
 }
 
-/** Parlay pieces paired across matches until the parlay pays over PARLAY_TARGET (three legs at most). */
-function parlaysOf(pieces) {
+/**
+ * Parlay pieces paired across matches until the parlay pays over PARLAY_TARGET (three legs at most). With `safe`, a
+ * group that pays less is still a ticket when no leg is a moneyline, the read has every leg at SAFE_LEG_PROB or
+ * better and it pays SAFE_TARGET or more: likely lines together, at a price under even. Moneylines keep the
+ * owner's rule as it was (two -250s pay +96, so a third leg is added or there is no ticket).
+ */
+function parlaysOf(pieces, { safe = false } = {}) {
   const left = [...pieces].sort((x, y) => y.prob - x.prob);
   const out = [];
   while (left.length >= 2) {
@@ -371,10 +416,11 @@ function parlaysOf(pieces) {
       group.push(left.splice(i, 1)[0]);
       priced = priceTogether(group.map((p) => p.leg));
     }
-    if (group.length >= 2 && priced && priced.american > PARLAY_TARGET) {
+    const under = safe && group.length >= 2 && priced && priced.american <= PARLAY_TARGET && priced.american >= SAFE_TARGET && group.every((g) => g.prob >= SAFE_LEG_PROB && g.leg.market !== 'ml');
+    if (group.length >= 2 && priced && (priced.american > PARLAY_TARGET || under)) {
       const prob = group.reduce((p, g) => p * g.prob, 1);
       const legs = group.map((g, i) => slim(g.leg, { american: priced.quotes[i].american, book: priced.book, link: priced.quotes[i].link ?? null }));
-      out.push({ kind: 'parlay', legs, prob, units: prob >= 0.45 ? 1 : 0.5, american: priced.american, book: priced.book, bookId: priced.bookId });
+      out.push({ kind: 'parlay', legs, prob, units: prob >= 0.45 ? 1 : 0.5, american: priced.american, book: priced.book, bookId: priced.bookId, ...(under ? { safe: true } : {}) });
     }
   }
   return out;
@@ -393,7 +439,7 @@ export function pregameSlate(leans, { tomorrow, matchesTomorrow = 0, lower = nul
   const out = posted ?? [];
   const idOf = (l) => l.match?.matchId ?? l.matchId;
   const already = new Set(out.flatMap((c) => c.legs.map(idOf)).filter(Boolean));
-  const cands = (leans ?? []).filter((l) => !l.thin && l.side && Number.isFinite(l.commenceMs) && l.commenceMs > after && etParts(l.commenceMs).date === tomorrow && !already.has(l.matchId));
+  const cands = (leans ?? []).filter((l) => !l.thin && (l.side || TOTAL_CALLS.includes(l.main?.market)) && Number.isFinite(l.commenceMs) && l.commenceMs > after && etParts(l.commenceMs).date === tomorrow && !already.has(l.matchId));
   const straights = []; const pieces = [];
   for (const lean of cands) {
     const c = callOf(lean);
@@ -404,7 +450,7 @@ export function pregameSlate(leans, { tomorrow, matchesTomorrow = 0, lower = nul
   const found = lowerCalls(lower, { tomorrow, after });
   const below = { straights: found.straights.filter((c) => !already.has(idOf(c.legs[0]))), pieces: found.pieces.filter((p) => !already.has(p.matchId)) };
   const lowerMatches = (lower?.matches ?? []).filter((m) => Number.isFinite(m.start) && m.start > after && etParts(m.start).date === tomorrow).length;
-  const all = [...straights, ...below.straights, ...parlaysOf([...pieces, ...below.pieces])].sort((x, y) => y.prob - x.prob);
+  const all = [...straights, ...below.straights, ...parlaysOf([...pieces, ...below.pieces], { safe: true })].sort((x, y) => y.prob - x.prob);
   const count = clampCalls((matchesTomorrow || cands.length) + lowerMatches);
   const calls = []; let units = out.reduce((u, c) => u + (c.units ?? 0), 0);
   const before = units;
@@ -429,6 +475,9 @@ export function pregameSlate(leans, { tomorrow, matchesTomorrow = 0, lower = nul
 const versus = (l) => (l.side === 'b' ? l.match.a : l.match.b);
 const picked = (l) => (l.side === 'b' ? l.match.b : l.match.a);
 const priceOf = (a) => `(${fmt(a)})`;
+const lastOf = (name) => String(name ?? '').trim().split(/\s+/).at(-1) ?? '';
+/** A leg in a ticket's one line: "T. Fritz ML" for a player's line, "Fritz/Rune Over 21.5 games" for one that is the match's. */
+const legWords = (l) => (l.short.startsWith(picked(l)) ? shortName(picked(l)) + l.short.slice(picked(l).length) : `${lastOf(l.match.a)}/${lastOf(l.match.b)} ${l.short}`);
 /** The template's head for a leg: "🎾 Jannik Sinner vs. Alex de Minaur | Indoor Hard | Mon 1:00 PM ET", the leaned player first. */
 const headOf = (l, mark = '🎾') => `**${mark} ${md(picked(l))} vs. ${md(versus(l))}${l.brief?.surface ? ` | ${titled(l.brief.surface)}` : ''} | ${tipWords(l.match.commenceMs)}**`;
 /** The Edge and Angle sentences (the Angle goes first when a long slate has room for one); a call kept from before them has its first reason. */
@@ -456,11 +505,12 @@ function parlayBlock(c, full) {
     'The research agrees with each favourite, and the price already charges for it. A bigger price, not a better bet. Counted on its own tally.',
     ...(c.legs.some((l) => l.market !== 'ml') ? [`A favourite shorter than ${fmt(LEG_FLOOR)} is on the ticket to win 2-0 or on the game spread, never on the moneyline.`] : []),
     ...c.legs.map((l) => `• ${md(picked(l))}${l.market === 'set_spread' ? ' to win 2-0' : l.market === 'games_spread' ? ` ${fmt(l.point)} games` : ''} over ${md(versus(l))} ${priceOf(l.american)}${Number.isFinite(l.ml) ? ` · moneyline ${fmt(l.ml)}` : ''} · ${tipWords(l.match.commenceMs)}`),
-    `✅ **Play:** Parlay · ${c.legs.map((l) => md(shortName(picked(l)) + l.short.slice(picked(l).length))).join(' + ')} ${priceOf(c.american)} · ${unitsOf(c.units)} · ${md(c.book)}`,
+    `✅ **Play:** Parlay · ${c.legs.map((l) => md(legWords(l))).join(' + ')} ${priceOf(c.american)} · ${unitsOf(c.units)} · ${md(c.book)}`,
   ];
   return [
     ...c.legs.flatMap((l) => [headOf(l), ...sentences(l, false).slice(0, full ? 1 : 0), `🔒 **Parlay Leg:** ${md(l.short)} ${priceOf(l.american)}`, '']),
-    `✅ **Play:** Parlay · ${c.legs.map((l) => md(shortName(picked(l)) + l.short.slice(picked(l).length))).join(' + ')} ${priceOf(c.american)} · ${unitsOf(c.units)} · ${md(c.book)}`,
+    ...(c.safe ? [`Every leg is ${pct(SAFE_LEG_PROB)} or better by the read, so this one is taken under even money.`] : []),
+    `✅ **Play:** Parlay · ${c.legs.map((l) => md(legWords(l))).join(' + ')} ${priceOf(c.american)} · ${unitsOf(c.units)} · ${md(c.book)}`,
   ];
 }
 
@@ -499,6 +549,7 @@ export function gradeEntry(call, results, now = Date.now()) {
     // sets is lost the moment the draw puts the other player through; a leg still without a score two days on is void.
     const fromScore = () => (r.sets?.length ? gradePlay(asPlay, { sets: r.sets, completed: true, statusName: r.ret ? 'retired' : 'STATUS_FINAL', note: r.ret ? 'ret.' : '', winner: r.winner })
       : l.market === 'set_spread' && l.point < 0 && r.winner && r.winner !== l.side ? { result: 'loss', actual: wonBy(r.winner) }
+        : l.market === 'set_spread' && l.point > 0 && r.winner === l.side ? { result: 'win', actual: wonBy(r.winner) }
         : now - (l.match.commenceMs ?? now) > SCORE_WAIT_MS ? { result: 'void', actual: 'no score read' } : null);
     // A match below the tours has no score on the card: its winner is the board's (read from the draw), and a match the draw never settled is void.
     const g = !r ? null : r.lower ? (l.market && l.market !== 'ml' ? fromScore() : r.winner ? { result: r.winner === l.side ? 'win' : 'loss', actual: wonBy(r.winner) } : r.settled ? { result: 'void', actual: 'no result read' } : null)
@@ -521,8 +572,9 @@ export function resultMessage(call, date, { tally = null } = {}) {
   const kind = fav ? 'Favourites parlay (no edge found)' : 'Pre-game lean';
   // A favourites parlay's result carries the count of all of them so far: the record the owner asked to see.
   const count = fav && tally ? `Favourites parlays so far: ${tally.wins}-${tally.losses}${tally.voids ? `-${tally.voids}` : ''}, ${signedUnits(tally.units)}` : null;
-  const head = call.kind === 'parlay' ? `Parlay · ${fmt(call.american)} at ${md(call.book)}` : `${md(call.legs[0].short)} · ${fmt(call.legs[0].american)} at ${md(call.legs[0].book)}`;
-  const lines = call.legs.map((l) => `• ${l.result ? RESULT[l.result][0] : '⏳'} ${md(l.short)}${l.actual ? ` — ${md(l.actual)}` : ''}`);
+  const first = call.legs[0];
+  const head = call.kind === 'parlay' ? `Parlay · ${fmt(call.american)} at ${md(call.book)}` : `${md(first.match && !first.short.startsWith(picked(first)) ? legWords(first) : first.short)} · ${fmt(first.american)} at ${md(first.book)}`;
+  const lines = call.legs.map((l) => `• ${l.result ? RESULT[l.result][0] : '⏳'} ${md(l.match && !l.short.startsWith(picked(l)) ? legWords(l) : l.short)}${l.actual ? ` — ${md(l.actual)}` : ''}`);
   const money = call.result === 'win' || call.result === 'loss' ? ` · **${signedUnits(call.net)}**` : '';
   return {
     payload: {
