@@ -77,36 +77,6 @@ try {
 
 // Run 2: the MMA schedule check needs the Cache API guard in worker/src/ufc-events.js.
 
-// The shape of an NBA game summary, for the matchup read (where a player's baskets come from, and what a defence allows there):
-// the team statistics' names, a play's fields, the kinds of shot it names, and whether a shot carries where it was taken.
-say('\n=== NBA game summary: team statistics and plays ===');
-try {
-  const SITE = 'https://site.api.espn.com/apis/site/v2/sports/basketball/nba';
-  const get = async (u) => { const r = await fetch(u, { headers: { Accept: 'application/json' } }); return r.ok ? r.json() : null; };
-  const d = new Date(Date.now() - 36 * 3600e3); const ymd = `${d.getUTCFullYear()}${String(d.getUTCMonth() + 1).padStart(2, '0')}${String(d.getUTCDate()).padStart(2, '0')}`;
-  const board = await get(`${SITE}/scoreboard?dates=${ymd}`);
-  const done = (board?.events ?? []).filter((e) => e?.status?.type?.completed);
-  say(`scoreboard ${ymd}: ${(board?.events ?? []).length} events, ${done.length} final; an event's fields: ${keys(done[0])}`);
-  const ev = done[0];
-  if (ev) {
-    const s = await get(`${SITE}/summary?event=${ev.id}`);
-    say(`summary ${ev.id} ${ev.shortName}: ${JSON.stringify(s).length} bytes; fields: ${keys(s)}`);
-    for (const t of s?.boxscore?.teams ?? []) say(`  team ${t?.team?.abbreviation} id ${t?.team?.id} homeAway ${t?.homeAway}: ${(t.statistics ?? []).map((x) => `${x.name}=${x.displayValue}`).join(' | ')}`);
-    const plays = s?.plays ?? [];
-    say(`  plays: ${plays.length}; a play's fields: ${keys(plays[0])}`);
-    const shots = plays.filter((p) => p.shootingPlay);
-    const made = shots.filter((p) => p.scoringPlay);
-    say(`  shooting plays: ${shots.length}, made: ${made.length}`);
-    const kinds = new Map(); for (const p of shots) { const k = `${p?.type?.text}|${p.scoreValue}`; kinds.set(k, (kinds.get(k) ?? 0) + 1); }
-    say(`  shot kinds (type|scoreValue: count): ${[...kinds.entries()].sort((x, y) => y[1] - x[1]).map(([k, n]) => `${k}: ${n}`).join(' ; ')}`);
-    for (const p of made.slice(0, 4)) say(`  a made shot: ${JSON.stringify(p).slice(0, 700)}`);
-    const missed = shots.find((p) => !p.scoringPlay); if (missed) say(`  a missed shot: ${JSON.stringify(missed).slice(0, 500)}`);
-    const pl = s?.boxscore?.players?.[0]; say(`  box players: ${keys(pl)}; names ${JSON.stringify(pl?.statistics?.[0]?.names ?? pl?.statistics?.[0]?.keys ?? null)}; an athlete: ${JSON.stringify(pl?.statistics?.[0]?.athletes?.[0] ?? null).slice(0, 400)}`);
-  }
-} catch (e) {
-  say(`summary check failed: ${e?.message ?? e}`);
-}
-
 // The zones record built from scratch, without writing it: what the matchup read would have on file tonight.
 say('\n=== NBA zones: where players score, what teams allow ===');
 try {

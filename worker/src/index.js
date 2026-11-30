@@ -85,6 +85,7 @@ import { getTennisTrends } from './tennis-trends.js';
 import { sendUfcTicketNotifications, sendUfcChangeNotifications } from './notifications.js';
 import { legBreakdown } from './parlay-builder.js';
 import { lineCheck, redFlags, RED_CHECK_LINES } from './line-check.js';
+import { matchupStatus } from './matchup.js';
 import { runTrendPicksDaily, runTrendPicksGrading, getTrendPicks } from './trend-picks.js';
 import { runMvpPicksDaily, runMvpPicksGrading, getMvpPicks } from './mvp-picks.js';
 import { runLiveProbe, runLiveFast, liveFastStatus, getLiveProbe, checkLiveLines, liveCheckStatus } from './live-probe.js';
@@ -1758,6 +1759,10 @@ export default {
     }
     if (pathname === '/ufc/picks' && request.method === 'GET') {
       return json(await getUfcPicks(env), { headers: { ...cors, 'Cache-Control': 'public, max-age=120' } });
+    }
+    // The matchup read's records (worker/src/matchup.js): how many games, players and teams are on file. Counts only.
+    if (pathname === '/matchup/status' && request.method === 'GET') {
+      return json({ nba: await matchupStatus(env, 'basketball_nba'), nfl: await matchupStatus(env, 'americanfootball_nfl') }, { headers: { ...cors, 'Cache-Control': 'no-store' } });
     }
     // The Tennis tab (worker/src/tennis-picks.js): today's plays that clear the bar, the matches read, the record.
     if (pathname === '/tennis/picks' && request.method === 'GET') {

@@ -268,7 +268,18 @@ export function defenceFlags(row, table, position) {
 
 /* ------------------------------------------------------------------ the two together */
 
-const readJson = async (env, key) => { const raw = await env?.POTD_KV?.get(key).catch(() => null); if (!raw) return null; try { return JSON.parse(raw); } catch { return null; } };
+// The two records are read once a minute at most: a check of forty lines asks for them forty times.
+const kept = new Map();
+const KEEP_MS = 60e3;
+const readJson = async (env, key) => {
+  const hit = kept.get(key);
+  if (hit && hit.env === env?.POTD_KV && Date.now() - hit.at < KEEP_MS) return hit.value;
+  let value = null;
+  const raw = env?.POTD_KV ? await env.POTD_KV.get(key).catch(() => null) : null;
+  if (raw) { try { value = JSON.parse(raw); } catch { value = null; } }
+  kept.set(key, { at: Date.now(), env: env?.POTD_KV, value });
+  return value;
+};
 /** A record older than this says nothing of tonight (the runner writes both a few times a day). */
 export const MATCHUP_STALE_MS = 4 * 86400e3;
 

@@ -21,12 +21,12 @@
      only page that reads the feed; the other pages' connect-src stays the
      worker alone. -->
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: https:; connect-src 'self' https://pixel-pick-odds.mgbouldering.workers.dev https://perpetualpixel.github.io; object-src 'none'; base-uri 'self'; form-action 'self'">
-<script src="frame-guard.js?v=1.462"></script>
+<script src="frame-guard.js?v=1.463"></script>
 <!-- The first board is asked for here, while the rest of the page is still arriving (docs/early.js). -->
 <link rel="preconnect" href="https://pixel-pick-odds.mgbouldering.workers.dev" crossorigin>
-<script src="early.js?v=1.462"></script>
+<script src="early.js?v=1.463"></script>
 <!-- The loader's animation (docs/loader-fx.js): deferred, it draws the loaders already in the page as soon as the page has arrived. -->
-<script src="loader-fx.js?v=1.462" defer></script>
+<script src="loader-fx.js?v=1.463" defer></script>
 <title>Perpetual Picks - App</title>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#05050A">
@@ -42,7 +42,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Syne:wght@600;700;800&family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="styles.css?v=1.462">
+<link rel="stylesheet" href="styles.css?v=1.463">
 <!-- modulepreload:start (written by update-version.js: every file app.js imports, fetched alongside it rather than one after another) -->
 <link rel="modulepreload" href="config.js">
 <link rel="modulepreload" href="demo.js">
@@ -76,7 +76,7 @@
 <link rel="modulepreload" href="take-or-fade.js">
 <!-- modulepreload:end -->
 <!-- Before first paint: a desktop reader who chose "Fit screen" gets the wide shell without a flash of the narrow one. -->
-<script src="wide.js?v=1.462"></script>
+<script src="wide.js?v=1.463"></script>
 </head>
 <body>
 
@@ -206,6 +206,7 @@
       <li><strong>Live, faster:</strong> while an NFL or NBA game is in play its prices are now checked about every two minutes, where it was every seven or eight. A new play is posted as soon as it is made, and each game shows when its prices were last checked. Always check the price at your sportsbook before you place a live bet.</li>
       <li><strong>Live, custom parlay mode:</strong> a Clear button over the board unticks every line you have selected in one tap. The same button is on your ticket.</li>
       <li><strong>Live, custom parlay mode:</strong> the Create link button now checks your lines at the sportsbook first. Any line the book has taken down comes off your ticket, you are told which, and the slip is made from the rest. Live lines move in seconds, so one can still close between the check and the slip.</li>
+      <li><strong>Matchup flag:</strong> a line now shows an amber flag when the matchup works against it. For the NBA it reads where a player gets his points (in the paint, from three) against what tonight's opponent allows there; for the NBA and NFL it also reads what the opponent allows players at his position. It is something to weigh, not a reason alone to stay off, and Pixel's Picks weighs it too.</li>
       <li><strong>Live tennis, better starting point:</strong> when no sportsbook price is on file for a match, a live call now starts from our own ratings of the two players rather than treating them as equals, so it comes sooner and names a realistic price. A one-sided match with nothing on file says "no call".</li>
       <li><strong>Tennis, more than moneylines:</strong> the pre-game tennis slate now also takes a match's total games, a set's total games and the number of sets when our read has room on the price, alone or in a parlay. A very likely line, such as a player to win at least one set, can be a parlay leg, and a parlay made only of such legs may pay a little under even money.</li>
       <li><strong>Live tennis, every book:</strong> a live tennis lean or play now lists every sportsbook with a live price on it, best price first, each a link to that book. When no sportsbook we read has a live price on the match, it lists a link to each book instead, with the price to take it at.</li>
@@ -1275,6 +1276,6 @@
   </div>
 </aside>
 
-<script type="module" src="app.js?v=1.462"></script>
+<script type="module" src="app.js?v=1.463"></script>
 </body>
 </html>
