@@ -532,3 +532,58 @@ test('the tick keeps one lean a match, graded and never in the record; with none
   assert.equal(shown[0].note, undefined);
   assert.deepEqual(countedResults(shown), []);
 });
+
+test('with no price and no serve numbers a live read starts from our ratings of the two players, and a rout read from the score alone is no lean', async () => {
+  const { liveCall, LIVE_ONE_SIDED } = await import('../worker/src/tennis-live-model.js');
+  const { ratingPrior, PRIOR_MIN_MATCHES } = await import('../worker/src/tennis-live-plays.js');
+  const N = { a: 'Barbora Palicova', b: 'Sonay Kartal' };
+  const g = (seq) => [...seq].map((w) => ({ s: 0, w }));
+  const tour = { pA: 0.56, pB: 0.56 };
+  // The owner's case: nothing on file, the first set lost 0-6. The score alone made it "take her at -245 or better" with the book at -6000.
+  const rout = liveRead({ sets: [[0, 6], [0, 0]], games: g('bbbbbb'), serve: tour, names: N });
+  const blind = liveCall(rout, { names: N, gamesSeen: 6, thin: true, sets: [[0, 6], [0, 0]] });
+  assert.deepEqual([blind.kind, blind.text], ['pass', 'No call: one-sided, and no price or results on file to judge it by.']);
+  assert.match(blind.watch, /far shorter than the score alone says/);
+  // The same read without the set scores (an older caller) is what it was; a set won 4-2 is not a rout.
+  assert.equal(liveCall(rout, { names: N, gamesSeen: 6, thin: true }).kind, 'lean');
+  assert.ok(4 / 6 < LIVE_ONE_SIDED);
+  assert.equal(liveCall(liveRead({ sets: [[4, 2]], games: g('abaaab'), serve: tour, names: N }), { names: N, gamesSeen: 6, thin: true, sets: [[4, 2]] }).kind, 'lean');
+
+  // The ratings: {key: [name, country, rating, matches, last day, rating 30 days ago, ranked, hard, n, clay, n, grass, n]}.
+  const ratings = { players: { 'wta:1': ['Barbora Palicova', 'CZE', 1380, 22, '2026-11-25', 1380, 1, 1380, 12, null, 0, null, 0], 'wta:2': ['Sonay Kartal', 'GBR', 1760, 30, '2026-11-20', 1760, 1, 1770, 18, null, 0, null, 0], 'wta:3': ['New Face', 'FRA', 1500, PRIOR_MIN_MATCHES - 1, '2026-11-20', 1500, 0, null, 0, null, 0, null, 0], 'wta:4': ['Even One', 'ESP', 1500, 20, '2026-11-20', 1500, 1, null, 0, null, 0, null, 0], 'wta:5': ['Even Two', 'ITA', 1490, 20, '2026-11-20', 1490, 1, null, 0, null, 0, null, 0] } };
+  const card = (a, b) => ({ tour: 'wta', eventName: 'Open Angers Loire Trélazé', a: { name: a }, b: { name: b } });
+  const share = ratingPrior(ratings, card('Barbora Palicova', 'Sonay Kartal'));
+  assert.ok(share < 0.15 && share > 0.03, `Palicova's share by the ratings: ${share}`);
+  assert.equal(ratingPrior(ratings, card('Barbora Palicova', 'Nobody Known')), null, 'a player the ratings cannot place: no starting point');
+  assert.equal(ratingPrior(ratings, card('New Face', 'Sonay Kartal')), null, 'too few results on file');
+  assert.equal(ratingPrior(null, card('Barbora Palicova', 'Sonay Kartal')), null);
+
+  // The tick, the match as it went: no feed, no pre-match read, the ratings on file.
+  const m = new Map(); const env = { POTD_KV: { get: async (k) => m.get(k) ?? null, put: async (k, v) => { m.set(k, v); } } };
+  const T0 = Date.parse('2026-11-30T18:00:00Z');
+  let sets = [[0, 1]]; let pair = ['Barbora Palicova', 'Sonay Kartal']; let id = '186852';
+  let reads = 0;
+  const deps = { scoreboard: async () => ({ at: 0, matches: [{ ...match(sets), tour: 'wta', id, a: { name: pair[0] }, b: { name: pair[1] }, eventName: 'Open Angers Loire Trélazé' }] }), sportKeys: async () => ({ atp: [], wta: [] }), liveBoard: async () => [], cachedBoard: async () => [], ratings: async () => { reads++; return ratings; } };
+  let now = T0;
+  const tick = async (s) => { sets = s; const out = await runTennisLiveTick(env, {}, now, { deps, force: true }); now += 60e3; return out; };
+  const read = () => JSON.parse(m.get(TENNIS_LIVE_READS_KEY)).matches[0];
+  const day = () => JSON.parse(m.get(tennisLivePlaysKey('2026-11-30')) ?? '{"plays":[]}').plays;
+  await tick([[0, 1]]);
+  assert.match(read().serve.source, /^our ratings from both players' results: no price on file$/);
+  assert.ok(read().prob < 0.15, `Palicova is the outsider from the first game: ${read().prob}`);
+  assert.deepEqual([read().call.kind, read().call.text], ['watch', 'Too early: 1 of 4 games in.'], 'four games, not six: there is something to start from');
+  for (const s of [[[0, 2]], [[0, 3]], [[0, 4]], [[0, 5]], [[0, 6], [0, 0]]]) await tick(s);
+  assert.equal(day().length, 0, 'no lean at any point of the rout, and nothing tracked');
+  assert.match(read().call.text, /^No call: Sonay Kartal is \d\d% already, the price is too short\.$/);
+  assert.match(read().waiting[0], /nothing is tracked on it/);
+  assert.equal(reads, 1, 'the ratings are read once a match, not once a minute');
+  assert.equal(JSON.parse(m.get(TENNIS_LIVE_STATE_KEY)).matches['wta:186852'].priorTried, true);
+
+  // Two players the ratings have level: a break up after four games is a lean, and it says what it stands on.
+  pair = ['Even One', 'Even Two']; id = '186999';
+  for (const s of [[[1, 0]], [[2, 0]], [[2, 1]], [[3, 1]], [[4, 1]]]) await tick(s);
+  const lean = day().find((p) => p.matchId === 'wta:186999');
+  assert.ok(lean, JSON.stringify(read().call));
+  assert.deepEqual([lean.lean, lean.basis, lean.side, lean.american ?? null], [true, 'ratings', 'a', null]);
+  assert.ok(day().every((p) => p.lean), 'a read that starts from our ratings never makes a tracked play');
+});

@@ -541,10 +541,26 @@ export const LIVE_VOLATILE_BREAKS = 3;
 /** A lean's stake when it is graded: half a unit, the least the site plays. It is never added to the record. */
 export const LIVE_LEAN_UNITS = 0.5;
 
-export function liveCall(read, { quotes = { a: [], b: [] }, names = { a: 'A', b: 'B' }, gamesSeen = 0, thin = false } = {}) {
+/** A read from the score alone gives no lean once one player has this share of the games played: the book is far past what the score alone says. */
+export const LIVE_ONE_SIDED = 0.75;
+
+export function liveCall(read, opts = {}) {
+  const call = liveCallOf(read, opts);
+  // The score alone, and one-sided (2026-11-30, the owner, of "take Sonay Kartal to win the match, -245 or better" sent after a 6-0 set, the
+  // book at -6000: "this was way too slow... why!?"). With no price and nothing on file for the players the read takes them for equals, so
+  // after a rout it names a price no book is near. That is no lean: it says so, and why.
+  if (call.kind === 'lean' && opts.thin && Array.isArray(opts.sets)) {
+    const a = opts.sets.reduce((n, s) => n + (s?.[0] ?? 0), 0); const b = opts.sets.reduce((n, s) => n + (s?.[1] ?? 0), 0);
+    if (a + b > 0 && Math.max(a, b) / (a + b) >= LIVE_ONE_SIDED) return { kind: 'pass', text: 'No call: one-sided, and no price or results on file to judge it by.', watch: 'A sportsbook will be far shorter than the score alone says.' };
+  }
+  return call;
+}
+
+function liveCallOf(read, { quotes = { a: [], b: [] }, names = { a: 'A', b: 'B' }, gamesSeen = 0, thin = false, rated = false } = {}) {
   const pct = (x) => Math.round(x * 100);
   const { state } = read;
-  const basis = thin ? 'score' : 'serve';
+  // What the call stands on: the score alone, our own ratings of the two players (no price on file), or serve numbers.
+  const basis = thin ? 'score' : rated ? 'ratings' : 'serve';
   if (state.tiebreak) return { kind: 'pass', text: 'No call: tiebreak.' };
   const need = thin ? LIVE_LEAN_GAMES.thin : LIVE_LEAN_GAMES.full;
   const br = read.momentum?.setBreaks ?? { a: 0, b: 0 };

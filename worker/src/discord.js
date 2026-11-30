@@ -207,6 +207,7 @@ export function whyLine(play) {
   }
   const price = Number.isFinite(play.american) ? play.american : play.playable;
   if (play.lean && play.basis === 'score') out.push('Read from the score alone: no serve data on this match.');
+  if (play.lean && play.basis === 'ratings') out.push('Read from the score and our ratings of the two players: no sportsbook price on file.');
   if (Number.isFinite(play.prob) && Number.isFinite(price)) out.push(`We make it ${pct(play.prob)} to land; the price only needs ${pct(implied(price))}.`);
   return out.slice(0, 3).join(' ');
 }
