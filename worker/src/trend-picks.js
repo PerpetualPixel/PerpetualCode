@@ -603,21 +603,29 @@ export async function researchPick(row, env, ctx, { now = Date.now(), deps = {} 
   if (verdict === 'post') {
     const form = row.form ?? null;
     const mineOut = (mine?.injuries ?? []).filter((inj) => fold(inj.name ?? inj.athlete ?? inj.player) !== player && OUT_STATUS.test(String(inj.status ?? inj.type ?? '')));
+    // The game and the two teams by their full names. Without them the model went by an abbreviation and by what it remembered of the
+    // player (2026-11-30: a Serie A leg passed on "Milwaukee's defensive scheme", the opponent being MIL, Milan; a Rockets guard's note
+    // spoke of Toronto, a club he left). The facts say who plays for whom, and the prompt says to take it from them.
+    const myTeam = away === true ? row.away : away === false ? row.home : null;
+    const theirTeam = away === true ? row.home : away === false ? row.away : null;
+    const versus = theirTeam ?? theirs?.name ?? row.opponent;
     const facts = [
+      row.home && row.away ? `Game: ${row.away} at ${row.home}${row.sportTitle ? ` (${row.sportTitle})` : ''}.` : null,
+      myTeam ? `${row.playerName} plays for ${myTeam}; the opponent is ${theirTeam}.` : null,
       `Line: ${row.selection} at ${row.american} (${row.book}).`,
       form ? `This season: landed ${form.hits} of ${form.games}${form.low != null ? `; his ${row.side === 'under' ? 'most' : 'fewest'} in a game ${form.low}` : ''}. The line qualified on this season, not on a perfect last 20.` : null,
       away !== null ? `He is ${away ? 'away' : 'at home'}${theirWin != null ? `; the opponent is given ${Math.round(theirWin * 100)}% to win` : ''}.` : null,
       allowed != null ? `${theirs?.name ?? row.opponent} have allowed ${allowed} points a game over their last five.` : null,
       mineOut.length ? `Out or doubtful for his own team: ${mineOut.slice(0, 6).map((i) => `${i.name ?? i.athlete ?? i.player} (${i.status ?? i.type ?? ''})`).join('; ')}.` : null,
       `Last 20 games: landed ${row.periods.l20.hits} of ${row.periods.l20.games}; average ${row.periods.l20.avg}, median ${row.periods.l20.median}.`,
-      row.periods.h2h?.games ? `Against ${row.opponent}: landed ${row.periods.h2h.hits} of ${row.periods.h2h.games}.` : `No games against ${row.opponent} in the log.`,
+      row.periods.h2h?.games ? `Against ${versus}: landed ${row.periods.h2h.hits} of ${row.periods.h2h.games}.` : `No games against ${versus} in the log.`,
       minutesLine ? `Minutes: ${minutesLine}.` : null,
       mine ? `${mine.name}: ${mine.overallRecord ?? 'record unknown'}, last five ${fiveText(mine.lastFive)}.` : null,
       theirs ? `${theirs.name}: ${theirs.overallRecord ?? 'record unknown'}, last five ${fiveText(theirs.lastFive)}.` : null,
       theirs?.injuries?.length ? `${theirs.name} injury report: ${theirs.injuries.slice(0, 5).map((i) => `${i.name ?? i.athlete ?? i.player} (${i.status ?? i.type ?? ''})`).join('; ')}.` : null,
       flags.length ? `Flags so far: ${flags.join('; ')}.` : null,
     ].filter(Boolean).join('\n');
-    const prompt = `You vet one player prop before it is posted as a Pixel's Pick. Use only the facts below and what you know of these teams' rotations and defensive matchups in general; do not invent news. Answer the checklist and decide.
+    const prompt = `You vet one player prop before it is posted as a Pixel's Pick. Use only the facts below and what you know of these teams' rotations and defensive matchups in general; do not invent news. The teams are the ones the facts name: go by them, not by a club the player used to be at, and name no other team. Answer the checklist and decide.
 
 ${facts}
 

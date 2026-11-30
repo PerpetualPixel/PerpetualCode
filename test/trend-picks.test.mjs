@@ -775,3 +775,19 @@ test('a ticket made with a form leg is marked form, and its leg keeps the season
   assert.deepEqual([leg.tier, leg.form.hits, leg.form.games, leg.form.low], ['form', 10, 10, 61]);
   assert.equal(bet.legs.find((l) => l.playerName === 'Collin Sexton').tier, 'perfect');
 });
+
+test('the matchup read is told the game and both teams by name, so it goes by them and not by an abbreviation or an old club', async () => {
+  const seen = [];
+  const model = async (prompt) => { seen.push(prompt); return '{"verdict":"post","reason":"ok","note":"none"}'; };
+  const steady = Array(20).fill(32);
+  await researchPick(row('a'), {}, ctx, { now: NOW, deps: { minutes: async () => steady, context: async () => null, model } });
+  await researchPick(row('z', { player: 'Paolo Banchero', team: 'ORL' }), {}, ctx, { now: NOW, deps: { minutes: async () => steady, context: async () => null, model } });
+  assert.equal(seen.length, 2);
+  assert.ok(seen[0].includes('Game: Orlando Magic at Charlotte Hornets (NBA).'), seen[0].slice(0, 400));
+  assert.ok(seen[0].includes('Collin Sexton plays for Charlotte Hornets; the opponent is Orlando Magic.'));
+  assert.ok(seen[0].includes('Against Orlando Magic: landed 3 of 3.'), 'the head to head names the opponent in full, not "ORL"');
+  assert.ok(seen[1].includes('Paolo Banchero plays for Orlando Magic; the opponent is Charlotte Hornets.'));
+  assert.ok(seen[1].includes('Against Charlotte Hornets: landed 3 of 3.'));
+  assert.ok(seen.every((p) => p.includes('The teams are the ones the facts name') && p.includes('name no other team')));
+  assert.ok(!seen.some((p) => /undefined|null/.test(p.split('Checklist')[0])), 'no blank left in the facts');
+});
