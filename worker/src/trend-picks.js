@@ -575,6 +575,10 @@ export async function researchPick(row, env, ctx, { now = Date.now(), deps = {} 
   // means the last 20 were a different role, and a line the site would flag is not one it posts.
   const lineup = deps.lineup ? await deps.lineup(row) : LINEUP_SPORTS.includes(row.sportKey) ? await lineupFlags(env, row, ctx, { deps: { context: async () => context } }).catch(() => []) : [];
   for (const f of [...lineFlags(row).filter((x) => x.key === 'team'), ...lineup.filter((x) => String(x.key).startsWith('back:'))]) if (f.tone === 'bad') pass(`${f.title}: ${f.text}`);
+  // The matchup (worker/src/matchup.js: where he scores against what the opponent allows there, and what it allows his position): against
+  // the line's side it is amber, said on the card and put to the matchup read below; it never passes a line by itself.
+  const tough = lineup.filter((x) => String(x.key).startsWith('matchup:') && x.tone === 'warn');
+  for (const f of tough) { flags.push(`tough matchup: ${f.title.replace(/^Tough matchup:? ?/i, '').replace(/^Soft matchup:? ?/i, 'soft ')}`); notes.push(f.text); }
 
   if (context?.projection) {
     const h = Number(context.projection.home); const a = Number(context.projection.away);
@@ -616,6 +620,7 @@ export async function researchPick(row, env, ctx, { now = Date.now(), deps = {} 
       form ? `This season: landed ${form.hits} of ${form.games}${form.low != null ? `; his ${row.side === 'under' ? 'most' : 'fewest'} in a game ${form.low}` : ''}. The line qualified on this season, not on a perfect last 20.` : null,
       away !== null ? `He is ${away ? 'away' : 'at home'}${theirWin != null ? `; the opponent is given ${Math.round(theirWin * 100)}% to win` : ''}.` : null,
       allowed != null ? `${theirs?.name ?? row.opponent} have allowed ${allowed} points a game over their last five.` : null,
+      ...tough.map((f) => `Matchup: ${f.text}`),
       mineOut.length ? `Out or doubtful for his own team: ${mineOut.slice(0, 6).map((i) => `${i.name ?? i.athlete ?? i.player} (${i.status ?? i.type ?? ''})`).join('; ')}.` : null,
       `Last 20 games: landed ${row.periods.l20.hits} of ${row.periods.l20.games}; average ${row.periods.l20.avg}, median ${row.periods.l20.median}.`,
       row.periods.h2h?.games ? `Against ${versus}: landed ${row.periods.h2h.hits} of ${row.periods.h2h.games}.` : `No games against ${versus} in the log.`,

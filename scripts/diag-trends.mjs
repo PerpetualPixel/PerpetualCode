@@ -76,3 +76,34 @@ try {
 }
 
 // Run 2: the MMA schedule check needs the Cache API guard in worker/src/ufc-events.js.
+
+// The zones record built from scratch, without writing it: what the matchup read would have on file tonight.
+say('\n=== NBA zones: where players score, what teams allow ===');
+try {
+  const { LEAGUES, updateZones } = await import('./espn-bundle.mjs');
+  const { zoneOfShot, zoneRanks, scoringMix } = await import('../worker/src/matchup.js');
+  const SITE = LEAGUES.nba.site;
+  const get = async (u) => { const r = await fetch(u, { headers: { Accept: 'application/json' } }); return r.ok ? r.json() : null; };
+  // The plays' own paint points against ESPN's count, on a day's games: the test of where the lane is drawn.
+  const d = new Date(Date.now() - 36 * 3600e3); const day = `${d.getUTCFullYear()}${String(d.getUTCMonth() + 1).padStart(2, '0')}${String(d.getUTCDate()).padStart(2, '0')}`;
+  const names = new Map();
+  for (const ev of ((await get(`${SITE}/scoreboard?dates=${day}`))?.events ?? []).slice(0, 6)) {
+    const s = await get(`${SITE}/summary?event=${ev.id}`);
+    const mine = new Map();
+    for (const p of s?.plays ?? []) if (p.scoringPlay && zoneOfShot(p) === 'paint') mine.set(String(p.team?.id), (mine.get(String(p.team?.id)) ?? 0) + Number(p.scoreValue));
+    say(`  ${ev.shortName}: ${(s?.boxscore?.teams ?? []).map((t) => `${t.team.abbreviation} paint by the plays ${mine.get(String(t.team.id)) ?? 0}, by ESPN ${(t.statistics ?? []).find((x) => x.name === 'pointsInPaint')?.displayValue}`).join(' | ')}`);
+    for (const t of s?.boxscore?.players ?? []) for (const a of t?.statistics?.[0]?.athletes ?? []) names.set(String(a?.athlete?.id), `${a?.athlete?.displayName} (${t?.team?.abbreviation})`);
+  }
+  const t0 = Date.now();
+  const record = await updateZones(LEAGUES.nba, null, Date.now());
+  say(`  built in ${Math.round((Date.now() - t0) / 1000)}s; ${JSON.stringify(record).length} bytes`);
+  const { teams, count } = zoneRanks(record);
+  say(`  paint points allowed a game, fewest first (${count} teams): ${Object.entries(teams).sort((x, y) => x[1].paintRank - y[1].paintRank).map(([a, t]) => `${a} ${t.paint}`).join(', ')}`);
+  say(`  made threes allowed a game, fewest first: ${Object.entries(teams).sort((x, y) => x[1].threesRank - y[1].threesRank).map(([a, t]) => `${a} ${t.threes}`).join(', ')}`);
+  const mixes = [...names.entries()].map(([id, name]) => ({ name, mix: scoringMix(record, id) })).filter((x) => x.mix && x.mix.points >= 12).sort((x, y) => y.mix.paint - x.mix.paint);
+  const line = (x) => `${x.name} ${x.mix.points} ppg: paint ${Math.round(x.mix.paint * 100)}%, mid ${Math.round(x.mix.mid * 100)}%, three ${Math.round(x.mix.three * 100)}%, line ${Math.round(x.mix.ft * 100)}%`;
+  say(`  most of their points in the paint:\n    ${mixes.slice(0, 8).map(line).join('\n    ')}`);
+  say(`  least:\n    ${mixes.slice(-6).map(line).join('\n    ')}`);
+} catch (e) {
+  say(`zones check failed: ${e?.stack ?? e}`);
+}

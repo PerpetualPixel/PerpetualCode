@@ -13,6 +13,11 @@
  *                     doubtful: the usage shifts, either way.
  *   a blowout         ESPN's win projection lopsided enough that starters
  *                     may sit late.
+ *   the matchup       (worker/src/matchup.js) the opponent among the
+ *                     league's toughest, or softest, where this player
+ *                     scores or against his position in this stat. Amber
+ *                     on the side it works against, never a reason alone
+ *                     to stay off.
  *
  * Everything is read from what the site already stores (the team's
  * bundled game logs, the injury report) and ESPN's free game summary. No
@@ -26,6 +31,7 @@ import { findTrendRow } from './parlay-builder.js';
 import { getTrends } from './trends.js';
 import { attachSeries } from '../../docs/trends.js';
 import { lineFlags, lineVerdict, looksTooGood, baseWindow } from '../../docs/line-check.js';
+import { matchupFlags } from './matchup.js';
 
 /** A teammate counts when he averages this share of the player's own number in the same stat. */
 export const TEAMMATE_SHARE = 0.6;
@@ -107,11 +113,15 @@ export function teammateFlags(row, team, report, opts = {}) {
 export async function lineupFlags(env, row, ctx, { deps = {} } = {}) {
   const flags = [];
   const over = row.side !== 'under';
+  let position = null;
   try {
     const team = deps.team ? await deps.team(row) : (await loadBundleTeams(env, row.sportKey, [row.team])).get(String(row.team ?? '').toUpperCase());
     const report = deps.report ? await deps.report(row) : await loadInjuries(env, row.sportKey).catch(() => ({ players: {} }));
     flags.push(...teammateFlags(row, team, report, deps.gamesOf ? { gamesOf: deps.gamesOf } : {}));
+    position = (team?.players ?? []).find((p) => String(p.id) === String(row.athleteId))?.position ?? null;
   } catch (e) { console.error('Line check, teammates:', e); }
+  // The matchup: where he scores against what the opponent allows there, and what it allows his position in this stat.
+  try { flags.push(...(deps.matchup ? await deps.matchup(row, position) : await matchupFlags(env, row, { position }))); } catch (e) { console.error('Line check, matchup:', e); }
   try {
     const context = deps.context ? await deps.context(row) : (hasContext(row.sportKey) ? await fetchContext({ sportKey: row.sportKey, home: row.home, away: row.away }, ctx).catch(() => null) : null);
     const top = Math.max(Number(context?.projection?.home) || 0, Number(context?.projection?.away) || 0);
