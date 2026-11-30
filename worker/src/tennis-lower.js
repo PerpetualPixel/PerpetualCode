@@ -61,7 +61,7 @@ export const LOWER_LEG_FLOOR = -250;
 export const LOWER_ALT_LONGEST = -110;
 /** A match's other markets are read again by the runner this often, and are no price to post on once this old. */
 export const LOWER_ALT_EVERY_MS = 20 * 60e3;
-export const LOWER_ALT_MAX_AGE = 2 * 3600e3;
+export const LOWER_ALT_MAX_AGE = 3 * 3600e3;
 /** The most matches whose own page is read for those markets in one run of the runner, the soonest first. */
 export const LOWER_ALT_READS = 12;
 /** Where a manual post of the day's pre-game slate is asked for (the runner writes it, worker/src/discord-pregame.js answers it once). */
@@ -191,13 +191,14 @@ export function lowerAltOf(e, now = Date.now()) {
 
 /**
  * The leg taken in place of a side's short moneyline: of the match's other ways in, the ones priced between
- * LOWER_LEG_FLOOR and LOWER_ALT_LONGEST, the likeliest by its own price first (straight sets before a game spread
- * at the same price). {market, point, american, link}, or null when the page had none in that band or the read is old.
+ * LOWER_LEG_FLOOR and LOWER_ALT_LONGEST: straight sets where its price is in that band (one thing to follow, and
+ * the set score settles it), else the game spread. {market, point, american, link}, or null when the page had
+ * neither in the band (the heaviest favourites' pages carry only the moneyline and the set winners) or the read is old.
  */
 export function altLegOf(m, side, now = Date.now()) {
   if (!m?.alt || !(now - (m.alt.at ?? 0) < LOWER_ALT_MAX_AGE)) return null;
   const fits = (m.alt[side] ?? []).filter((o) => Number.isFinite(o.american) && o.american >= LOWER_LEG_FLOOR && o.american <= LOWER_ALT_LONGEST);
-  return fits.sort((x, y) => x.american - y.american || Number(y.market === 'set_spread') - Number(x.market === 'set_spread'))[0] ?? null;
+  return fits.sort((x, y) => Number(y.market === 'set_spread') - Number(x.market === 'set_spread') || x.american - y.american)[0] ?? null;
 }
 
 /** Player A's share of a match on ranking points alone. */

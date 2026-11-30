@@ -271,3 +271,50 @@ test('in play, the research names the one player a lean may be made on, or none'
   // No price was up: the research's share is the read.
   assert.equal(liveEdgeOf(mm('A One', 'B Two', null), rd('A One', 'B Two', 0.7)).shareA, 0.7);
 });
+
+test('a short favourite\'s other ways in are read from the match\'s own page: straight sets and the game spread, each side its own', async () => {
+  const { lowerAltOf, altLegOf, LOWER_LEG_FLOOR, LOWER_ALT_MAX_AGE } = await import('../worker/src/tennis-lower.js');
+  const run = (id, name, american, handicap = 0) => ({ selectionId: id, runnerName: name, american, handicap });
+  // The page as it came on 2026-11-30 for a -550 favourite.
+  const page = { name: 'Yanaki Milev v Aaron Funk', markets: [
+    { marketId: '1', slipId: 'e1', marketType: 'MATCH_BETTING', marketName: 'Moneyline', runners: [run(11, 'Yanaki Milev', -550), run(12, 'Aaron Funk', 350)] },
+    { marketId: '2', slipId: 'e2', marketType: 'PLAYER_B_TO_WIN_AT_LEAST_1_SET', marketName: 'Aaron Funk To Win At Least 1 Set', runners: [run(21, 'Aaron Funk Yes', 118), run(22, 'Aaron Funk No', -158)] },
+    { marketId: '3', slipId: 'e3', marketType: 'SET_BETTING', marketName: 'Set Betting', runners: [run(31, 'Yanaki Milev 2-0', -170), run(32, 'Yanaki Milev 2-1', 300), run(33, 'Aaron Funk 2-0', 700), run(34, 'Aaron Funk 2-1', 700)] },
+    { marketId: '4', slipId: 'e4', marketType: 'MAIN_MATCH_GAME_HANDICAP', marketName: 'Game Spread', runners: [run(41, 'Yanaki Milev -4.5', -145), run(42, 'Aaron Funk +4.5', -110)] },
+  ] };
+  const alt = lowerAltOf(page, NOW);
+  assert.equal(alt.at, NOW);
+  // 2-0 at the better of its two prices (the other player's "at least a set: no" pays more than the set betting's 2-0), and the spread only for the side giving games.
+  assert.deepEqual(alt.a.map((o) => [o.market, o.point, o.american]).sort(), [['games_spread', -4.5, -145], ['set_spread', -1.5, -158]]);
+  assert.match(alt.a.find((o) => o.market === 'set_spread').link, /marketId=e2&selectionId=22/);
+  assert.deepEqual(alt.b.map((o) => [o.market, o.american]), [['set_spread', 700]]);
+  // The heaviest favourites' pages carry the moneyline and the set winners alone: nothing to take.
+  assert.equal(lowerAltOf({ name: 'Jack Loge v Mathys Braun', markets: [{ marketId: '1', marketType: 'MATCH_BETTING', runners: [run(1, 'Jack Loge', -7000), run(2, 'Mathys Braun', 1280)] }, { marketId: '2', marketType: 'SET_1_WINNER', runners: [run(3, 'Jack Loge', -4000), run(4, 'Mathys Braun', 1000)] }] }, NOW), null);
+  assert.equal(lowerAltOf({ name: 'A / B v C / D', markets: [] }, NOW), null);
+
+  // The leg: straight sets where it is priced between the floor and -110, else the game spread, else none.
+  const m = (a) => ({ alt: { at: NOW, a, b: [] } });
+  const sets = (american) => ({ market: 'set_spread', point: -1.5, american, link: 'https://x/s' }); const games = (american, point = -4.5) => ({ market: 'games_spread', point, american, link: 'https://x/g' });
+  assert.deepEqual([altLegOf(m([games(-145), sets(-158)]), 'a', NOW).market, altLegOf(m([games(-125), sets(-120)]), 'a', NOW).market], ['set_spread', 'set_spread']);
+  assert.deepEqual([altLegOf(m([games(-125), sets(-400)]), 'a', NOW).market, altLegOf(m([games(-125), sets(105)]), 'a', NOW).market], ['games_spread', 'games_spread'], 'straight sets too short, or no longer odds-on: the spread');
+  assert.equal(altLegOf(m([sets(LOWER_LEG_FLOOR - 10), games(100)]), 'a', NOW), null);
+  assert.equal(altLegOf(m([sets(-150)]), 'b', NOW), null);
+  assert.equal(altLegOf(m([sets(-150)]), 'a', NOW + LOWER_ALT_MAX_AGE + 1), null, 'an old read is no price to post on');
+  assert.equal(altLegOf({}, 'a', NOW), null);
+});
+
+test('the other markets stay with a match from one read of the page to the next, and the board offers the leg only for a side shorter than the floor', async () => {
+  const { altLegOf } = await import('../worker/src/tennis-lower.js');
+  const reads = { 1: rd('A One', 'B Two', 0.8), 2: rd('C Three', 'D Four', 0.75) };
+  const page = [ev('1', 'Monastir Challenger 2026', 'A One', 'B Two', 5, [-600, 400]), ev('2', 'Monastir Challenger 2026', 'C Three', 'D Four', 5, [-240, 190])];
+  let log = mergeLower(null, page, NOW, null, reads);
+  const alt = { at: NOW, a: [{ market: 'set_spread', point: -1.5, american: -165, link: 'https://sportsbook.fanduel.com/addToBetslip?marketId=s1&selectionId=1' }], b: [] };
+  log.matches['1'].alt = alt; log.matches['2'].alt = alt;
+  log = mergeLower(log, page, NOW + 20 * 60e3, null, reads);
+  assert.deepEqual(log.matches['1'].alt, alt, 'kept across the next merge');
+  const board = lowerBoard(log, NOW + 20 * 60e3, null, reads).matches;
+  const one = board.find((x) => x.id === '1'); const two = board.find((x) => x.id === '2');
+  assert.deepEqual([one.call.reason, one.call.fav.american, one.call.alt.market, one.call.alt.american], ['priced', -600, 'set_spread', -165]);
+  assert.equal('alt' in two.call, false, 'a moneyline at -240 is a leg as it is');
+  assert.equal(altLegOf(log.matches['1'], 'a', NOW + 20 * 60e3).american, -165);
+});

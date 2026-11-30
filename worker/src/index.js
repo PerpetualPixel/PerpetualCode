@@ -79,7 +79,7 @@ import { syncBasketballDiscord, syncFootballDiscord, basketballStatus, footballS
 import { runResultsDigest, digestStatus, DIGEST_HOUR as RESULTS_DIGEST_HOUR } from './discord-results-digest.js';
 import { purgeLiveCards } from './discord-purge.js';
 import { syncPicksDiscord, picksStatus } from './discord-picks.js';
-import { runPregame, pregameStatus, favouritesBoard, PREGAME_CRON } from './discord-pregame.js';
+import { runPregame, runPregameAsk, pregameStatus, favouritesBoard, PREGAME_CRON } from './discord-pregame.js';
 import { playPage, missingPlayPage } from './play-page.js';
 import { getTennisTrends } from './tennis-trends.js';
 import { sendUfcTicketNotifications, sendUfcChangeNotifications } from './notifications.js';
@@ -546,6 +546,9 @@ export default {
           if (r?.built?.includes('nfl')) await syncFootballDiscord(env, now);
         })
         .catch((e) => console.error('Live fast lane failed:', String(e?.message ?? e).slice(0, 120))));
+      // A manual post of today's pre-game tennis slate, when the runner has asked for one (worker/src/discord-pregame.js runPregameAsk): one
+      // read of the store and out when it has not. Never on the minute the hourly pre-game run takes: the two share a ledger.
+      if (new Date(now).getUTCMinutes() !== 5) ctx.waitUntil(runPregameAsk(env, now).catch((e) => console.error('Pre-game manual post failed:', String(e?.message ?? e).slice(0, 120))));
       // Every live card comes down 15 minutes after it went up. The sweep touches no ledger, so it runs beside the syncs.
       ctx.waitUntil(purgeLiveCards(env, now).catch((e) => console.error('Live purge failed:', String(e?.message ?? e).slice(0, 120))));
       // The two live tennis ticks in turn, then the owner's Discord once for both (worker/src/discord.js): a tracked play or a lean goes up when it

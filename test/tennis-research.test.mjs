@@ -430,3 +430,27 @@ test('a match takes its tournament from the fixtures or the book\'s name for it,
   read = (await getResearchReads(env)).reads.m1;
   assert.deepEqual([read.event, read.surface], [{ name: 'Bogota Challenger', country: 'COL', tier: 1 }, 'clay']);
 });
+
+test('a match below the tours has its score read from the results on file, turned to the board\'s player A first', async () => {
+  const { lowerScores, rebuildRatings } = await import('../worker/src/tennis-research.js');
+  forgetResearchTables();
+  const env = makeEnv();
+  const start = Date.parse('2026-11-28T10:00:00Z');
+  await storeMatches(env, [
+    { id: 'atp:1', tour: 'atp', day: '2026-11-28', wId: 2, wName: 'Dos Beta', lId: 1, lName: 'Uno Alfa', score: '6-4 3-6 7-5' },
+    { id: 'atp:0', tour: 'atp', day: '2026-10-02', wId: 1, wName: 'Uno Alfa', lId: 2, lName: 'Dos Beta', score: '6-1 6-1' }, // an older meeting is not this match
+    { id: 'atp:2', tour: 'atp', day: '2026-11-28', wId: 3, wName: 'Tres Gama', lId: 4, lName: 'Cuatro Delta', score: '6-2 2-0', kind: 'ret' },
+  ]);
+  assert.equal((await lowerScores(env, [{ id: 'lower:9', tour: 'atp', a: 'Uno Alfa', b: 'Dos Beta', start }])).size, 0, 'no ratings yet: no player to place');
+  await rebuildRatings(env, NOW, 180);
+  const got = await lowerScores(env, [
+    { id: 'lower:9', tour: 'atp', a: 'Uno Alfa', b: 'Dos Beta', start },
+    { id: 'lower:8', tour: 'atp', a: 'Tres Gama', b: 'Cuatro Delta', start },
+    { id: 'lower:7', tour: 'atp', a: 'Uno Alfa', b: 'Tres Gama', start }, // never played
+    { id: 'lower:6', tour: 'atp', a: 'Uno Alfa', b: 'Nobody Known', start },
+  ]);
+  assert.deepEqual(got.get('lower:9'), { winner: 'b', sets: [[4, 6], [6, 3], [5, 7]], ret: false });
+  assert.deepEqual(got.get('lower:8'), { winner: 'a', sets: [[6, 2], [2, 0]], ret: true });
+  assert.deepEqual([got.has('lower:7'), got.has('lower:6')], [false, false]);
+  assert.equal((await lowerScores({ POTD_KV: env.POTD_KV }, [{ id: 'x', tour: 'atp', a: 'Uno Alfa', b: 'Dos Beta', start }])).size, 0, 'no database: nothing');
+});

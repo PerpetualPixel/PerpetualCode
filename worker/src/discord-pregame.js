@@ -42,6 +42,17 @@
  *     below the tours has results, rankings and ratings, so its Edge is those and it claims no style. A line with
  *     nothing behind it (no spread on the board, no second piece on the match) is left out, never filled in.
  *
+ *   - No parlay leg is a price shorter than -250 (2026-11-30, the owner: "legs over -250, so a -600 ML, we need to
+ *     look at the players spread or to win 2-0 sets at a better price or not at all. Losing a -600 ML is
+ *     diabolical"). A side whose moneyline is shorter goes on a ticket to win 2-0 or on the game spread, at a price
+ *     between -250 and -110 (worker/src/tennis-lower.js altLegOf, from the match's own page), or not at all. On the
+ *     tours the same floor picks among the read's own pieces. Such a leg is graded from the score on file
+ *     (worker/src/tennis-research.js lowerScores), which the draw alone cannot give.
+ *   - A manual post (the same day, the owner: "push a manual post of leans for today's slate ASAP"): asked for
+ *     through the runner (scripts/tennis-fanduel.mjs --post-leans writes PREGAME_ASK_KEY), answered once by
+ *     runPregameAsk: today's calls on the matches still to start that are on no call already out, added to the
+ *     day's slate under the same five units.
+ *
  * The webhook URL is a credential: read from the environment, never logged, never returned by a route.
  */
 import { readJson, deliver, discordConfig, webhookOf } from './discord.js';
@@ -51,7 +62,8 @@ import { etParts } from './potd.js';
 import { priceTogether } from './tennis-leans.js';
 import { combinedSlipLink } from '../../docs/book-links.js';
 import { TENNIS_CARD_KEY, tennisPicksKey, gradePlay } from './tennis-picks.js';
-import { TENNIS_LOWER_KEY, getTennisLower } from './tennis-lower.js';
+import { TENNIS_LOWER_KEY, getTennisLower, LOWER_LEG_FLOOR, PREGAME_ASK_KEY } from './tennis-lower.js';
+import { lowerScores } from './tennis-research.js';
 import { suggestedUnits } from '../../docs/trends.js';
 import { americanToDecimal } from '../../docs/engine.js';
 
@@ -96,9 +108,17 @@ export const LOWER_UNITS = 0.5;
  */
 export const FAV_UNITS = 0.25;
 export const FAV_PARLAYS = 2;
-export const FAV_LEG = [-600, -130];
+/** A favourite at this price or shorter is a candidate; one shorter than LEG_FLOOR goes on the ticket another way or not at all. */
+export const FAV_LEG = [LOWER_LEG_FLOOR, -130];
 export const FAV_MIN_MODEL = 0.6;
 export const FAV_TAG = 'favourites';
+/** No parlay leg at a price shorter than this, whatever the ticket. */
+export const LEG_FLOOR = LOWER_LEG_FLOOR;
+/** A leg graded from the score waits this long for one after the match's start; then it is void. */
+export const SCORE_WAIT_MS = 48 * 3600e3;
+/** A manual post is answered only this fresh, and never inside this long of the last one. */
+export const ASK_MAX_AGE_MS = 30 * 60e3;
+export const ASK_GAP_MS = 10 * 60e3;
 /** A leg on a match below the tours is named for the board's match: its result is read from the board's log, not the tours' card. */
 export const lowerLegId = (id) => `lower:${id}`;
 /** The research's lines a call's narrative carries, in this order, by how each begins. */
@@ -251,8 +271,23 @@ const slim = (l, extra = {}) => ({
   short: l.short, label: l.label ?? null, prob: l.prob, american: extra.american ?? l.american, book: extra.book ?? l.book ?? null,
   link: linkOk(extra.link ?? l.link) ? (extra.link ?? l.link) : null, why: (l.why ?? []).slice(0, l.deep ? 5 : 1).map((w) => trim(w, l.deep ? 260 : 180)),
   ...(l.deep ? { deep: true, find: l.find ?? null } : {}),
+  ...(Number.isFinite(l.ml) ? { ml: l.ml } : {}),
   brief: l.brief ? { surface: l.brief.surface ?? null, lines: trim(l.brief.lines, 120), edge: trim(l.brief.edge, 320), angle: trim(l.brief.angle, 320) } : null,
 });
+
+/**
+ * A leg on a match below the tours with the side's short moneyline swapped for the way in the board kept for it
+ * (`call.alt`: straight sets or the game spread, priced inside the band); null when the board kept none. Its chance
+ * is the side's own, scaled by the two prices: the read is of the match, not of the set score.
+ */
+function altPiece(leg, c, ml) {
+  const o = c.alt;
+  if (!o || !Number.isFinite(o.american) || o.american < LEG_FLOOR) return null;
+  const link = linkOk(o.link) ? o.link : null;
+  const short = o.market === 'set_spread' ? `${c.name} 2-0` : `${c.name} ${o.point} games`;
+  const prob = Math.round(Math.min(0.95, c.share * (impliedOf(o.american) / impliedOf(ml))) * 1000) / 1000;
+  return { ...leg, market: o.market, point: o.point, short, prob, american: o.american, link, quotes: [{ bookId: 'fanduel', book: 'FanDuel', american: o.american, link }], ml };
+}
 
 /**
  * The board's leans below the tours for `tomorrow` as this channel's calls: {straights, pieces}. `board` is the
@@ -273,8 +308,10 @@ export function lowerCalls(board, { tomorrow, after = 0 } = {}) {
       market: 'ml', side: c.side, point: null, sideWord: null, short: `${c.name} ML`, label: null, prob: c.share, edge: c.edge, american: c.american, book: 'FanDuel', bookId: 'fanduel', link,
       quotes: [{ bookId: 'fanduel', book: 'FanDuel', american: c.american, link }], why, deep: true, find: c.find ?? null, brief: lowerBrief(m, c),
     };
-    if (c.american > STRAIGHT_MIN) straights.push({ kind: 'straight', legs: [slim(leg)], prob: c.share, units: LOWER_UNITS, american: c.american, book: 'FanDuel', link });
-    else pieces.push({ matchId: leg.match.matchId, prob: c.share, leg });
+    if (c.american > STRAIGHT_MIN) { straights.push({ kind: 'straight', legs: [slim(leg)], prob: c.share, units: LOWER_UNITS, american: c.american, book: 'FanDuel', link }); continue; }
+    // A parlay piece: the moneyline down to the floor; shorter than that, straight sets or the game spread, or no piece.
+    const piece = c.american >= LEG_FLOOR ? leg : altPiece(leg, c, c.american);
+    if (piece) pieces.push({ matchId: leg.match.matchId, prob: piece.prob, leg: piece });
   }
   return { straights, pieces };
 }
@@ -282,7 +319,8 @@ export function lowerCalls(board, { tomorrow, after = 0 } = {}) {
 /**
  * The night's favourites parlays from the board below the tours: [{kind: 'parlay', tag: FAV_TAG, legs, prob, units,
  * american, book}]. `taken` holds the match ids already on one of the night's calls. A leg is the favourite on the
- * research and on the price both; the likeliest by the read go first, one match once.
+ * research and on the price both; the likeliest by the read go first, one match once. A favourite shorter than
+ * LEG_FLOOR is on the ticket to win 2-0 or on the game spread (altPiece), never on the moneyline, or not at all.
  */
 export function favouriteParlays(board, { tomorrow, after = 0, taken = null } = {}) {
   const pieces = [];
@@ -290,7 +328,7 @@ export function favouriteParlays(board, { tomorrow, after = 0, taken = null } = 
     const c = m.call;
     if (c?.kind !== 'none' || c.reason !== 'priced' || !c.fav || !Number.isFinite(m.start) || m.start <= after || etParts(m.start).date !== tomorrow) continue;
     const american = c.fav.american;
-    if (!(american >= FAV_LEG[0] && american <= FAV_LEG[1]) || !(c.model >= FAV_MIN_MODEL)) continue;
+    if (!(american <= FAV_LEG[1]) || !(c.model >= FAV_MIN_MODEL)) continue;
     const matchId = lowerLegId(m.id);
     if (taken?.has(matchId)) continue;
     const link = linkOk(c.fav.link) ? c.fav.link : null;
@@ -299,7 +337,8 @@ export function favouriteParlays(board, { tomorrow, after = 0, taken = null } = 
       market: 'ml', side: c.side, point: null, sideWord: null, short: `${c.name} ML`, label: null, prob: c.share, edge: c.edge, american, book: 'FanDuel', bookId: 'fanduel', link,
       quotes: [{ bookId: 'fanduel', book: 'FanDuel', american, link }], why: [], deep: true, find: null, brief: null,
     };
-    pieces.push({ matchId, prob: c.share, leg });
+    const piece = american >= FAV_LEG[0] ? leg : altPiece(leg, c, american);
+    if (piece) pieces.push({ matchId, prob: piece.prob, leg: piece });
   }
   return parlaysOf(pieces).slice(0, FAV_PARLAYS).map((p) => ({ ...p, tag: FAV_TAG, units: FAV_UNITS }));
 }
@@ -314,8 +353,9 @@ export function callOf(lean) {
     const second = opts.filter((o) => o !== straight && o.prob > straight.prob && o.prob >= ALT_MIN_PROB).sort((x, y) => y.prob - x.prob)[0];
     return { kind: 'straight', ...(second ? { alt: { short: second.short, american: second.american, book: second.book ?? null } } : {}), legs: [slim(straight)], prob: straight.prob, units: Math.min(STRAIGHT_MAX_UNITS, suggestedUnits({ prob: straight.prob })), american: straight.american, book: straight.book ?? null, link: linkOk(straight.link) ? straight.link : null };
   }
-  const piece = [...opts].sort((x, y) => y.prob - x.prob)[0];
-  return { kind: 'piece', leg: piece, prob: piece.prob };
+  // A parlay piece is never shorter than the floor: the likeliest of the read's pieces at a price that is not, or none.
+  const piece = opts.filter((o) => o.american >= LEG_FLOOR).sort((x, y) => y.prob - x.prob)[0];
+  return piece ? { kind: 'piece', leg: piece, prob: piece.prob } : null;
 }
 
 /** Parlay pieces paired across matches until the parlay pays over PARLAY_TARGET (three legs at most). */
@@ -345,9 +385,15 @@ function parlaysOf(pieces) {
  * one call for every four matches (one to six) and five units in all. `lower` is the board below the tours: its
  * researched leans for tomorrow are calls beside the tours' (lowerCalls), and its matches count toward the slate's size.
  * `after` keeps only the matches starting later than it, and `sameDay` marks a morning catch-up (the slate is today's).
+ * `posted` is the calls already out for the date (a manual post adds to them): no match on one of them is called
+ * again, their units count toward the five, their favourites parlays toward the night's two, and the slate returned
+ * holds only what is new (`added: true`).
  */
-export function pregameSlate(leans, { tomorrow, matchesTomorrow = 0, lower = null, after = 0, sameDay = false } = {}) {
-  const cands = (leans ?? []).filter((l) => !l.thin && l.side && Number.isFinite(l.commenceMs) && l.commenceMs > after && etParts(l.commenceMs).date === tomorrow);
+export function pregameSlate(leans, { tomorrow, matchesTomorrow = 0, lower = null, after = 0, sameDay = false, posted = null } = {}) {
+  const out = posted ?? [];
+  const idOf = (l) => l.match?.matchId ?? l.matchId;
+  const already = new Set(out.flatMap((c) => c.legs.map(idOf)).filter(Boolean));
+  const cands = (leans ?? []).filter((l) => !l.thin && l.side && Number.isFinite(l.commenceMs) && l.commenceMs > after && etParts(l.commenceMs).date === tomorrow && !already.has(l.matchId));
   const straights = []; const pieces = [];
   for (const lean of cands) {
     const c = callOf(lean);
@@ -355,26 +401,29 @@ export function pregameSlate(leans, { tomorrow, matchesTomorrow = 0, lower = nul
     if (c.kind === 'straight') straights.push(c);
     else pieces.push({ matchId: lean.matchId, prob: c.prob, leg: c.leg });
   }
-  const below = lowerCalls(lower, { tomorrow, after });
+  const found = lowerCalls(lower, { tomorrow, after });
+  const below = { straights: found.straights.filter((c) => !already.has(idOf(c.legs[0]))), pieces: found.pieces.filter((p) => !already.has(p.matchId)) };
   const lowerMatches = (lower?.matches ?? []).filter((m) => Number.isFinite(m.start) && m.start > after && etParts(m.start).date === tomorrow).length;
   const all = [...straights, ...below.straights, ...parlaysOf([...pieces, ...below.pieces])].sort((x, y) => y.prob - x.prob);
   const count = clampCalls((matchesTomorrow || cands.length) + lowerMatches);
-  const calls = []; let units = 0;
+  const calls = []; let units = out.reduce((u, c) => u + (c.units ?? 0), 0);
+  const before = units;
   for (const c of all) {
     if (calls.length >= count) break;
     if (units + c.units > MAX_UNITS) continue;
-    calls.push({ ...c, n: calls.length + 1 });
+    calls.push({ ...c, n: out.length + calls.length + 1 });
     units += c.units;
   }
   // The favourites parlays ride beside the leans, never in their place: their own cap, the same five units in all, and no match
   // one of the night's leans is on.
-  const taken = new Set(calls.flatMap((c) => c.legs.map((l) => l.match?.matchId ?? l.matchId)).filter(Boolean));
-  for (const f of favouriteParlays(lower, { tomorrow, after, taken })) {
+  const taken = new Set([...already, ...calls.flatMap((c) => c.legs.map(idOf)).filter(Boolean)]);
+  const favLeft = FAV_PARLAYS - out.filter((c) => c.tag === FAV_TAG).length;
+  for (const f of favouriteParlays(lower, { tomorrow, after, taken }).slice(0, Math.max(0, favLeft))) {
     if (units + f.units > MAX_UNITS) break;
-    calls.push({ ...f, n: calls.length + 1 });
+    calls.push({ ...f, n: out.length + calls.length + 1 });
     units += f.units;
   }
-  return { date: tomorrow, matches: matchesTomorrow + lowerMatches, calls, units: round2(units), ...(sameDay ? { sameDay: true } : {}) };
+  return { date: tomorrow, matches: matchesTomorrow + lowerMatches, calls, units: round2(units - before), ...(sameDay ? { sameDay: true } : {}), ...(posted ? { added: true } : {}) };
 }
 
 const versus = (l) => (l.side === 'b' ? l.match.a : l.match.b);
@@ -405,7 +454,8 @@ function parlayBlock(c, full) {
   if (c.tag === FAV_TAG) return [
     `**🎲 Favourites parlay · no edge found**`,
     'The research agrees with each favourite, and the price already charges for it. A bigger price, not a better bet. Counted on its own tally.',
-    ...c.legs.map((l) => `• ${md(picked(l))} over ${md(versus(l))} ${priceOf(l.american)} · ${tipWords(l.match.commenceMs)}`),
+    ...(c.legs.some((l) => l.market !== 'ml') ? [`A favourite shorter than ${fmt(LEG_FLOOR)} is on the ticket to win 2-0 or on the game spread, never on the moneyline.`] : []),
+    ...c.legs.map((l) => `• ${md(picked(l))}${l.market === 'set_spread' ? ' to win 2-0' : l.market === 'games_spread' ? ` ${fmt(l.point)} games` : ''} over ${md(versus(l))} ${priceOf(l.american)}${Number.isFinite(l.ml) ? ` · moneyline ${fmt(l.ml)}` : ''} · ${tipWords(l.match.commenceMs)}`),
     `✅ **Play:** Parlay · ${c.legs.map((l) => md(shortName(picked(l)) + l.short.slice(picked(l).length))).join(' + ')} ${priceOf(c.american)} · ${unitsOf(c.units)} · ${md(c.book)}`,
   ];
   return [
@@ -423,15 +473,15 @@ export function pregameMessage(slate, { role = null } = {}) {
   const n = slate.calls.length - favs.length;
   const leanUnits = round2(slate.calls.filter((c) => c.tag !== FAV_TAG).reduce((u, c) => u + c.units, 0));
   const favWords = favs.length ? `${favs.length} favourites parlay${favs.length === 1 ? '' : 's'} (no edge found) · ${round2(favs.reduce((u, c) => u + c.units, 0))}u` : '';
-  const head = `**${n ? `${n} lean${n === 1 ? '' : 's'} · ${leanUnits}u` : favWords}**${n && favs.length ? ` and ${favWords}` : ''} for ${slate.sameDay ? 'today' : 'tomorrow'}. Pre-game, not live. Results post to tennis-results.`;
+  const head = `**${n ? `${n} lean${n === 1 ? '' : 's'} · ${leanUnits}u` : favWords}**${n && favs.length ? ` and ${favWords}` : ''} for ${slate.sameDay ? 'today' : 'tomorrow'}.${slate.added ? ' Added to the slate already posted.' : ''} Pre-game, not live. Results post to tennis-results.`;
   // Every line that fits: a slate too long for one message drops each call's Angle before it is cut short.
   const body = (full) => [head, '', ...slate.calls.flatMap((c) => [...(c.kind === 'parlay' ? parlayBlock(c, full) : straightBlock(c, full)), ''])].join('\n').trim();
   const description = ([true, false].map(body).find((d) => d.length <= 3900) ?? body(false)).slice(0, 4000);
   const payload = {
-    content: role ? `<@&${role}> ${when.toLowerCase()}'s tennis leans are up` : `${when}'s tennis leans are up`,
+    content: slate.added ? `${role ? `<@&${role}> ` : ''}more of ${when.toLowerCase()}'s tennis leans are up` : role ? `<@&${role}> ${when.toLowerCase()}'s tennis leans are up` : `${when}'s tennis leans are up`,
     allowed_mentions: role ? mayPing(`&${role}`) : { parse: [] },
     embeds: [{
-      color: PREGAME_COLOR, title: `🎾 ${when}'s tennis leans · ${day}`, url: SITE, description,
+      color: PREGAME_COLOR, title: `🎾 ${when}'s tennis leans${slate.added ? ', added' : ''} · ${day}`, url: SITE, description,
       footer: { text: 'Pre-game, not live · perpetualpicks.com' },
     }],
   };
@@ -439,13 +489,20 @@ export function pregameMessage(slate, { role = null } = {}) {
 }
 
 /** Grades one call's legs against the completed matches; a parlay is lost by any leg, won when every counting leg won, void when none counts. */
-export function gradeEntry(call, results) {
+export function gradeEntry(call, results, now = Date.now()) {
   const legs = call.legs.map((l) => {
     if (l.result) return l;
     const r = results.get(l.matchId);
+    const asPlay = { market: l.market, side: l.side, point: l.point, sideWord: l.sideWord, a: l.match.a, b: l.match.b, units: 1, american: l.american };
+    const wonBy = (side) => `${side === 'a' ? l.match.a : l.match.b} won`;
+    // A leg below the tours that is not a moneyline (straight sets, a game spread) is graded from the score on file. Until one is, straight
+    // sets is lost the moment the draw puts the other player through; a leg still without a score two days on is void.
+    const fromScore = () => (r.sets?.length ? gradePlay(asPlay, { sets: r.sets, completed: true, statusName: r.ret ? 'retired' : 'STATUS_FINAL', note: r.ret ? 'ret.' : '', winner: r.winner })
+      : l.market === 'set_spread' && l.point < 0 && r.winner && r.winner !== l.side ? { result: 'loss', actual: wonBy(r.winner) }
+        : now - (l.match.commenceMs ?? now) > SCORE_WAIT_MS ? { result: 'void', actual: 'no score read' } : null);
     // A match below the tours has no score on the card: its winner is the board's (read from the draw), and a match the draw never settled is void.
-    const g = !r ? null : r.lower ? (r.winner ? { result: r.winner === l.side ? 'win' : 'loss', actual: `${r.winner === 'a' ? l.match.a : l.match.b} won` } : { result: 'void', actual: 'no result read' })
-      : gradePlay({ market: l.market, side: l.side, point: l.point, sideWord: l.sideWord, a: l.match.a, b: l.match.b, units: 1, american: l.american }, r);
+    const g = !r ? null : r.lower ? (l.market && l.market !== 'ml' ? fromScore() : r.winner ? { result: r.winner === l.side ? 'win' : 'loss', actual: wonBy(r.winner) } : r.settled ? { result: 'void', actual: 'no result read' } : null)
+      : gradePlay(asPlay, r);
     return g ? { ...l, result: g.result, actual: g.actual } : l;
   });
   let result = null;
@@ -536,15 +593,22 @@ export async function runPregame(env, now = Date.now(), { deps = {} } = {}) {
   const results = new Map([...(card?.results ?? []), ...(card?.slate ?? []).filter((s) => s.completed)].map((r) => [`${r.tour}:${r.id}`, r]));
   // The matches below the tours the board has settled (worker/src/tennis-lower.js: the player listed in the next round went through).
   const lowerLog = ledger.dates.length ? (deps.lowerLog !== undefined ? deps.lowerLog : await readJson(env, TENNIS_LOWER_KEY)) : null;
-  for (const m of Object.values(lowerLog?.matches ?? {})) if (m.result) results.set(lowerLegId(m.id), { lower: true, winner: m.result === 'a' || m.result === 'b' ? m.result : null });
-  for (const date of ledger.dates) {
-    const rec = await readJson(env, PREGAME_SLATE_KEY(date));
-    if (!rec?.calls) continue;
+  for (const m of Object.values(lowerLog?.matches ?? {})) if (m.result) results.set(lowerLegId(m.id), { lower: true, settled: true, winner: m.result === 'a' || m.result === 'b' ? m.result : null });
+  const recs = [];
+  for (const date of ledger.dates) { const rec = await readJson(env, PREGAME_SLATE_KEY(date)); if (rec?.calls) recs.push({ date, rec }); }
+  // The legs below the tours that need a score (straight sets, a game spread), once their match has started: the score on file, where there is one.
+  const scored = recs.flatMap(({ rec }) => rec.calls.flatMap((c) => c.legs)).filter((l) => !l.result && String(l.matchId).startsWith('lower:') && l.market && l.market !== 'ml' && l.match?.commenceMs < now);
+  if (scored.length) {
+    const asks = scored.map((l) => ({ id: l.matchId, tour: l.match.tour, a: l.match.a, b: l.match.b, start: l.match.commenceMs }));
+    const scores = deps.scores !== undefined ? deps.scores : await lowerScores(env, asks).catch(() => new Map());
+    for (const l of scored) results.set(l.matchId, { lower: true, ...(results.get(l.matchId) ?? {}), ...(scores.get(l.matchId) ?? {}) });
+  }
+  for (const { date, rec } of recs) {
     let touched = false;
     for (const call of rec.calls) {
       const before = JSON.stringify(call);
       const was = call.result;
-      Object.assign(call, gradeEntry(call, results));
+      Object.assign(call, gradeEntry(call, results, now));
       if (!was && call.result) {
         out.graded++;
         // Each kind keeps its own count: the leans', and the favourites parlays' apart from them.
@@ -572,7 +636,50 @@ export async function runPregame(env, now = Date.now(), { deps = {} } = {}) {
   return out;
 }
 
-/** For /discord/status: whether the channel and the results channel are set, and what went out last; never an address. */
+/**
+ * A manual post of today's slate, when one is asked for (PREGAME_ASK_KEY, written by the runner right after its read
+ * of the board): the calls on today's matches still to start that are on no call already out, sent once and added to
+ * the day's slate, so they are graded and counted like the rest. The ask is taken down before anything is sent, an
+ * old ask is dropped, and two posts are never made inside ASK_GAP_MS of each other. Nothing is sent when nothing new
+ * clears the rules; what happened is kept for the status (`lastAsk`).
+ */
+export async function runPregameAsk(env, now = Date.now(), { deps = {} } = {}) {
+  const ask = deps.ask !== undefined ? deps.ask : await readJson(env, PREGAME_ASK_KEY);
+  if (!ask) return { asked: false };
+  await env.POTD_KV.delete(PREGAME_ASK_KEY).catch(() => {});
+  const cfg = deps.config ?? pregameConfig(env);
+  const fetcher = deps.fetch ?? fetch;
+  const ledger = (await readJson(env, PREGAME_LEDGER_KEY)) ?? { posted: {}, dates: [] };
+  ledger.posted ??= {}; ledger.dates ??= [];
+  const done = async (what) => { ledger.lastAsk = { at: now, askedAt: ask.at ?? null, ...what }; await write(env, ledger); return { asked: true, ...what }; };
+  // An ask already answered (a read of the store that had not caught up with its removal) or too old to act on.
+  if (ledger.lastAsk?.askedAt === ask.at || now - (ledger.lastAsk?.at ?? 0) < ASK_GAP_MS) return { asked: true, posted: 0, reason: 'answered' };
+  if (!(now - (ask.at ?? 0) < ASK_MAX_AGE_MS)) return done({ posted: 0, reason: 'stale' });
+  if (!cfg.hook) return done({ posted: 0, reason: 'no channel' });
+  const date = etParts(now).date;
+  const after = now + CATCHUP_LEAD_MS;
+  let record = deps.record !== undefined ? deps.record : await readJson(env, tennisPicksKey(date));
+  if (deps.record === undefined && !(record?.leans ?? []).length) record = (await readJson(env, tennisPicksKey(etParts(now - 864e5).date))) ?? record;
+  const card = deps.card !== undefined ? deps.card : await readJson(env, TENNIS_CARD_KEY);
+  const matchesToday = (card?.slate ?? []).filter((m) => !m.qualifying && Number.isFinite(Date.parse(m.date)) && Date.parse(m.date) > after && etParts(Date.parse(m.date)).date === date).length;
+  const lower = deps.lower !== undefined ? deps.lower : await getTennisLower(env, now).catch(() => null);
+  const rec = await readJson(env, PREGAME_SLATE_KEY(date));
+  const slate = pregameSlate(record?.leans ?? [], { tomorrow: date, matchesTomorrow: matchesToday, lower, after, sameDay: true, posted: rec?.calls ?? [] });
+  if (!slate.calls.length) return done({ date, posted: 0, reason: 'nothing new clears the rules' });
+  // Marked before it is sent, as the night's post is: a run that dies mid-send does not send it twice.
+  ledger.lastAsk = { at: now, askedAt: ask.at ?? null, date, posted: 0, reason: 'sending' };
+  await write(env, ledger);
+  const r = await deliver(fetcher, cfg.hook, pregameMessage(slate, { role: cfg.role }));
+  if (!(r.ok && r.id)) { ledger.lastError = { at: now, what: 'manual post', status: r?.unknown ? 'no answer' : r?.status ?? null }; return done({ date, posted: 0, reason: 'not sent' }); }
+  const calls = [...(rec?.calls ?? []), ...slate.calls.map((c) => ({ ...c, postedAt: now, messageId: String(r.id) }))];
+  await env.POTD_KV.put(PREGAME_SLATE_KEY(date), JSON.stringify({ date, postedAt: rec?.postedAt ?? now, messageId: rec?.messageId ?? String(r.id), calls }), { expirationTtl: LEDGER_TTL }).catch(() => {});
+  const was = ledger.posted[date];
+  ledger.posted[date] = { ...(was ?? { state: 'open', at: now, messageId: String(r.id) }), calls: calls.length, units: round2(calls.reduce((u, c) => u + (c.units ?? 0), 0)), added: [...(was?.added ?? []), { at: now, messageId: String(r.id), calls: slate.calls.length }] };
+  ledger.dates = [date, ...ledger.dates.filter((d) => d !== date)].sort().reverse().slice(0, 10);
+  ledger.lastPostAt = now;
+  return done({ date, posted: slate.calls.length, units: slate.units });
+}
+
 /**
  * The favourites parlays for the Tennis tab (2026-11-30, the owner: "I want them in the app too"): the ones the
  * channel was sent, as they were sent, each with how its legs have gone, and their own count. What is shown is what
@@ -587,9 +694,10 @@ export async function favouritesBoard(env, now = Date.now()) {
     const rec = await readJson(env, PREGAME_SLATE_KEY(date));
     for (const c of rec?.calls ?? []) {
       if (c.tag !== FAV_TAG) continue;
-      const legs = c.legs.map((l) => ({ name: l.side === 'b' ? l.match.b : l.match.a, opponent: l.side === 'b' ? l.match.a : l.match.b, event: l.match.event ?? null, start: l.match.commenceMs ?? null, american: l.american, result: l.result ?? null, link: linkOk(l.link) ? l.link : null }));
+      // `how` is the way in when it is not the moneyline ("to win 2-0", "-4.5 games"), with the moneyline it was taken in place of.
+      const legs = c.legs.map((l) => ({ name: l.side === 'b' ? l.match.b : l.match.a, opponent: l.side === 'b' ? l.match.a : l.match.b, event: l.match.event ?? null, start: l.match.commenceMs ?? null, american: l.american, ...(l.market === 'set_spread' ? { how: 'to win 2-0' } : l.market === 'games_spread' ? { how: `${l.point} games` } : {}), ...(Number.isFinite(l.ml) ? { ml: l.ml } : {}), result: l.result ?? null, actual: l.actual ?? null, link: linkOk(l.link) ? l.link : null }));
       const link = legs.every((l) => l.link) ? combinedSlipLink('fanduel', legs.map((l) => l.link)) : null;
-      parlays.push({ date, postedAt: rec.postedAt ?? null, american: c.american, units: c.units, book: c.book ?? 'FanDuel', result: c.result ?? null, net: c.net ?? null, link: c.result ? null : link, legs });
+      parlays.push({ date, postedAt: c.postedAt ?? rec.postedAt ?? null, american: c.american, units: c.units, book: c.book ?? 'FanDuel', result: c.result ?? null, net: c.net ?? null, link: c.result ? null : link, legs });
     }
   }
   return { parlays, tally: ledger.tally?.favourites ?? null };
@@ -600,5 +708,5 @@ export async function pregameStatus(env) {
   const ledger = (await readJson(env, PREGAME_LEDGER_KEY)) ?? {};
   const latest = ledger.dates?.[0] ?? null;
   const last = latest ? ledger.posted?.[latest] : null;
-  return { channel: Boolean(cfg.hook), results: Boolean(cfg.updates), role: Boolean(cfg.role), latest, state: last?.state ?? null, calls: last?.calls ?? null, units: last?.units ?? null, lastPostAt: ledger.lastPostAt ?? null, lastError: ledger.lastError ?? null, tally: ledger.tally ?? null };
+  return { channel: Boolean(cfg.hook), results: Boolean(cfg.updates), role: Boolean(cfg.role), latest, state: last?.state ?? null, calls: last?.calls ?? null, units: last?.units ?? null, lastPostAt: ledger.lastPostAt ?? null, lastError: ledger.lastError ?? null, tally: ledger.tally ?? null, lastAsk: ledger.lastAsk ?? null };
 }
