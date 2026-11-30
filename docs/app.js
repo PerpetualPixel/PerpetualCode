@@ -13509,6 +13509,35 @@ function tennisLeansShown() {
  * a pick'em has none, and every match with none says why. Never tracked,
  * never in the day's units; the leans keep a tally of their own.
  */
+/**
+ * The favourites parlays on the Tennis tab (2026-11-30, the owner: "I want them in the app too"). The pre-game channel's slate can
+ * carry up to two a night (worker/src/discord-pregame.js favouriteParlays): two or three favourites the research agrees with and the
+ * price already charges for, on one FanDuel ticket over +100, a quarter unit. Here they are as they were posted, under the same
+ * words ("no edge found"), each leg with how it went, and their own count beside the leans', never mixed into it.
+ */
+function renderTennisFavourites() {
+  const f = tennisState.data?.favourites;
+  const list = (f?.parlays ?? []).filter((p) => Array.isArray(p.legs) && p.legs.length);
+  const t = f?.tally;
+  if (!list.length && !(t && t.wins + t.losses + (t.voids ?? 0))) return '';
+  const mark = (r) => (r === 'win' ? '<span class="tennis-fav-mark is-win" aria-label="won">✓</span>' : r === 'loss' ? '<span class="tennis-fav-mark is-loss" aria-label="lost">✗</span>' : r ? '<span class="tennis-fav-mark" aria-label="void">–</span>' : '');
+  const card = (p) => {
+    const state = p.result === 'win' ? `Won · ${signedUnits(p.net ?? 0)}u` : p.result === 'loss' ? `Lost · ${signedUnits(p.net ?? 0)}u` : p.result ? 'Void · stake returned' : 'Open';
+    return `<div class="tennis-fav ${p.result ? `is-${esc(p.result)}` : ''}">
+      <div class="tennis-fav-head"><strong>${p.legs.length}-leg parlay</strong><span class="tennis-fav-price">${esc(formatAmerican(p.american))}</span><span class="tennis-fav-units">${esc(String(p.units))}u</span><span class="tennis-fav-state">${esc(state)}</span></div>
+      <ul class="tennis-fav-legs">${p.legs.map((l) => `<li>${mark(l.result)}<span><strong>${esc(l.name)}</strong> over ${esc(l.opponent)} <b>${esc(formatAmerican(l.american))}</b><small>${l.event ? `${esc(l.event)} · ` : ''}${l.start ? esc(tennisTimeFmt.format(new Date(l.start))) : ''}</small></span></li>`).join('')}</ul>
+      ${p.link ? `<a class="parlay-btn is-slip tennis-fav-go" href="${escUrl(p.link)}" target="_blank" rel="noopener">Add all ${p.legs.length} legs at ${esc(p.book ?? 'FanDuel')} ↗</a>` : ''}
+    </div>`;
+  };
+  const count = t && t.wins + t.losses + (t.voids ?? 0) ? `<p class="row-sub tennis-fav-tally"><b>Favourites parlays so far</b> ${t.wins}-${t.losses}${t.voids ? `-${t.voids}` : ''}, ${esc(signedUnits(t.units ?? 0))}u. Counted apart from the leans.</p>` : '';
+  return `<section class="tennis-favs" aria-label="Favourites parlays">
+    <h4 class="tennis-lower-h">Favourites parlays <small>no edge found</small></h4>
+    <p class="row-sub">Two or three favourites our research agrees with, on one ticket for a quarter unit. The price already accounts for each of them: this is a bigger price, not a better bet.</p>
+    ${count}
+    ${list.map(card).join('')}
+  </section>`;
+}
+
 function renderTennisLower() {
   const lower = tennisState.data?.lower;
   if (!tennisState.tiers.size) return '';
@@ -13555,6 +13584,7 @@ function renderTennisLower() {
   return `<h3 class="tennis-h3">${esc(which)} <small>${all.length} match${all.length === 1 ? '' : 'es'} to come · ${researched} researched · ${leans.length} lean${leans.length === 1 ? '' : 's'}${lower?.at ? ` · prices read ${esc(ago(lower.at))}` : ''}</small></h3>
     <p class="row-sub tennis-bar">${esc(note)} Tap Why for the deep dive on any match.</p>
     ${tally}
+    ${renderTennisFavourites()}
     ${all.length ? `<div class="tennis-actions tennis-lower-pick"><button type="button" class="parlay-btn" data-tennis-lower="leans" aria-pressed="${tennisState.lowerLeans}">Leans, best first (${leans.length})</button><button type="button" class="parlay-btn" data-tennis-lower="all" aria-pressed="${!tennisState.lowerLeans}">Every match (${all.length})</button></div>` : ''}
     ${list}`;
 }

@@ -418,3 +418,27 @@ test('a favourites parlay is graded like any parlay, its result says what it was
   // A lean's result is worded as it always was.
   assert.match(resultMessage({ kind: 'straight', result: 'win', net: 0.4, units: 0.5, legs: [{ short: 'A One ML', american: -125, book: 'FanDuel', result: 'win' }] }, TOMORROW).payload.embeds[0].title, /^✅ WON · Pre-game lean · /);
 });
+
+test('the app is sent the favourites parlays as they were posted, each leg with how it went, and their own count', async () => {
+  const { favouritesBoard } = await import('../worker/src/discord-pregame.js');
+  const board = { matches: [pricedMatch(1, 'Al One', 'Bo Two', -150, 0.7), pricedMatch(2, 'Cy Three', 'Di Four', -150, 0.7), pricedMatch(3, 'Ed Five', 'Fy Six', -150, 0.68), pricedMatch(4, 'Gu Seven', 'Hy Eight', -150, 0.66)] };
+  const store = new Map();
+  const env = { POTD_KV: { async get(k) { return store.get(k) ?? null; }, async put(k, v) { store.set(k, v); }, async delete(k) { store.delete(k); } } };
+  let n = 0;
+  const fetch = async () => ({ ok: true, status: 200, json: async () => ({ id: `7100000000000000${++n}` }) });
+  const deps = (lowerLog) => ({ deps: { fetch, config: { hook: HOOK, updates: null, role: null }, record: { leans: [] }, card: { slate: [], results: [] }, lower: board, lowerLog } });
+  assert.deepEqual(await favouritesBoard(env, NINE_PM), { parlays: [], tally: null }, 'nothing posted: nothing shown');
+  await runPregame(env, NINE_PM, deps({ matches: {} }));
+  const open = await favouritesBoard(env, NINE_PM + 60e3);
+  assert.equal(open.parlays.length, 2);
+  assert.deepEqual([open.parlays[0].date, open.parlays[0].units, open.parlays[0].american, open.parlays[0].result, open.parlays[0].book], [TOMORROW, 0.25, 178, null, 'FanDuel']);
+  assert.deepEqual(open.parlays[0].legs.map((l) => [l.name, l.opponent, l.american, l.result]), [['Al One', 'Bo Two', -150, null], ['Cy Three', 'Di Four', -150, null]]);
+  assert.equal(open.parlays[0].link, 'https://sportsbook.fanduel.com/addToBetslip?marketId[0]=m1&selectionId[0]=1a&marketId[1]=m2&selectionId[1]=2a', 'one link puts both legs on the slip');
+  assert.equal(open.tally, null);
+  await runPregame(env, NINE_PM + 20 * 3600e3, deps({ matches: { 1: { id: '1', result: 'a' }, 2: { id: '2', result: 'a' }, 3: { id: '3', result: 'a' }, 4: { id: '4', result: 'b' } } }));
+  const done = await favouritesBoard(env, NINE_PM + 21 * 3600e3);
+  assert.deepEqual(done.parlays.map((p) => [p.result, p.net, p.link, p.legs.map((l) => l.result)]), [['win', 0.44, null, ['win', 'win']], ['loss', -0.25, null, ['win', 'loss']]], 'a settled ticket has its result and no link to bet it');
+  assert.deepEqual([done.tally.wins, done.tally.losses, done.tally.units], [1, 1, 0.19]);
+  assert.deepEqual((await favouritesBoard(env, NINE_PM + 6 * 864e5)).parlays, [], 'a slate from days ago is no longer shown; its count stays');
+  assert.ok(!JSON.stringify(done).includes('discord.com'), 'nothing of the channel is sent');
+});

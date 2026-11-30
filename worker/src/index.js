@@ -79,7 +79,7 @@ import { syncBasketballDiscord, syncFootballDiscord, basketballStatus, footballS
 import { runResultsDigest, digestStatus, DIGEST_HOUR as RESULTS_DIGEST_HOUR } from './discord-results-digest.js';
 import { purgeLiveCards } from './discord-purge.js';
 import { syncPicksDiscord, picksStatus } from './discord-picks.js';
-import { runPregame, pregameStatus, PREGAME_CRON } from './discord-pregame.js';
+import { runPregame, pregameStatus, favouritesBoard, PREGAME_CRON } from './discord-pregame.js';
 import { playPage, missingPlayPage } from './play-page.js';
 import { getTennisTrends } from './tennis-trends.js';
 import { sendUfcTicketNotifications, sendUfcChangeNotifications } from './notifications.js';
@@ -1758,7 +1758,8 @@ export default {
     }
     // The Tennis tab (worker/src/tennis-picks.js): today's plays that clear the bar, the matches read, the record.
     if (pathname === '/tennis/picks' && request.method === 'GET') {
-      return json(await getTennisPicks(env), { headers: { ...cors, 'Cache-Control': 'public, max-age=120' } });
+      // favourites: the favourites parlays the pre-game channel was sent (worker/src/discord-pregame.js favouritesBoard), with their own count.
+      return json({ ...(await getTennisPicks(env)), favourites: await favouritesBoard(env).catch(() => null) }, { headers: { ...cors, 'Cache-Control': 'public, max-age=120' } });
     }
     // Tennis in the Trends tab (worker/src/tennis-trends.js): every player's consistent lines, aces modeled from the rate.
     if (pathname === '/tennis/trends' && request.method === 'GET') {

@@ -7581,6 +7581,27 @@ a.live-add-book:hover, a.live-add-book:focus-visible { border-color: var(--accen
 /* Tennis below the tours (docs/app.js renderTennisLower): a tournament's matches one a row, the call beside the names. */
 .tennis-lower { display: grid; gap: 6px; margin-top: 12px; padding: 10px 12px; border-radius: 14px; background: var(--surface); border: 1px solid var(--line); min-width: 0; }
 .tennis-lower-h { margin: 0 0 2px; font-size: 0.9rem; font-weight: 800; }
+/* The favourites parlays: as posted, marked for what they are, apart from the leans. */
+.tennis-favs { display: grid; gap: 8px; margin-top: 12px; padding: 10px 12px; border-radius: 14px; background: var(--surface); border: 1px dashed color-mix(in srgb, var(--warn) 45%, var(--line)); min-width: 0; }
+.tennis-favs .tennis-lower-h small { color: var(--warn); }
+.tennis-favs .row-sub { margin: 0; }
+.tennis-fav { display: grid; gap: 8px; padding: 10px; border-radius: 10px; background: var(--surface-2); border-left: 3px solid var(--line); min-width: 0; }
+.tennis-fav.is-win { border-left-color: var(--success); }
+.tennis-fav.is-loss { border-left-color: var(--danger, #ef4444); }
+.tennis-fav-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; font-size: 0.9rem; }
+.tennis-fav-price { font-weight: 800; }
+.tennis-fav-units { color: var(--muted); font-weight: 700; }
+.tennis-fav-state { margin-left: auto; color: var(--muted); font-size: 0.8rem; font-weight: 700; }
+.tennis-fav.is-win .tennis-fav-state { color: var(--success); }
+.tennis-fav.is-loss .tennis-fav-state { color: var(--danger, #ef4444); }
+.tennis-fav-legs { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.tennis-fav-legs li { display: flex; gap: 8px; align-items: baseline; font-size: 0.86rem; min-width: 0; }
+.tennis-fav-legs li > span:last-child { min-width: 0; overflow-wrap: anywhere; }
+.tennis-fav-legs small { display: block; color: var(--muted); font-size: 0.74rem; }
+.tennis-fav-mark { flex: 0 0 auto; width: 1.1em; font-weight: 800; color: var(--muted); }
+.tennis-fav-mark.is-win { color: var(--success); }
+.tennis-fav-mark.is-loss { color: var(--danger, #ef4444); }
+.tennis-fav-go { justify-self: start; min-height: 40px; display: inline-flex; align-items: center; }
 .tennis-lower-h small { margin-left: 6px; color: var(--muted); font-weight: 600; font-size: 0.76rem; }
 .tennis-lower-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 8px 10px; border-radius: 10px; background: var(--surface-2); border-left: 3px solid var(--line); min-width: 0; }
 .tennis-lower-row.is-lean { border-left-color: var(--success); }
