@@ -24,6 +24,7 @@ import { nflHeadshotUrl } from '../worker/src/football-props.js';
 import { nhlHeadshotUrl } from '../worker/src/hockey-props.js';
 import { soccerHeadshotUrl, soccerPriorSeason, SOCCER_LEAGUES } from '../worker/src/soccer-props.js';
 import { soccerTeamId } from '../docs/team-logos.js';
+import { zonesKey, defenceKey, defenceTable, gameZones, addGame, emptyZones, zoneRanks } from '../worker/src/matchup.js';
 
 const args = process.argv.slice(2);
 const DRY = args.includes('--dry-run');
@@ -179,6 +180,39 @@ async function buildTeam(league, team, now) {
   const games = kept.reduce((n, p) => n + Object.keys(p.log.events).length, 0);
   say(`  ${team.abbr.toUpperCase()} ${team.name}: ${athletes.length} on roster, ${kept.length} logs, ${games} logged games`);
   return { sportKey: league.sportKey, team: team.abbr.toUpperCase(), builtAt: now, players: kept, injuries: injuryEntries(league, team, items) };
+}
+
+/** The most game summaries read in one run for the zones record: a season's backlog is caught up over a few runs, a day's games in one. */
+const ZONE_GAMES_A_RUN = 400;
+const ZONES_TTL = 45 * 86400;
+const ymd = (ms) => { const d = new Date(ms); return `${d.getUTCFullYear()}${String(d.getUTCMonth() + 1).padStart(2, '0')}${String(d.getUTCDate()).padStart(2, '0')}`; };
+
+/**
+ * The NBA's zones record brought up to date (worker/src/matchup.js: where every player's points come from, and
+ * what every team allows in the paint and from three): the finished regular-season games not yet counted, each
+ * read once from its summary and folded in. `before` is the record on file, or null. Returns the new record.
+ */
+export async function updateZones(league, before, now) {
+  const year = now - Date.UTC(new Date(now).getUTCFullYear(), 8, 1) >= 0 ? new Date(now).getUTCFullYear() + 1 : new Date(now).getUTCFullYear();
+  const record = before && before.v === 1 && before.season === year ? before : emptyZones(league.sportKey, year);
+  // From the start of October of the season, or a few days before the last day counted (a late final), to yesterday.
+  const start = record.through ? Date.parse(`${record.through}T00:00:00Z`) - 3 * 864e5 : Date.UTC(year - 1, 9, 1);
+  const days = []; for (let t = start; t < now - 6 * 3600e3; t += 864e5) days.push(t);
+  const boards = await pool(days, (t) => getJson(`${league.site}/scoreboard?dates=${ymd(t)}`));
+  const due = [];
+  for (const b of boards) for (const e of b?.events ?? []) {
+    // The regular season and what follows it; a preseason game is no measure of a defence.
+    if (!e?.status?.type?.completed || ![2, 3, 5].includes(Number(e?.season?.type)) || record.seen.includes(String(e.id))) continue;
+    due.push({ id: String(e.id), day: String(e.date ?? '').slice(0, 10) });
+  }
+  const todo = due.slice(0, ZONE_GAMES_A_RUN);
+  let added = 0;
+  await pool(todo, async (g) => { const s = await getJson(`${league.site}/summary?event=${g.id}`); if (addGame(record, g.id, gameZones(s))) { added += 1; if (!record.through || g.day > record.through) record.through = g.day; } });
+  record.builtAt = now;
+  const { teams, count } = zoneRanks(record);
+  const top = Object.entries(teams).sort((x, y) => x[1].paintRank - y[1].paintRank).slice(0, 3).map(([a, t]) => `${a} ${t.paint}`).join(', ');
+  say(`  zones: ${days.length} days looked at, ${due.length} games due, ${added} read; ${record.seen.length} games on file through ${record.through ?? 'none'}, ${Object.keys(record.players).length} players, ${count} teams ranked${top ? `; fewest paint points allowed: ${top}` : ''}${due.length > todo.length ? `; ${due.length - todo.length} left for the next run` : ''}`);
+  return record;
 }
 
 /** One KV value by key, parsed, or null when it is not there. */
@@ -463,10 +497,18 @@ for (const [name, league] of Object.entries(LEAGUES)) {
   // Every player in the league, light enough for the Players tab to search as the user types (worker/src/player-search.js).
   const headshot = league.sportKey === 'americanfootball_nfl' ? nflHeadshotUrl : league.sportKey === 'icehockey_nhl' ? nhlHeadshotUrl : league.byId ? soccerHeadshotUrl : (id) => basketballHeadshotUrl(league.sportKey, id);
   entries.push({ key: playersIndexKey(league.sportKey), value: { sportKey: league.sportKey, builtAt: now, players: records.flatMap((r) => r.players.map((p) => ({ id: p.id, name: p.name, team: r.team, position: p.position ?? null, headshot: headshot(p.id) }))) } });
+  // The matchup read (worker/src/matchup.js): what each defence allows each position against those players' usual, from the logs just
+  // pulled; and for the NBA where every player's points come from and what each team allows there, from the games' own summaries.
+  const table = defenceTable(records, league.sportKey, now);
+  if (table) { entries.push({ key: defenceKey(league.sportKey), value: table }); say(`  defence by position: ${Object.entries(table.stats).map(([k, g]) => `${k} ${Object.values(g).reduce((n, t) => n + Object.keys(t).length, 0)}`).join(', ')}`); }
   const size = entries.reduce((n, e) => n + JSON.stringify(e.value).length, 0);
   say(`${records.length} team records, ${(size / 1e6).toFixed(2)} MB`);
   if (DRY) continue;
   try { await writeKv(entries); } catch (e) { failed = true; say(`  ! ${e.message}`); }
+  // The zones record is the season so far, added to a day at a time: kept far longer than the daily records, so a few missed runs cost nothing.
+  if (league.sportKey === 'basketball_nba') {
+    try { await writeKv([{ key: zonesKey(league.sportKey), value: await updateZones(league, await readKv(zonesKey(league.sportKey)).catch(() => null), now) }], ZONES_TTL); } catch (e) { say(`  ! zones: ${e.message}`); }
+  }
   try { await recordRoles(league, now); } catch (e) { say(`  ! roles: ${e.message}`); }
   try { await recordContext(league, now, { teams }); } catch (e) { say(`  ! context: ${e.message}`); }
 }
