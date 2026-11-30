@@ -549,3 +549,72 @@ test('a manual post adds to the day\'s slate once: only matches on no call alrea
   const fav = JSON.parse(store.get(PREGAME_SLATE_KEY(TODAY))).calls[1];
   assert.deepEqual([fav.result, fav.legs.find((l) => l.market === 'set_spread').actual], ['win', '6-2 6-4: straight sets']);
 });
+
+test('the other lines are calls too: a total with room is a straight, a likely line shorter than -250 is a parlay piece (a moneyline never), and likely legs together are taken under even money', () => {
+  const total = (over = {}) => opt({ id: 't', market: 'games_total', side: null, name: null, selection: 'Over 20.5 games', short: 'Over 20.5 games', point: 20.5, sideWord: 'over', prob: 0.72, implied: 0.6, edge: 0.12, american: -150, quotes: [quote(-150)], ...over });
+  // A match with a side and a total: the one with the most room for its chance is the call; the other rides as its parlay leg when likelier.
+  const both = callOf(lean({ also: [total()] }));
+  assert.deepEqual([both.kind, both.legs[0].short, both.legs[0].market, both.legs[0].sideWord, both.legs[0].point], ['straight', 'Over 20.5 games', 'games_total', 'over', 20.5]);
+  assert.match(both.legs[0].brief.edge, /The read makes Over 20\.5 games 72% to land against a price asking 60%\./);
+  // A match with no side to lean and a total that clears: still a call.
+  const only = lean({ side: null, name: null, main: total(), sideOptions: [], setBetting: [], also: [] });
+  assert.equal(callOf(only).legs[0].short, 'Over 20.5 games');
+  const slate = pregameSlate([only], { tomorrow: TOMORROW, matchesTomorrow: 4 });
+  assert.equal(slate.calls.length, 1);
+  const text = pregameMessage(slate).payload.embeds[0].description;
+  assert.match(text, /✅ \*\*Play:\*\* Over 20\.5 games \(−150\) · /);
+  // Graded from the score like any total.
+  const done = gradeEntry(slate.calls[0], new Map([[only.matchId, { sets: [[7, 6], [6, 4]], completed: true, statusName: 'STATUS_FINAL', winner: 'a' }]]));
+  assert.deepEqual([done.result, done.legs[0].actual], ['win', '7-6 6-4: 23 games']);
+  // A first-set total and the sets played are calls the same way; aces are not this channel's.
+  assert.equal(callOf(lean({ side: null, main: total({ market: 'set1_total', short: '1st set over 8.5 games', point: 8.5 }), sideOptions: [], also: [] })).legs[0].market, 'set1_total');
+  assert.equal(callOf(lean({ side: null, main: total({ market: 'aces', short: 'Fritz 8+ aces' }), sideOptions: [], also: [] })), null);
+
+  // A piece: the player to win a set at -450 is one (88% by the read); a moneyline at -450 is not.
+  const winsASet = (name, id) => opt({ id: `s${id}`, market: 'set_spread', point: 1.5, name, selection: `${name} +1.5 sets`, short: `${name} to win a set`, prob: 0.88, implied: 0.818, edge: 0.06, american: -450, quotes: [quote(-450)] });
+  const heavy = (id, name, b) => lean({ matchId: `atp:${id}`, a: name, b, name, main: opt({ name, short: `${name} ML`, american: -450, prob: 0.86, edge: 0.04, quotes: [quote(-450)] }), sideOptions: [], setBetting: [winsASet(name, id)] });
+  const piece = callOf(heavy(1, 'Al One', 'Bo Two'));
+  assert.deepEqual([piece.kind, piece.leg.short, piece.leg.american], ['piece', 'Al One to win a set', -450]);
+  // Three of them pay -121: under even money, and still a ticket, because the read has every leg at 75% or better.
+  const three = pregameSlate([heavy(1, 'Al One', 'Bo Two'), heavy(2, 'Cy Three', 'Di Four'), heavy(3, 'Ed Five', 'Fy Six')], { tomorrow: TOMORROW, matchesTomorrow: 12 });
+  assert.equal(three.calls.length, 1);
+  const [t] = three.calls;
+  assert.deepEqual([t.kind, t.safe, t.legs.length, t.american, t.units], ['parlay', true, 3, -121, 1]);
+  const card = pregameMessage(three).payload.embeds[0].description;
+  assert.ok(card.includes('Every leg is 75% or better by the read, so this one is taken under even money.'), card);
+  assert.match(card, /✅ \*\*Play:\*\* Parlay · A\. One to win a set \+ C\. Three to win a set \+ E\. Five to win a set \(−121\) · 1u · /);
+  // Two of them pay -202: shorter than the -150 such a ticket is taken at, so no call.
+  assert.equal(pregameSlate([heavy(1, 'Al One', 'Bo Two'), heavy(2, 'Cy Three', 'Di Four')], { tomorrow: TOMORROW, matchesTomorrow: 8 }).calls.length, 0);
+  // A total in a parlay is named for its match on the ticket's line.
+  const short = (id, a, b) => lean({ matchId: `atp:${id}`, a, b, side: null, name: null, main: total({ short: 'Over 18.5 games', point: 18.5, prob: 0.86, edge: 0.05, american: -400, quotes: [quote(-400)] }), sideOptions: [], setBetting: [], also: [] });
+  const mixed = pregameSlate([short(7, 'Jannik Sinner', 'Taylor Fritz'), heavy(1, 'Al One', 'Bo Two'), heavy(2, 'Cy Three', 'Di Four')], { tomorrow: TOMORROW, matchesTomorrow: 12 });
+  assert.match(pregameMessage(mixed).payload.embeds[0].description, /Sinner\/Fritz Over 18\.5 games/);
+});
+
+test('below the tours a lean too short to take alone goes on a ticket as its player to win a set, graded by who went through', () => {
+  const way = (id, point, american, prob) => ({ market: 'set_spread', point, american, link: `https://sportsbook.fanduel.com/addToBetslip?marketId=w${id}&selectionId=1`, prob, edge: 0.04 });
+  const leanMatch = (id, a, b, american, share, ways) => ({ id: String(id), tour: 'atp', tier: 'challenger', comp: 'Test Challenger', a, b, start: TIP, ml: { a: american, b: 250 }, open: { a: american, b: 250 },
+    call: { kind: 'lean', find: 'edge', basis: 'research', side: 'a', name: a, opponent: b, american, share, model: share + 0.03, market: share - 0.06, implied: share - 0.05, edge: 0.05, how: 'parlay', why: [], link: `https://sportsbook.fanduel.com/addToBetslip?marketId=m${id}&selectionId=${id}a`, ...(ways ? { ways } : {}) } });
+  const board = { matches: [
+    leanMatch(1, 'Al One', 'Bo Two', -320, 0.82, [way(1, 1.5, -450, 0.9)]),
+    leanMatch(2, 'Cy Three', 'Di Four', -300, 0.8, [way(2, 1.5, -420, 0.89)]),
+    leanMatch(3, 'Ed Five', 'Fy Six', -340, 0.83, [way(3, 1.5, -480, 0.91)]),
+    leanMatch(4, 'Gu Seven', 'Hy Eight', -230, 0.76, null), // no way in read: its moneyline is a piece at -230
+    leanMatch(5, 'Io Nine', 'Jo Ten', -420, 0.84, [way(5, -1.5, -150, 0.64)]), // 2-0 at a price to take alone
+  ] };
+  const { straights, pieces } = lowerCalls(board, { tomorrow: TOMORROW });
+  assert.deepEqual(straights.map((c) => [c.legs[0].short, c.american, c.units, c.legs[0].ml]), [['Io Nine 2-0', -150, LOWER_UNITS, -420]]);
+  assert.deepEqual(pieces.map((p) => [p.leg.short, p.leg.american]).sort(), [['Al One to win a set', -450], ['Cy Three to win a set', -420], ['Ed Five to win a set', -480], ['Gu Seven ML', -230]].sort());
+  // The player went through: to win a set is won on the draw alone, before any score is on file.
+  const [call] = pregameSlate([], { tomorrow: TOMORROW, lower: { matches: board.matches.slice(0, 3) } }).calls;
+  assert.deepEqual([call.kind, call.safe, call.legs.length], ['parlay', true, 3]);
+  const settled = (winner) => ({ lower: true, settled: true, winner });
+  const won = gradeEntry(call, new Map([['lower:1', settled('a')], ['lower:2', settled('a')], ['lower:3', settled('a')]]), TIP + 6 * 3600e3);
+  assert.deepEqual([won.result, won.legs[0].actual], ['win', 'Ed Five won']);
+  // The player lost the match: whether a set was taken is the score's to say.
+  assert.equal(gradeEntry(call, new Map([['lower:1', settled('b')], ['lower:2', settled('a')], ['lower:3', settled('a')]]), TIP + 6 * 3600e3).result, null);
+  const lostIn2 = gradeEntry(call, new Map([['lower:1', { lower: true, winner: 'b', sets: [[3, 6], [4, 6]] }], ['lower:2', settled('a')], ['lower:3', settled('a')]]), TIP + 6 * 3600e3);
+  assert.equal(lostIn2.result, 'loss');
+  const lostIn3 = gradeEntry(call, new Map([['lower:1', { lower: true, winner: 'b', sets: [[6, 3], [4, 6], [2, 6]] }], ['lower:2', settled('a')], ['lower:3', settled('a')]]), TIP + 6 * 3600e3);
+  assert.equal(lostIn3.result, 'win', 'lost the match and still took a set');
+});

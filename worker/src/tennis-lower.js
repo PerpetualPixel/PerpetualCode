@@ -164,9 +164,10 @@ export function edgeCall({ pModel, market, implied, depth }, rule = LOWER_RULE) 
 /**
  * A match's other ways in, from its own page at FanDuel (`e` is {name: "A v B", markets: the page's trimmed
  * markets}): {at, a: [...], b: [...]}, each side's options as {market: 'set_spread', point: -1.5} (to win 2-0:
- * the set betting's own 2-0, or the other player's "to win at least a set: no", whichever pays more) and
- * {market: 'games_spread', point} (the game spread, the side giving games), each with its price and the link that
- * puts it on a slip. Null when the page has neither for either player.
+ * the set betting's own 2-0, or the other player's "to win at least a set: no", whichever pays more),
+ * {market: 'set_spread', point: 1.5} (to win at least a set) and {market: 'games_spread', point} (the game
+ * spread, the side giving games), each with its price and the link that puts it on a slip. Null when the page
+ * has none of them for either player.
  */
 export function lowerAltOf(e, now = Date.now()) {
   const players = fanduelPlayers(e?.name); const feed = players ? fanduelFeedEvent(e) : null;
@@ -181,7 +182,7 @@ export function lowerAltOf(e, now = Date.now()) {
     else if (american > had.american) Object.assign(had, { american, link });
   };
   for (const mk of feed.board.bookmakers[0].markets) if (mk.key === 'spreads') for (const o of mk.outcomes) if (o.point < 0) add('games_spread', o.name, o.point, o.price, o.link);
-  for (const mk of feed.deep.bookmakers[0].markets) if (mk.key === 'alternate_set_spreads') for (const o of mk.outcomes) if (o.point === -1.5) add('set_spread', o.name, -1.5, o.price, o.link);
+  for (const mk of feed.deep.bookmakers[0].markets) if (mk.key === 'alternate_set_spreads') for (const o of mk.outcomes) if (Math.abs(o.point) === 1.5) add('set_spread', o.name, o.point, o.price, o.link);
   for (const m of e.markets ?? []) {
     if (m.marketType !== 'SET_BETTING') continue;
     for (const r of m.runners ?? []) { const hit = /^(.*?)\s*\(?2\s*-\s*0\)?$/.exec(String(r.runnerName ?? '').trim()); if (hit) add('set_spread', hit[1], -1.5, r.american, fanduelSlipLink(fanduelSlipId(m), r.selectionId)); }
@@ -197,8 +198,35 @@ export function lowerAltOf(e, now = Date.now()) {
  */
 export function altLegOf(m, side, now = Date.now()) {
   if (!m?.alt || !(now - (m.alt.at ?? 0) < LOWER_ALT_MAX_AGE)) return null;
-  const fits = (m.alt[side] ?? []).filter((o) => Number.isFinite(o.american) && o.american >= LOWER_LEG_FLOOR && o.american <= LOWER_ALT_LONGEST);
+  const fits = (m.alt[side] ?? []).filter((o) => o.point < 0 && Number.isFinite(o.american) && o.american >= LOWER_LEG_FLOOR && o.american <= LOWER_ALT_LONGEST);
   return fits.sort((x, y) => Number(y.market === 'set_spread') - Number(x.market === 'set_spread') || x.american - y.american)[0] ?? null;
+}
+
+/** A player's chance of a set from the chance of the match, in a best of three with every set alike: the share s with s²(3 − 2s) the match's. */
+export function setShareOf(matchShare) {
+  let lo = 0; let hi = 1;
+  for (let i = 0; i < 40; i++) { const s = (lo + hi) / 2; if (s * s * (3 - 2 * s) < matchShare) lo = s; else hi = s; }
+  return (lo + hi) / 2;
+}
+/** The least a lean's other way in is likely to land, by the read: the channel's own bar for a call. */
+export const LOWER_WAY_PROB = 0.6;
+
+/**
+ * A lean's other ways in (2026-11-30, the owner: "don't forget there is a player to win a set ..."): the leaned
+ * player to win at least a set, and to win 2-0, where the match's page prices them and the read still has
+ * `rule.edge` of room at that price. The read is of the match; a set line's chance follows from it (setShareOf),
+ * so each is the same lean taken another way, never a second opinion. [{market: 'set_spread', point, american,
+ * link, prob, edge}], the likeliest first; empty without a fresh read of the page. No total is offered: with no
+ * serve numbers on file at this level there is nothing to read one from.
+ */
+export function lowerWays(m, c, now = Date.now(), rule = LOWER_RULE) {
+  if (c?.kind !== 'lean' || !m?.alt || !(now - (m.alt.at ?? 0) < LOWER_ALT_MAX_AGE)) return [];
+  const s = setShareOf(c.share);
+  const chance = (o) => (o.point > 0 ? 1 - (1 - s) ** 2 : s * s);
+  return (m.alt[c.side] ?? []).filter((o) => o.market === 'set_spread' && Number.isFinite(o.american) && o.american >= LOWER_SHORT)
+    .map((o) => { const prob = chance(o); return { market: o.market, point: o.point, american: o.american, link: o.link, prob: round3(prob), edge: round3(prob - 1 / decimalOf(o.american)) }; })
+    .filter((o) => o.prob >= LOWER_WAY_PROB && o.edge >= rule.edge)
+    .sort((x, y) => y.prob - x.prob);
 }
 
 /** Player A's share of a match on ranking points alone. */
@@ -442,7 +470,9 @@ export function lowerBoard(log, now = Date.now(), ranks = null, reads = null, ru
     const fav = call.kind === 'none' && call.reason === 'priced' && Number.isFinite(m.ml?.[call.side]) ? { american: m.ml[call.side], link: slip } : null;
     // A side whose moneyline is shorter than a parlay leg may be: the way in a ticket takes instead (straight sets, the game spread), where the page has one.
     const alt = (call.kind === 'lean' || fav) && m.ml[call.side] < LOWER_LEG_FLOOR ? altLegOf(m, call.side, now) : null;
-    return { id: m.id, tour: m.tour, tier: m.tier, comp: m.comp, a: m.a, b: m.b, start: m.start, ml: m.ml ? { a: m.ml.a, b: m.ml.b } : null, open: m.open ?? null, pricedAt: m.seenAt ?? null, call: { ...call, link, ...(fav ? { fav } : {}), ...(alt ? { alt } : {}) } };
+    // A lean's other ways in, where the page prices one the read still has room on: the player to win a set, or to win 2-0.
+    const ways = lowerWays(m, call, now, rule);
+    return { id: m.id, tour: m.tour, tier: m.tier, comp: m.comp, a: m.a, b: m.b, start: m.start, ml: m.ml ? { a: m.ml.a, b: m.ml.b } : null, open: m.open ?? null, pricedAt: m.seenAt ?? null, call: { ...call, link, ...(fav ? { fav } : {}), ...(alt ? { alt } : {}), ...(ways.length ? { ways } : {}) } };
   });
   const recent = all.filter((m) => m.call?.result).sort((x, y) => (y.gradedAt ?? 0) - (x.gradedAt ?? 0)).slice(0, 12).map((m) => ({ id: m.id, comp: m.comp, tour: m.tour, a: m.a, b: m.b, start: m.start, name: m[m.call.side], american: m.call.american, how: m.call.how, basis: m.call.basis ?? null, result: m.call.result }));
   return { at: log?.at ?? null, ranksAt: ranks?.at ?? null, researchAt: reads ? Math.max(0, ...Object.values(reads).map((r) => r?.at ?? 0)) || null : null, matches, tally: { ...emptyTally(), ...(log?.tally ?? {}) }, recent };
