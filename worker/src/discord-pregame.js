@@ -49,6 +49,7 @@ import { mayPing } from './discord-nba.js';
 import { markForDayClear } from './discord-purge.js';
 import { etParts } from './potd.js';
 import { priceTogether } from './tennis-leans.js';
+import { combinedSlipLink } from '../../docs/book-links.js';
 import { TENNIS_CARD_KEY, tennisPicksKey, gradePlay } from './tennis-picks.js';
 import { TENNIS_LOWER_KEY, getTennisLower } from './tennis-lower.js';
 import { suggestedUnits } from '../../docs/trends.js';
@@ -572,6 +573,28 @@ export async function runPregame(env, now = Date.now(), { deps = {} } = {}) {
 }
 
 /** For /discord/status: whether the channel and the results channel are set, and what went out last; never an address. */
+/**
+ * The favourites parlays for the Tennis tab (2026-11-30, the owner: "I want them in the app too"): the ones the
+ * channel was sent, as they were sent, each with how its legs have gone, and their own count. What is shown is what
+ * was posted, so the site and the channel cannot differ. The slates still in play and the last few days' are kept
+ * in view; nothing of the channel itself is said.
+ */
+export async function favouritesBoard(env, now = Date.now()) {
+  const ledger = (await readJson(env, PREGAME_LEDGER_KEY)) ?? {};
+  const from = etParts(now - 2 * 864e5).date;
+  const parlays = [];
+  for (const date of (ledger.dates ?? []).filter((d) => d >= from).slice(0, 4)) {
+    const rec = await readJson(env, PREGAME_SLATE_KEY(date));
+    for (const c of rec?.calls ?? []) {
+      if (c.tag !== FAV_TAG) continue;
+      const legs = c.legs.map((l) => ({ name: l.side === 'b' ? l.match.b : l.match.a, opponent: l.side === 'b' ? l.match.a : l.match.b, event: l.match.event ?? null, start: l.match.commenceMs ?? null, american: l.american, result: l.result ?? null, link: linkOk(l.link) ? l.link : null }));
+      const link = legs.every((l) => l.link) ? combinedSlipLink('fanduel', legs.map((l) => l.link)) : null;
+      parlays.push({ date, postedAt: rec.postedAt ?? null, american: c.american, units: c.units, book: c.book ?? 'FanDuel', result: c.result ?? null, net: c.net ?? null, link: c.result ? null : link, legs });
+    }
+  }
+  return { parlays, tally: ledger.tally?.favourites ?? null };
+}
+
 export async function pregameStatus(env) {
   const cfg = pregameConfig(env);
   const ledger = (await readJson(env, PREGAME_LEDGER_KEY)) ?? {};
