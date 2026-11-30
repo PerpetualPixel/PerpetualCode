@@ -7732,6 +7732,13 @@ a.tennis-book:hover { background: rgba(255, 255, 255, 0.06); }
 #liveView a.tennis-book { color: var(--text); text-decoration: none; }
 .tennis-ways .tennis-books { margin: 0 0 6px; }
 .live-tennis-read .tennis-books { margin-top: 8px; }
+/* Every book on a live tennis call: stacked rows under the call, or a row of links where no book in the feed prices it. */
+.live-tennis-books { display: grid; gap: 6px; margin: 0 0 10px; min-width: 0; }
+.live-tennis-books .live-book.is-best { border-color: var(--success); }
+.live-tennis-books .live-book.is-best .live-book-price { color: var(--success); }
+.live-tennis-books .sc-why { justify-self: start; }
+.tennis-book.is-find { min-height: 40px; padding: 6px 11px 6px 7px; touch-action: manipulation; }
+.tennis-book.is-find .tennis-book-name { color: var(--text); }
 .tennis-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 .tennis-actions .tennis-why { margin-top: 0; }
 .tennis-suggest .pick-bet-type { color: var(--success); }
