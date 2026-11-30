@@ -61,6 +61,8 @@ export const MATCHUP = {
 /* ------------------------------------------------------------------ where a basket was taken */
 
 const AT_RIM = /layup|dunk|tip shot|alley oop|finger roll|putback/i;
+/** How far out from the basket the lane runs, in the play by play's feet. */
+export const LANE_DEPTH = 14;
 
 /** The zone of a shooting play from ESPN's play by play: 'paint', 'mid', 'three' or 'ft'; null for a play that is no shot. */
 export function zoneOfShot(play) {
@@ -68,10 +70,12 @@ export function zoneOfShot(play) {
   const kind = String(play?.type?.text ?? '');
   if (/free throw/i.test(kind)) return 'ft';
   if (Number(play.pointsAttempted) === 3 || Number(play.scoreValue) === 3) return 'three';
-  // The floor is fifty feet wide with the basket at 25; the lane is sixteen across and nineteen deep.
+  // The floor is fifty feet wide with the basket at 25, and a shot's depth is counted from the basket, not the baseline: the lane is
+  // sixteen across and runs about fourteen feet out from the rim. (Drawn nineteen deep, the plays counted 56 paint points in a game
+  // ESPN's own box score had at 50.)
   const x = Number(play?.coordinate?.x); const y = Number(play?.coordinate?.y);
   const placed = Number.isFinite(x) && Number.isFinite(y) && x >= 0 && x <= 50 && y >= -5 && y <= 94;
-  if (placed) return Math.abs(x - 25) <= 8 && y <= 19 ? 'paint' : 'mid';
+  if (placed) return Math.abs(x - 25) <= 8 && y <= LANE_DEPTH ? 'paint' : 'mid';
   return AT_RIM.test(kind) ? 'paint' : 'mid';
 }
 
