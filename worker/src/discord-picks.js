@@ -86,6 +86,13 @@ export function otherBooksLines(bet) {
   });
 }
 
+/** The reasons an edge pick went up, a bullet each; a parlay's are headed by the player. At most WHY_SHOWN a leg. */
+export const WHY_SHOWN = 5;
+export function whyLines(bet) {
+  const legs = (bet.legs ?? []).filter((l) => l.case?.length);
+  return legs.flatMap((l) => [...(legs.length > 1 || (bet.legs ?? []).length > 1 ? [`**${md(l.playerName ?? '')}**`] : []), ...l.case.slice(0, WHY_SHOWN).map((t) => `• ${md(String(t).slice(0, 300))}`)]);
+}
+
 /** The message a pick goes as: {payload, file, plain}, the shape deliver sends. */
 export function pickMessage(bet, { png = null, role = null } = {}) {
   const words = pickWords(bet);
@@ -96,7 +103,12 @@ export function pickMessage(bet, { png = null, role = null } = {}) {
   const buttons = [{ type: 2, style: 5, url: bookLink ?? SITE, label: `Add to slip · ${bet.book} ${fmt(bet.american)}`.slice(0, 80), emoji: { name: '🏆' } }, { type: 2, style: 5, url: SITE, label: "Pixel's Picks" }];
   const components = [{ type: 1, components: buttons }];
   const lines = otherBooksLines(bet);
-  const board = lines.length ? [{ color: GOLD_COLOR, title: 'Also on the board', description: lines.join('\n').slice(0, 3900) }] : [];
+  // An edge pick (worker/src/trend-picks.js PICK_EDGE_ROOM) says why, in the numbers it was found in: under the picture too, which carries none of it.
+  const why = whyLines(bet);
+  const board = [
+    ...(why.length ? [{ color: GOLD_COLOR, title: 'Why this one', description: why.join('\n').slice(0, 3900) }] : []),
+    ...(lines.length ? [{ color: GOLD_COLOR, title: 'Also on the board', description: lines.join('\n').slice(0, 3900) }] : []),
+  ];
   const written = {
     color: GOLD_COLOR, title: `🏆 PIXEL'S PICK · ${price}`.slice(0, 250), url: SITE,
     author: { name: `PERPETUAL PICKS · ${String(bet.leagues?.join(' + ') ?? bet.sportTitle ?? '').toUpperCase()}`.trim(), url: SITE, icon_url: LOGO },

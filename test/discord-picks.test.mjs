@@ -5,7 +5,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { picksConfig, picksOf, pickWords, otherBooksLines, pickMessage, hooked, outcomeOf, settleWords, syncPicksDiscord, picksStatus, botTokenOf, PICKS_LEDGER_KEY, POST_WINDOW_MS } from '../worker/src/discord-picks.js';
+import { picksConfig, picksOf, pickWords, otherBooksLines, pickMessage, whyLines, hooked, outcomeOf, settleWords, syncPicksDiscord, picksStatus, botTokenOf, PICKS_LEDGER_KEY, POST_WINDOW_MS } from '../worker/src/discord-picks.js';
 import { PURGE_CHANNELS, markForPurge, markForDayClear, purgeLiveCards } from '../worker/src/discord-purge.js';
 import { readFileSync } from 'node:fs';
 import { pickCardSvg, pickCardHeight, legWords, formWords, tierWords } from '../worker/src/pick-card.js';
@@ -100,6 +100,19 @@ test('the message: the role tagged, the gold card as the picture, the book\'s bu
   const p = pickMessage(parlay(), { png: PNG, role: ROLE });
   assert.equal(p.payload.components[0].components[0].url, 'https://sportsbook.draftkings.com/', 'a parlay\'s button opens the book');
   assert.doesNotMatch(JSON.stringify(m.payload), /workers\.dev|\{state\}/);
+});
+
+test('an edge pick says why under the picture: the reasons a bullet each, headed by the player on a parlay', () => {
+  const reasons = ['Averages 18.5 pts this season and the number asks for 15: 3.5 to spare.', 'Landed in 8 of the last 10 and 4 of the last 5.', "SAC give opposing guards 112% of their usual pts, the 2nd softest in the league (40 player games). That is in the over's favour."];
+  const edge = bet({ tier: 'edge', legs: [leg({ tier: 'edge', case: reasons })] });
+  assert.deepEqual(whyLines(edge), ['• Averages 18.5 pts this season and the number asks for 15: 3.5 to spare.', '• Landed in 8 of the last 10 and 4 of the last 5.', "• SAC give opposing guards 112% of their usual pts, the 2nd softest in the league \\(40 player games\\). That is in the over's favour."]);
+  const m = pickMessage(edge, { png: PNG, role: ROLE });
+  assert.deepEqual(m.payload.embeds.map((e) => e.title ?? 'picture'), ['picture', 'Why this one', 'Also on the board']);
+  assert.deepEqual(pickMessage(edge, { role: null }).payload.embeds.map((e) => e.title), ["🏆 PIXEL'S PICK · −140 at DraftKings", 'Why this one', 'Also on the board']);
+  const two = whyLines(parlay({ legs: [leg({ case: reasons.slice(0, 1) }), leg({ id: 'l2', playerName: 'Jayson Tatum', case: reasons.slice(1, 2) })] }));
+  assert.deepEqual(two, ['**Jalen Brunson**', `• ${reasons[0]}`, '**Jayson Tatum**', `• ${reasons[1]}`]);
+  assert.deepEqual(whyLines(bet()), [], 'a ticket with no case says nothing');
+  assert.equal(whyLines(bet({ legs: [leg({ case: Array(9).fill('x') })] })).length, 5);
 });
 
 test('the gold card: the pick, the price and the book, a line a leg with its form, the tier; sized to its legs', () => {
