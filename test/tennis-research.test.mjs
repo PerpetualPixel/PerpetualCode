@@ -454,3 +454,35 @@ test('a match below the tours has its score read from the results on file, turne
   assert.deepEqual([got.has('lower:7'), got.has('lower:6')], [false, false]);
   assert.equal((await lowerScores({ POTD_KV: env.POTD_KV }, [{ id: 'x', tour: 'atp', a: 'Uno Alfa', b: 'Dos Beta', start }])).size, 0, 'no database: nothing');
 });
+
+test('a walk back stopped mid-span at the day\'s reserve steps aside for the day\'s own results, and keeps its place', async () => {
+  const { RESEARCH_RESERVE, RESEARCH_STATE_KEY: STATE } = await import('../worker/src/tennis-research.js');
+  forgetResearchTables();
+  const env = makeEnv();
+  // Every week back runs to three pages, so the reserve is reached with a span part read.
+  const row = (job, n) => sent(`${job.tour}${job.to}${n}`, job.to, [1, 'Uno Alfa'], [2, 'Dos Beta'], '6-4 6-4');
+  const src = source({ pages: (job) => (job.kind === 'fixtures' ? [[]] : job.kind === 'back' ? [[row(job, 1)], [row(job, 2)], [row(job, 3)]] : [[row(job, 0)]]) });
+  const tick = (ms) => runResearchTick(env, NOW + ms, { deps: { fetchPage: src.fetchPage, noRest: true } });
+  let last = null;
+  for (let i = 0; i < 40; i++) last = await tick(i * 60e3);
+  assert.equal(src.calls.length, RESEARCH_DAILY - RESEARCH_RESERVE);
+  assert.match(last.reason, /kept for today's results and fixtures/);
+  const stopped = JSON.parse(await env.POTD_KV.get(STATE)).job;
+  assert.deepEqual([stopped.kind, stopped.page > 1], ['back', true], 'stopped part way through a week');
+  // Eight hours on: the day's results are read, both tours, ahead of the span that was in hand.
+  const a = await tick(8.5 * 3600e3); const b = await tick(8.5 * 3600e3 + 60e3);
+  assert.deepEqual([a.kind, a.tour, b.kind, b.tour], ['fresh', 'atp', 'fresh', 'wta']);
+  // By then tomorrow's fixtures are open too: they are read, and then the span, still where it was, waits again for tomorrow's calls.
+  let after = null; const between = [];
+  for (let i = 2; i < 8; i++) { after = await tick(8.5 * 3600e3 + i * 60e3); if (after.skipped) break; between.push(after.kind); }
+  assert.ok(between.every((k) => k === 'fixtures'), between.join(','));
+  assert.match(after.reason, /kept for today/);
+  const st = JSON.parse(await env.POTD_KV.get(STATE));
+  assert.deepEqual([st.job, st.paused?.kind, st.paused?.page, st.paused?.from], [null, 'back', stopped.page, stopped.from]);
+  // The next day it is taken up at the page it had reached, not from the first.
+  const calls = src.calls.length;
+  let next = null;
+  for (let i = 0; i < 8 && !(next?.kind === 'back'); i++) next = await tick(24 * 3600e3 + i * 60e3);
+  assert.deepEqual([next.kind, next.from, next.page], ['back', stopped.from, stopped.page]);
+  assert.ok(src.calls.length > calls);
+});

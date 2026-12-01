@@ -559,7 +559,13 @@ export async function runResearchTick(env, now = Date.now(), { deps = {} } = {})
   if (state.retryAt > now) return rest(Math.min(state.retryAt, now + 10 * 60e3), 'waiting after a failed read');
   const day = etDay(now);
   const calls = state.day === day ? state.calls ?? 0 : 0;
-  const job = state.job ?? nextJob(state, now, days);
+  // A walk back left mid-span keeps its place, but never ahead of the day's own results and fixtures. Held in `state.job`, a span stopped
+  // on its third page at the day's reserve stood in front of them until midnight Eastern (2026-11-30: the day's results unread for twenty-two
+  // hours, so a ticket's straight-sets legs had no score to be graded from). It steps aside (`paused`) and is taken up again after them.
+  const due = nextJob(state, now, days);
+  if (state.job?.kind === 'back' && due && due.kind !== 'back') { state.paused = state.job; state.job = null; }
+  else if (!state.job && state.paused && (!due || due.kind === 'back')) { state.job = state.paused; state.paused = null; }
+  const job = state.job ?? due;
   if (!job) return rest(now + 10 * 60e3, 'everything is on file');
   if (calls >= daily) return rest(now + 10 * 60e3, 'the day\'s calls are spent');
   // The walk back stops short of the day's last calls: those are for the day's own results and fixtures (RESEARCH_RESERVE).
