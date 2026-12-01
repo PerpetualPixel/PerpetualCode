@@ -817,7 +817,9 @@ test('the edge test: the season average clear of the number, the recent games la
   assert.equal(edgeRoom(edgeRow('a', { rate: 0.6 })), null);
   assert.equal(edgeRoom(edgeRow('a', { h2h: period(0.5, 4) })), null, 'this opponent has been a problem');
   assert.equal(edgeRoom(edgeRow('a', { sportKey: 'icehockey_nhl' })), null, 'no matchup record is kept for the NHL');
-  assert.equal(edgeRoom(edgeRow('a', { side: 'under', point: 14.5 })).spare, 2, 'an under: the average under the number');
+  assert.equal(edgeRoom(edgeRow('a', { side: 'under', point: 14.5 })), null, 'overs only');
+  assert.equal(edgeRoom(edgeRow('a', { statKey: 'steals' })), null, 'a stat no defence is read against');
+  assert.ok(edgeRoom(edgeRow('a', { statKey: 'ra' })));
   assert.equal(qualifyingRows([edgeRow('a', { american: -400 })], day, NOW, { edge: true }).length, 0, 'no ticket can use -400');
   assert.equal(qualifyingRows([edgeRow('a', { rate: 0.7, american: -210 })], day, NOW, { edge: true }).length, 0, '14 of 20 does not beat -210');
   assert.equal(qualifyingRows([edgeRow('a', { american: -210 })], day, NOW, { edge: true }).length, 1, '16 of 20 does');
@@ -896,6 +898,16 @@ test('the day: an edge ticket stands beside the others, its own, with its reason
   const plain = JSON.parse(none.store.get('trendpicks:2026-10-27'));
   assert.deepEqual(plain.bets.map((b) => b.tier), ['perfect']);
   assert.deepEqual([plain.edge.withEdge, plain.edge.posted], [0, false]);
+  // A bench role, or minutes just cut, is no edge line; neither is one with a teammate back. None costs a research call.
+  for (const [what, over] of [['bench', { edgeMinutes: async () => Array(12).fill(19) }], ['cut', { edgeMinutes: async () => [20, 21, 19, ...Array(9).fill(33)] }], ['back', { lineup: async () => [SOFT, { key: 'back:Miles Bridges', tone: 'bad', title: 'Miles Bridges is back', text: 'He missed 4.' }] }]]) {
+    const kv = makeKvStore(); const calls = [];
+    await runTrendPicksDaily(kv.env, ctx, NOW, { deps: { ...deps, ...over, rowsFor: async () => [edgeRow('a')], minutes: async (r) => { calls.push(r.playerName); return Array(20).fill(32); } }, enabled: ['basketball_nba'] });
+    const day = JSON.parse(kv.store.get('trendpicks:2026-10-27'));
+    assert.deepEqual([what, day.bets.length, day.edge.withEdge, calls.length], [what, 0, 0, 0]);
+  }
+  const starter = makeKvStore();
+  await runTrendPicksDaily(starter.env, ctx, NOW, { deps: { ...deps, edgeMinutes: async () => Array(12).fill(33), rowsFor: async () => [edgeRow('a')] }, enabled: ['basketball_nba'] });
+  assert.deepEqual(JSON.parse(starter.store.get('trendpicks:2026-10-27')).bets.map((b) => b.tier), ['edge']);
   // A tough matchup takes the line off whatever else it has.
   const tough = makeKvStore();
   await runTrendPicksDaily(tough.env, ctx, NOW, { deps: { ...deps, lineup: async () => [SOFT, TOUGH] }, enabled: ['basketball_nba'] });
