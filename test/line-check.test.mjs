@@ -91,6 +91,8 @@ test('a teammate still missing is "may be back" unless the report has him out; a
   assert.match(due[0].text, /missed the team's last 4 games and is not listed as out\. 4 of this player's last 8 came without him/);
   const out = await run([0, 1, 2, 3], { players: { 2: { name: 'Brandon Ingram', team: 'NO', status: 'Out' } } });
   assert.deepEqual([out[0].tone, out[0].title], ['info', 'Brandon Ingram is out']);
+  // What the player did in the games the teammate missed rides on the flag: the edge pick reads it (worker/src/trend-picks.js edgeCase).
+  assert.deepEqual([out[0].name, out[0].without, out[0].withoutAvg], ['Brandon Ingram', 4, 24]);
   assert.deepEqual(await run([]), [], 'everyone has played: nothing to say');
   assert.deepEqual(await run([3]), [], 'one missed game is not a run');
   // The role player missing games is no change to a 24-point scorer's line.

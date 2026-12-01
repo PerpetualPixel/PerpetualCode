@@ -10154,8 +10154,14 @@ const betTypeLabel = (bet) => `${bet.play ? bet.play.replace(/^PrizePicks /, '')
  * How a ticket qualified, when it is not the perfect test (worker/src/trend-picks.js): on current form (every game this
  * season, most of the last 20: PICK_FORM_MIN_GAMES), or from the wider look (strong, not perfect: PICK_STRONG_RATE).
  */
+/** The edge tickets' own record, once one has settled: ", 3-1 so far (+1.42 units)". */
+function edgeRecordText() {
+  const r = trendPicksState.data?.byTier?.edge;
+  return r && (r.wins || r.losses) ? `, ${r.wins}-${r.losses} so far (${signedUnits(r.units)} units)` : '';
+}
 const betTierNote = (bet) => (bet.tier === 'form'
   ? `<p class="pick-note pick-tier"><strong>Current form.</strong> A leg here has landed in every game this season and in most of the last 20, where the perfect test asks for all 20. The misses are from before this season. Tracked like any ticket.</p>`
+  : bet.tier === 'edge' ? `<p class="pick-note pick-tier"><strong>Matchup edge.</strong> The number sits under what the player averages this season, he has been landing it, and something about tonight is behind it: a soft matchup, a teammate out, or a clean record against this opponent. The reasons are under each leg. Tracked like any ticket${edgeRecordText()}.</p>`
   : bet.tier === 'strong' ? `<p class="pick-note pick-tier"><strong>Strong, not perfect.</strong> No perfect line made a ticket today, so this is the best of the strong ones: each leg has landed in 90% or more of the last 20 and of the last 10, at a price that rate beats. Tracked like any ticket.</p>` : '');
 
 function betResultBadge(bet) {
@@ -10185,6 +10191,7 @@ function renderPickLeg(leg, bet) {
         <p class="trend-player">${esc(leg.playerName)}${leg.team ? `<small>${esc(leg.team)}</small>` : ''}</p>
         <p class="trend-line">${esc(lineText(leg))}</p>
         ${leg.form ? `<p class="row-sub pick-form">This season ${esc(String(leg.form.hits))} of ${esc(String(leg.form.games))}${leg.form.low != null ? ` · ${leg.side === 'under' ? 'most' : 'fewest'} in a game ${esc(String(leg.form.low))}` : ''}${leg.periods?.l20?.games ? ` · last 20: ${esc(String(leg.periods.l20.hits))} of ${esc(String(leg.periods.l20.games))}` : ''}</p>` : ''}
+        ${leg.edge ? `<p class="row-sub pick-form">${esc(String(leg.edge.avg))} a game this season · the number asks for ${esc(String(leg.edge.need))}${leg.side === 'under' ? ' or fewer' : ''}</p>` : ''}
         ${injuryTag(leg.injury)}
       </div>
       ${bet.type === 'parlay' && !leg.link ? `<span class="pick-leg-price">${esc(formatAmerican(leg.american))}</span>` : pricePill(bet.bookId, bet.book, leg.american, leg.link)}
@@ -10212,6 +10219,8 @@ function legWhyLines(leg) {
   const p = leg.periods ?? {}; const out = [];
   const under = leg.side === 'under';
   const stat = String(leg.statLabel ?? 'the stat').toLowerCase();
+  // An edge leg leads with the case it went up on (worker/src/trend-picks.js edgeCase): the average against the number, the run, and what is behind it tonight.
+  for (const reason of leg.case ?? []) out.push(String(reason).replace(/\.$/, ''));
   if (p.l20?.games) out.push(`Hit in ${p.l20.hits} of the last ${p.l20.games}${p.l10?.games ? `, ${p.l10.hits} of the last ${p.l10.games}` : ''}${p.l5?.games ? ` and ${p.l5.hits} of the last ${p.l5.games}` : ''}`);
   const values = (leg.series ?? []).map((g) => g.value).filter(Number.isFinite);
   if (Number.isFinite(p.l20?.avg) && Number.isFinite(leg.point)) {

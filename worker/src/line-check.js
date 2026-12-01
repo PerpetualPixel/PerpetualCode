@@ -83,7 +83,10 @@ export function teammateChanges(row, team, report, { gamesOf = (p) => statGames(
     const isOut = OUT.test(status);
     const without = myDays.filter((d) => !played.has(d)).length;
     const one = Math.round(avg * 10) / 10;
-    if (isOut) { out.push({ name: p.name, kind: 'out', status, avg: one, without, of: myDays.length }); continue; }
+    // What he did in the games the teammate missed: a role that grows without him shows there, and so does one that does not.
+    const gone = mine.slice(0, 10).filter((x) => !played.has(day(x.date)));
+    const withoutAvg = gone.length ? Math.round((gone.reduce((s, x) => s + x.value, 0) / gone.length) * 10) / 10 : null;
+    if (isOut) { out.push({ name: p.name, kind: 'out', status, avg: one, without, withoutAvg, of: myDays.length }); continue; }
     const playedLast = played.has(teamDays[0]);
     const earlier = teamDays.slice(1);
     const missedEarlier = earlier.filter((d) => !played.has(d)).length;
@@ -104,7 +107,7 @@ export function teammateFlags(row, team, report, opts = {}) {
   for (const t of teammateChanges(row, team, report, opts)) {
     if (t.kind === 'back') flags.push({ key: `back:${t.name}`, tone: over ? 'bad' : 'info', title: `${t.name} is back`, text: `He missed ${t.missed} of the team's ${t.of} games before the last one and averages ${t.avg} ${stat}. ${t.without} of this player's last ${t.sample} came without him, so the record ${over ? 'flatters the role he has tonight' : 'was set with more of the ball than he gets tonight'}.` });
     else if (t.kind === 'due') flags.push({ key: `due:${t.name}`, tone: over ? 'warn' : 'info', title: `${t.name} may be back`, text: `He has missed the team's last ${t.missed} game${t.missed === 1 ? '' : 's'} and is ${t.status ? `listed ${t.status.toLowerCase()}` : 'not listed as out'}. ${t.without} of this player's last ${t.sample} came without him. Check the lineup: if he plays, the role shrinks.` });
-    else flags.push({ key: `out:${t.name}`, tone: 'info', title: `${t.name} is out`, text: `Listed ${t.status.toLowerCase()}, and averages ${t.avg} ${stat}. The usage shifts${t.without < t.of / 2 ? `: only ${t.without} of this player's last ${t.of} came without him` : ''}. It can lift an over as easily as it changes the role.` });
+    else flags.push({ key: `out:${t.name}`, tone: 'info', title: `${t.name} is out`, name: t.name, without: t.without, withoutAvg: t.withoutAvg, text: `Listed ${t.status.toLowerCase()}, and averages ${t.avg} ${stat}. The usage shifts${t.without < t.of / 2 ? `: only ${t.without} of this player's last ${t.of} came without him` : ''}. It can lift an over as easily as it changes the role.` });
   }
   return flags;
 }
