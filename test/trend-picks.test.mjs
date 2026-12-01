@@ -841,7 +841,7 @@ test('the case: the average and the run are the ground, and a soft matchup, a te
     'Averages 12 pts this season and the number asks for 10: 2 to spare.',
     'Landed in 8 of the last 10 and 4 of the last 5.',
     SOFT.text,
-    'LaMelo Ball is out. In the 3 of the last ten played without LaMelo Ball: 21.3 pts a game.',
+    'LaMelo Ball is out. In 3 recent games without LaMelo Ball: 21.3 pts a game.',
     'Landed in all 3 against ORL, 12 a game.',
     'ESPN gives the favourite 58%: a game expected to stay close, so a full night of minutes.',
   ]);
@@ -849,6 +849,9 @@ test('the case: the average and the run are the ground, and a soft matchup, a te
   assert.equal(edgeCase(bare.best, []).edges, 0, 'a hit rate and no more');
   assert.equal(edgeCase(bare.best, [out(1, 30)]).edges, 0, 'one game without him is not a record');
   assert.equal(edgeCase(bare.best, [out(4, 8)]).edges, 0, 'the games without him did not clear the number');
+  assert.equal(edgeCase(bare.best, [out(10, 14)]).edges, 0, 'out for all of the last ten: the average already has it');
+  assert.equal(edgeCase(bare.best, [out(5, 14)]).edges, 1);
+  assert.equal(edgeCase(bare.best, [], { top: 69 }).reasons.some((r) => r.key === 'minutes'), false, 'a 69% favourite is not a close game');
   assert.equal(edgeCase(bare.best, [TOUGH, SOFT]).tough, true);
   assert.equal(edgeCase(bare.best, [], { top: 76 }).reasons.some((r) => r.key === 'minutes'), false, 'a lopsided game is no reason');
 });

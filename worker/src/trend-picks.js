@@ -211,6 +211,10 @@ export const EDGE_PARLAY = [-180, 100];
 export const PICK_EDGE_SCREEN = 16;
 export const PICK_EDGE_RESEARCHED = 3;
 export const PICK_EDGE_TRIES = 6;
+/** A teammate out is an edge while he has missed this many of the player's last ten at most; past it the record already has it. */
+export const PICK_EDGE_ROLE_GAMES = 5;
+/** A favourite under this win projection is a game expected to stay close (a 69% favourite is not). */
+export const PICK_EDGE_CLOSE = 65;
 /** Minutes a game over the last ten from which an NBA player is in a real role, not a bench one. */
 export const PICK_EDGE_MINUTES = 24;
 const round1 = (x) => Math.round(x * 10) / 10;
@@ -258,11 +262,13 @@ export function edgeCase(row, lineup = [], { top = null } = {}) {
   const matchups = (lineup ?? []).filter((f) => String(f.key).startsWith('matchup:'));
   for (const f of matchups.filter((x) => x.tone === 'info')) { reasons.push({ key: 'matchup', text: f.text }); edges += 1; }
   // A teammate out counts when the games without him say the number still lands: at least two of them, their average clear of it.
-  const out = (lineup ?? []).filter((f) => String(f.key).startsWith('out:') && f.without >= 2 && Number.isFinite(f.withoutAvg) && (under ? f.withoutAvg <= e.need : f.withoutAvg >= e.need))
+  // And when it is news: a teammate who has missed most of the last ten is already in the average and the run (the first edge
+  // ticket, 2026-12-01, counted one who had missed all ten, as "in the 10 of the last ten played without" him).
+  const out = (lineup ?? []).filter((f) => String(f.key).startsWith('out:') && f.without >= 2 && f.without <= PICK_EDGE_ROLE_GAMES && Number.isFinite(f.withoutAvg) && (under ? f.withoutAvg <= e.need : f.withoutAvg >= e.need))
     .sort((a, b) => (under ? a.withoutAvg - b.withoutAvg : b.withoutAvg - a.withoutAvg))[0];
-  if (out) { reasons.push({ key: 'role', text: `${out.name} is out. In the ${out.without} of the last ten played without ${out.name}: ${out.withoutAvg} ${stat} a game.` }); edges += 1; }
+  if (out) { reasons.push({ key: 'role', text: `${out.name} is out. In ${out.without} recent games without ${out.name}: ${out.withoutAvg} ${stat} a game.` }); edges += 1; }
   if (p.h2h?.games >= 2 && p.h2h.rate === 1) { reasons.push({ key: 'h2h', text: `Landed in all ${p.h2h.games} against ${row.opponent ?? 'this opponent'}${Number.isFinite(p.h2h.avg) ? `, ${round1(p.h2h.avg)} a game` : ''}.` }); edges += 1; }
-  if (Number.isFinite(top) && top > 0 && top < PICK_NOTE_PROJECTION) reasons.push({ key: 'minutes', text: `ESPN gives the favourite ${Math.round(top)}%: a game expected to stay close, so a full night of minutes.` });
+  if (Number.isFinite(top) && top > 0 && top < PICK_EDGE_CLOSE) reasons.push({ key: 'minutes', text: `ESPN gives the favourite ${Math.round(top)}%: a game expected to stay close, so a full night of minutes.` });
   return { reasons, edges, tough: matchups.some((f) => f.tone === 'warn') };
 }
 
