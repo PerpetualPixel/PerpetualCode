@@ -24,6 +24,7 @@ import { fetchBasketballGamelog, basketballStatRows } from './basketball-props.j
 import { fetchNflGamelog, gamelogStatIndex, nflStatRows } from './football-props.js';
 import { bundlePlayer, loadBundleTeams, loadInjuries, injuryFor, loadRoles, roleFor } from './espn-bundle.js';
 import { lineupFlags } from './line-check.js';
+import { DEFENCE_STATS } from './matchup.js';
 import { lineFlags, lineVerdict, looksTooGood } from '../../docs/line-check.js';
 import { boxKey, boxLegKey } from './box-grading.js';
 import { seasonColumnRows } from '../../docs/prop-legs.js';
@@ -187,7 +188,14 @@ export function formEdge(l20, form, american) {
  * It is researched like any line, on the day's later look (wideLookOpen: the lineups are known by then), and makes
  * one ticket at most, its own, marked "edge": a straight inside EDGE_STRAIGHT, or two such lines paired when each is
  * priced past it (EDGE_PARLAY). The reasons go on the card and the post in the numbers they were found in. The NBA and
- * the NFL only: the matchup records are kept for those two. Not read: a book's double-double market and a team's
+ * the NFL only: the matchup records are kept for those two.
+ *
+ * The first live look (2026-12-01) had 57 lines stand the test and 20 with something behind them, and spent its three
+ * research calls on a rookie's 9.5 points, rebounds and assists with two teammates back, a reserve centre's 3.5
+ * rebounds with his minutes down, and an under on steals: none the kind of play the five were. So the test is an over
+ * on a stat a defence is read against (matchup.js DEFENCE_STATS: points, rebounds, assists, threes and their sums;
+ * yards and catches), for a player in a real role (PICK_EDGE_MINUTES a game over his last ten, his last three not
+ * down on it), and a line with a teammate back in the lineup is dropped before a research call is spent on it. Not read: a book's double-double market and a team's
  * moneyline (neither is a Trends row), and the tracking counts (potential assists, rebound chances) no free feed has.
  */
 export const PICK_EDGE_SPORTS = ['basketball_nba', 'americanfootball_nfl'];
@@ -203,6 +211,8 @@ export const EDGE_PARLAY = [-180, 100];
 export const PICK_EDGE_SCREEN = 16;
 export const PICK_EDGE_RESEARCHED = 3;
 export const PICK_EDGE_TRIES = 6;
+/** Minutes a game over the last ten from which an NBA player is in a real role, not a bench one. */
+export const PICK_EDGE_MINUTES = 24;
 const round1 = (x) => Math.round(x * 10) / 10;
 
 /**
@@ -212,10 +222,12 @@ const round1 = (x) => Math.round(x * 10) / 10;
  */
 export function edgeRoom(r, now = Date.now()) {
   if (!r || r.noLog || Number.isFinite(r.prob) || r.injury?.level === 'out' || !PICK_EDGE_SPORTS.includes(r.sportKey)) return null;
+  // An over on a stat a defence is read against: the five were, and a matchup says nothing of a steals under.
+  if (r.side === 'under' || !(r.statKey in (DEFENCE_STATS[r.sportKey] ?? {}))) return null;
   const p = r.periods ?? {}; const year = r.seasons?.[0]; const s = year ? p[`s${year}`] : null;
   const point = Number(r.point);
   if (!s || s.games < PICK_FORM_MIN_GAMES || !Number.isFinite(s.avg) || !Number.isFinite(point)) return null;
-  const under = r.side === 'under';
+  const under = false;
   const need = under ? underNeed(point) : overNeed(point);
   const spare = under ? need - s.avg : s.avg - need;
   const room = spare / Math.max(1, Math.abs(need));
@@ -519,18 +531,34 @@ async function edgeLook(rows, dateKey, now, env, ctx, { deps = {}, taken = new S
     if (!reports.has(row.sportKey)) reports.set(row.sportKey, deps.injuriesReport ? await deps.injuriesReport(row.sportKey) : await loadInjuries(env, row.sportKey).catch(() => ({ players: {} })));
     return reports.get(row.sportKey) ?? { players: {} };
   };
+  // His minutes, newest first, from his team's stored record: a bench role or a role just cut is no edge line. Unknown is let through to the research.
+  const minutesIn = async (row) => {
+    if (deps.edgeMinutes) return deps.edgeMinutes(row);
+    if (row.sportKey !== 'basketball_nba' || !row.athleteId) return [];
+    const team = await teamOf(row).catch(() => null);
+    const me = (team?.players ?? []).find((p) => String(p.id) === String(row.athleteId));
+    return me?.log ? basketballStatRows(me.log, 'minutes', { allSeasons: false }).map((x) => x.value) : [];
+  };
+  const mean = (list) => list.reduce((s, v) => s + v, 0) / list.length;
+  const roles = new Map();
   const screened = new Set(); const cases = [];
   for (const g of groups) {
     const who = fold(g.playerName);
     if (!screened.has(who) && screened.size >= PICK_EDGE_SCREEN) continue;
+    if (!roles.has(who)) {
+      const mins = (await minutesIn(g.best)).filter(Number.isFinite);
+      roles.set(who, mins.length < 5 || (mean(mins.slice(0, 10)) >= PICK_EDGE_MINUTES && mean(mins.slice(0, 3)) >= mean(mins.slice(0, 10)) * PICK_MIN_MINUTES_RATIO));
+    }
+    if (!roles.get(who)) continue;
     screened.add(who);
     // The game's projection is read by the research, once, for the ones that get that far.
     const lineup = deps.lineup ? await deps.lineup(g.best) : await lineupFlags(env, g.best, ctx, { deps: { team: teamOf, report: reportOf, context: async () => null } }).catch(() => []);
     const found = edgeCase(g.best, lineup);
-    if (found.tough || !found.edges) continue;
+    // A teammate back in the lineup is a reason to stay off (the research passes on it): not worth a research call.
+    if (found.tough || !found.edges || lineup.some((f) => f.tone === 'bad')) continue;
     cases.push({ g, lineup, edges: found.edges });
   }
-  cases.sort((a, b) => (b.edges - a.edges) || (b.g.best.edge.room - a.g.best.edge.room));
+  cases.sort((a, b) => (b.edges - a.edges) || (b.g.best.periods.l10.rate - a.g.best.periods.l10.rate) || (b.g.best.edge.room - a.g.best.edge.room));
   const ok = []; const passed = []; let researched = 0;
   for (const { g, lineup } of cases) {
     const who = fold(g.playerName);
