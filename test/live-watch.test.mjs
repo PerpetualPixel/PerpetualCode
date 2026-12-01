@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { dayKey, todaySlate, slateLeft, pickGames } from '../scripts/live-watch.mjs';
+import { dayKey, todaySlate, slateLeft, pickGames, boardDays } from '../scripts/live-watch.mjs';
 
 const ev = (id, name, date, state) => ({ id, name, date, competitions: [{ status: { type: { state } }, competitors: [{ team: { abbreviation: name.slice(0, 3).toUpperCase() } }] }] });
 // The NFL scoreboard on a Thursday afternoon: the whole week, Thursday night's game among them (2026-11-05, 22:12Z).
@@ -35,4 +35,16 @@ test('pickGames --all takes today\'s games in play or inside the lead, never Sun
   const inPlay = { events: [ev('g', 'Miami Heat at Golden State Warriors', '2026-11-06T03:00Z', 'in'), ev('tnf', 'Jacksonville Jaguars at Baltimore Ravens', '2026-11-06T01:15Z', 'post'), ...week.events.slice(1)] };
   assert.deepEqual(pickGames(inPlay, { all: true, now: Date.parse('2026-11-06T04:00Z'), leadMs: 45 * 60e3 }).map((e) => e.id), ['g']);
   assert.deepEqual(pickGames(week, { team: 'JAC', now: t }).map((e) => e.id), ['tnf'], 'a team watch is by abbreviation, any day');
+});
+
+test('the scoreboard is asked for by its Eastern date, and before 5 AM for the night before as well', () => {
+  // 8:03 AM ET on the 30th: the day's own board, never the undated one that still shows the 29th.
+  assert.deepEqual(boardDays(Date.parse('2026-11-30T13:03:00Z')), ['20261130']);
+  // 9 PM ET is still the 30th though it is December in UTC.
+  assert.deepEqual(boardDays(Date.parse('2026-12-01T02:00:00Z')), ['20261130']);
+  // 12:30 AM ET: a late tip from the night before may still be in play.
+  assert.deepEqual(boardDays(Date.parse('2026-12-01T05:30:00Z')), ['20261130', '20261201']);
+  assert.deepEqual(boardDays(Date.parse('2026-12-01T10:00:00Z')), ['20261201']);
+  // Daylight time.
+  assert.deepEqual(boardDays(Date.parse('2026-07-04T03:30:00Z')), ['20260703']);
 });

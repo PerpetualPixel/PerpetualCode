@@ -46,11 +46,27 @@ async function getJson(url) {
 }
 async function scoreboard() {
   if (fixture) { const fs = await import('node:fs'); return JSON.parse(fs.readFileSync(fixture, 'utf8')); }
-  return getJson(`${SITE}/scoreboard`);
+  // The day's own board, asked for by its Eastern date. The undated scoreboard stays on the night before well into the morning: on
+  // 2026-11-30 the 8 AM run read it, found every game final, called the day empty and stopped, and the evening's first three NBA games
+  // went unwatched until a later firing came at 11 PM.
+  const boards = (await Promise.all(boardDays(Date.now()).map((d) => getJson(`${SITE}/scoreboard?dates=${d}`)))).filter(Boolean);
+  if (!boards.length) return null;
+  const seen = new Set(); const events = [];
+  for (const b of boards) for (const e of b.events ?? []) if (!seen.has(e.id)) { seen.add(e.id); events.push(e); }
+  return { ...boards.at(-1), events };
 }
 
 /** The calendar day of a moment in the Eastern time zone ("2026-11-05"): the day a slate belongs to. */
 export const dayKey = (ms, tz = 'America/New_York') => new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(ms));
+/**
+ * The scoreboard days to read at a moment, as ESPN writes them ("20261130"): the Eastern day, and before 5 AM the
+ * day before it too, whose late games may still be in play.
+ */
+export function boardDays(now = Date.now(), tz = 'America/New_York') {
+  const ymd = (ms) => dayKey(ms, tz).replace(/-/g, '');
+  const hour = Number(new Intl.DateTimeFormat('en-US', { timeZone: tz, hour: 'numeric', hour12: false }).format(new Date(now))) % 24;
+  return hour < 5 ? [ymd(now - 864e5), ymd(now)] : [ymd(now)];
+}
 /** The state of a scoreboard event: pre, in or post. */
 const stateOf = (e) => e.competitions?.[0]?.status?.type?.state ?? e.status?.type?.state ?? 'pre';
 /**
