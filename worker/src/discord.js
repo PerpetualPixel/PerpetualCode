@@ -360,7 +360,7 @@ export function cardLine(play, { role = null } = {}) {
     // A lean says it is one first. It carries its recommended units while it is open and no result in units: it is not on the record.
     if (play.status === 'void') return `⚪ **LEAN VOID** · ${take}`;
     if (play.status === 'graded') return `${play.result === 'win' ? '✅ **LEAN WON**' : '❌ **LEAN LOST**'} · ${take}${play.actual ? ` · final ${md(play.actual)}` : ''}${play.tally && Number.isFinite(play.profit) ? ` · ${signedUnits(play.profit)}` : ''}`;
-    return `💡 **LEAN · ${take}**${at} · ${unitsOf(play.units)}`;
+    return `${role ? `<@&${role}> ` : ''}💡 **LEAN · ${take}**${at} · ${unitsOf(play.units)}`;
   }
   if (play.status === 'void') return `⚪ **VOID** · ${take} · stake returned`;
   if (play.status === 'graded') return `${play.result === 'win' ? '✅ **WON**' : '❌ **LOST**'} · ${take}${play.actual ? ` · final ${md(play.actual)}` : ''}${Number.isFinite(play.profit) ? ` · ${signedUnits(play.profit)}` : ''}`;
@@ -593,7 +593,8 @@ export async function syncLiveDiscord(env, now = Date.now(), { deps = {} } = {})
   const recordFor = async (p) => { records ??= deps.records ? await deps.records() : await liveRecords(env, now).catch(() => ({})); return records?.[KIND[p.market].record] ?? null; };
 
   // The leans go to their own channel, when there is one: posted as they open and left as posted when they settle, like a
-  // play, with nobody pinged and no record under them. A settled lean's result goes to the results channel too, said
+  // play, with no record under them. They tag the members' role as they open, as a play does (2026-12-02, the owner, of
+  // the leans channel: "these need to be @ members roles"); a result never does. A settled lean's result goes to the results channel too, said
   // as a lean (2026-11-25, the owner, of a lean that lost: "the lean wasn't posted to the results channel").
   // The Challenger and ITF leans beside them (worker/src/tennis-lower-live.js), read only when there is a channel for them. Their tally rides on each card.
   const lowerState = cfg.leans ? (deps.lower ? await deps.lower() : await readLowerLive(env).catch(() => null)) : null;
@@ -604,7 +605,7 @@ export async function syncLiveDiscord(env, now = Date.now(), { deps = {} } = {})
   for (const p of [...tracked, ...leans]) {
     const lean = Boolean(p.lean);
     const hook = lean ? cfg.leans : cfg.live;
-    const mine = async (more = {}) => dress(p, { record: await recordOf(p), ...(lean ? { role: null } : {}), ...more });
+    const mine = async (more = {}) => dress(p, { record: await recordOf(p), ...more });
     const entry = ledger.plays[p.id];
     const settled = p.status === 'graded' || p.status === 'void';
     if (!entry) {
@@ -677,7 +678,7 @@ export async function syncLiveDiscord(env, now = Date.now(), { deps = {} } = {})
     if (p.status === 'graded' || p.status === 'void') continue;
     relinked++;
     const lean = Boolean(p.lean);
-    const r = await send(lean ? cfg.leans : cfg.live, await dress(p, { record: await recordOf(p), ...(lean ? { role: null } : {}) }), { messageId: entry.messageId });
+    const r = await send(lean ? cfg.leans : cfg.live, await dress(p, { record: await recordOf(p) }), { messageId: entry.messageId });
     const tries = (entry.lvTries ?? 0) + 1;
     if (r.ok || r.status === 404 || tries >= 3) ledger.plays[p.id] = { ...entry, lv: LINK_VERSION };
     else { ledger.plays[p.id] = { ...entry, lvTries: tries }; fail('relink', r); }

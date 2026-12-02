@@ -444,7 +444,9 @@ test('a lean\'s card says Lean in its tag in every state, is violet while open, 
   assert.doesNotMatch(won, /0\.20u|RESULT/, 'a lean shows no result in units: it is not on the record');
   assert.deepEqual([cardSvg(leanOf({ status: 'graded', result: 'loss', actual: '6-0 3-6 2-6' })), cardSvg(leanOf({ status: 'void', actual: '6-0 1-0: a retirement' }))].map((s) => texts(s)[0]), ['LEAN • LOST', 'LEAN • VOID']);
   // The line above the card and the written card say the same.
-  assert.equal(cardLine(leanOf(), { role: ROLE }), '💡 **LEAN · Veronika Erjavec to win the match** · −245 or better · 0.5u', 'the recommended units, and nobody is pinged for a lean');
+  assert.equal(cardLine(leanOf(), { role: ROLE }), `<@&${ROLE}> 💡 **LEAN · Veronika Erjavec to win the match** · −245 or better · 0.5u`, 'the recommended units, and the members\' role tagged as it opens (2026-12-02, the owner: "these need to be @ members roles")');
+  assert.equal(cardLine(leanOf()), '💡 **LEAN · Veronika Erjavec to win the match** · −245 or better · 0.5u', 'no role set: no tag');
+  assert.equal(cardLine(leanOf({ status: 'graded', result: 'win', actual: '6-0 6-3' }), { role: ROLE }), '✅ **LEAN WON** · Veronika Erjavec to win the match · final 6-0 6-3', 'a result tags nobody');
   assert.equal(cardLine(leanOf({ status: 'graded', result: 'loss', profit: -0.5, actual: '6-0 3-6 2-6' })), '❌ **LEAN LOST** · Veronika Erjavec to win the match · final 6-0 3-6 2-6');
   const written = livePlayMessage(leanOf()).embeds[0];
   assert.deepEqual([written.author.name, written.title, written.color, written.image, written.footer.text], ['PERPETUAL PICKS · LIVE TENNIS LEAN', '💡 LEAN · Veronika Erjavec to win the match', 0x7c3aed, undefined, 'Lean · not a tracked play · not on the record · perpetualpicks.com']);
@@ -457,7 +459,7 @@ test('a lean\'s card says Lean in its tag in every state, is violet while open, 
   assert.doesNotMatch(page, /\+0\.20u|record<\/h2>/);
 });
 
-test('the leans go to their own channel: posted as they open and edited when they settle, nobody pinged, never mixed with the plays, and a settled lean\'s result goes to the results channel as a lean', async () => {
+test('the leans go to their own channel: posted as they open with the members\' role tagged, left as posted when they settle, never mixed with the plays, and a settled lean\'s result goes to the results channel as a lean', async () => {
   assert.equal(discordConfig({ DISCORD_LIVE_LEAN_WEBHOOK: LEANS }).leans, LEANS);
   assert.equal(discordConfig({ DISCORD_LIVE_LEAN_WEBHOOK: 'https://example.com/hook' }).leans, null);
   const { env, store } = makeEnv({ DISCORD_LIVE_WEBHOOK: HOOK, DISCORD_UPDATES_WEBHOOK: UPDATES, DISCORD_LIVE_LEAN_WEBHOOK: LEANS, DISCORD_LIVE_ROLE_ID: ROLE });
@@ -467,8 +469,8 @@ test('the leans go to their own channel: posted as they open and edited when the
   assert.deepEqual(out, { posted: 2, settled: 0, failed: 0 });
   assert.deepEqual(d.calls.map((c) => [c.method, c.url.split('?')[0]]), [['POST', HOOK], ['POST', LEANS]]);
   const lean = d.calls[1];
-  assert.equal(lean.body.content, '💡 **LEAN · Veronika Erjavec to win the match** · −245 or better · 0.5u');
-  assert.deepEqual(lean.body.allowed_mentions, { parse: [], roles: [] }, 'the role is for tracked plays');
+  assert.equal(lean.body.content, `<@&${ROLE}> 💡 **LEAN · Veronika Erjavec to win the match** · −245 or better · 0.5u`);
+  assert.deepEqual(lean.body.allowed_mentions, { parse: [], roles: [ROLE] }, 'a lean tags the members\' role as it opens, as a play does');
   assert.equal(lean.body.embeds[0].color, 0x7c3aed);
   assert.equal(lean.file.size, PNG.length);
   assert.deepEqual(lean.body.components.map((r) => r.components.map((b) => b.label)), [['More info']], 'no book has it, so the stats button alone');
