@@ -41,8 +41,21 @@
  * channel's ledger has no play of theirs still open, the day's roll-up is
  * posted then and recorded, so the morning's run finds it done. A day
  * with no watched game, or a slate that never reads as finished, still
- * goes at DIGEST_HOUR as before. Tennis has no slate to end and keeps the
- * morning.
+ * goes at DIGEST_HOUR as before.
+ *
+ * Tennis's daily goes out the same day too (2026-12-02, the owner: "I
+ * see NBA results posted after the last game. tennis however did not
+ * post its daily results. I know it will at 6 am or so but I want it the
+ * same day"). Tennis has no slate of watched games, so its day is read
+ * off its own records and the stored scoreboard (tennisDayOver): over
+ * when a play has settled since the last roll-up, none is still open,
+ * the last one settled TENNIS_QUIET_MS ago, no match is in play and none
+ * is left to start in what remains of the Eastern day (past midnight:
+ * within TENNIS_SOON_MS). The roll-up posted then closes the day there:
+ * the day record keeps the moment (`through`), and the next day's
+ * roll-up starts from it, so a play that settles overnight is in the
+ * next roll-up, never left out of both. A day that never reads as over
+ * still goes at DIGEST_HOUR.
  *
  * Each roll-up is a picture (2026-11-26, the owner: "quick, concise data
  * points ... to look like my aesthetic for my website ... a logo of
@@ -55,6 +68,7 @@ import { deliver, readJson, discordConfig, webhookOf } from './discord.js';
 import { mayPing, LEAGUES } from './discord-nba.js';
 import { readWatchIndex, liveWatchKey } from './live-probe.js';
 import { tennisLivePlaysKey, liveRecordOf } from './tennis-live-plays.js';
+import { TENNIS_LIVE_KEY } from './tennis-live.js';
 import { SPORTSBOOKS } from '../../docs/engine.js';
 import { resultsCardModel, weeklyCardModel } from './results-card.js';
 import { winsCollageModel } from './wins-collage.js';
@@ -97,6 +111,16 @@ export const SLATE_SOURCES = ['nba', 'nfl'];
 const GAME_MIN_MS = 2 * 3600e3;
 /** A game with no final on file this long after its start is taken as over (a watch that stopped early). */
 const GAME_OVER_MS = 6 * 3600e3;
+/** Tennis's day is not read as over until its last play settled this long ago. */
+export const TENNIS_QUIET_MS = 15 * 60e3;
+/** A tennis match due to start within this keeps the day open at any hour. */
+export const TENNIS_SOON_MS = 3600e3;
+/** A match still listed as not started this long after its time is not waited for. */
+const TENNIS_LATE_MS = 6 * 3600e3;
+/** A play still open this long after it was posted does not hold the day (its result is not coming soon). */
+const TENNIS_OPEN_MS = 12 * 3600e3;
+/** The stored scoreboard is read for the end of the day only this fresh (the live tick rewrites it every few minutes). */
+const BOARD_MAX_AGE_MS = 20 * 60e3;
 const RECORD_TTL = 35 * 86400;
 const SITE = 'https://perpetualpicks.com/app.html';
 const LOGO = 'https://perpetualpicks.com/assets/logo-icon-180.png';
@@ -297,9 +321,12 @@ export function weeklyDigestMessage(weekStartKey, days, { tag = null, label = 'T
 
 /* ---------- the sources ---------- */
 
-/** Each results channel: where its webhook is, where its plays are, how a play is written. */
+/**
+ * Each results channel: where its webhook is, where its plays are, how a play is written. `rolling`: a day posted
+ * at its end closes there, and the next day starts from that moment (dayStart) instead of at DIGEST_HOUR.
+ */
 export const SOURCES = {
-  tennis: { label: 'TENNIS', hook: (env) => discordConfig(env).updates, plays: tennisPlaysAround, line: resultLine },
+  tennis: { label: 'TENNIS', hook: (env) => discordConfig(env).updates, plays: tennisPlaysAround, line: resultLine, rolling: true },
   nba: { label: 'NBA', hook: (env) => webhookOf(env?.DISCORD_NBA_RESULTS_WEBHOOK), plays: (env, s, e, deps) => ledgerPlays(env, 'nba', deps), line: slipResultLine, recount: true },
   nfl: { label: 'NFL', hook: (env) => webhookOf(env?.DISCORD_NFL_RESULTS_WEBHOOK), plays: (env, s, e, deps) => ledgerPlays(env, 'nfl', deps), line: slipResultLine, recount: true },
 };
@@ -359,19 +386,31 @@ const writeJson = (env, key, value) => env.POTD_KV.put(key, JSON.stringify(value
  * roll-up alone: its window as it stands when the window is still open (said "so far", and nothing recorded, so
  * the morning's post still covers the whole day), the day as usual once it has closed.
  */
+/**
+ * Where a source's day starts: DIGEST_HOUR ET, or, for a rolling source whose day before was posted at its end,
+ * the moment that roll-up covered through.
+ */
+export async function dayStart(env, name, source, dateKey) {
+  const usual = etInstant(dateKey, DIGEST_HOUR);
+  if (!source?.rolling) return usual;
+  const before = await readJson(env, DIGEST_DAY_KEY(shiftDate(dateKey, -1), name));
+  return Number.isFinite(before?.through) && before.through < usual ? before.through : usual;
+}
+
 async function runSource(env, name, source, hook, now, clock, { fetcher, tag, deps, picture, day = null, early = false, again = false }) {
   const out = { daily: null, weekly: null };
   const win = day ? { playedDateKey: day, startMs: etInstant(day, DIGEST_HOUR), endMs: etInstant(shiftDate(day, 1), DIGEST_HOUR) } : digestWindow(clock.date);
   const { playedDateKey } = win;
   // `early` is the day's roll-up posted at the end of its slate, before its window closes: the whole day's, said and recorded as such.
   const soFar = Boolean(day) && now < win.endMs && !early;
-  const startMs = win.startMs; const endMs = now < win.endMs && (soFar || early) ? now : win.endMs;
+  const startMs = await dayStart(env, name, source, playedDateKey); const endMs = now < win.endMs && (soFar || early) ? now : win.endMs;
   // `again`: the day is posted once more although it is on record (a one-off), and the record is written afresh.
   const onFile = soFar || again ? null : await readJson(env, DIGEST_DAY_KEY(playedDateKey, name));
   if (onFile) {
     out.daily = { skipped: 'posted', day: playedDateKey };
     // A day posted at the end of its slate: what settled after that (a play graded late) is added to the day's tally, so the week's roll-up counts it. Nothing is posted.
-    if (onFile.early && !early && now >= win.endMs) {
+    // Not a rolling source's: what settled after its roll-up is the next day's.
+    if (onFile.early && !early && !source.rolling && now >= win.endMs) {
       const plays = settledIn(await source.plays(env, startMs, win.endMs, deps), startMs, win.endMs);
       if (plays.length > (onFile.plays ?? 0)) { await writeJson(env, DIGEST_DAY_KEY(playedDateKey, name), { ...onFile, plays: plays.length, ...talliesOf(plays), early: false, toppedUpAt: now }); out.daily.toppedUp = plays.length - (onFile.plays ?? 0); }
     }
@@ -383,7 +422,7 @@ async function runSource(env, name, source, hook, now, clock, { fetcher, tag, de
       const model = resultsCardModel(name, playedDateKey, plays, { soFar, drawnAt: now });
       const r = await postCard(fetcher, hook, model, await picture(model), dailyDigestMessage(playedDateKey, plays, { tag, label: source.label, line: source.line, soFar }));
       if (r.ok) {
-        if (!soFar) await writeJson(env, DIGEST_DAY_KEY(playedDateKey, name), { at: now, plays: plays.length, ...talliesOf(plays), messageIds: r.ids, card: r.card, ...(early ? { early: true } : {}) });
+        if (!soFar) await writeJson(env, DIGEST_DAY_KEY(playedDateKey, name), { at: now, plays: plays.length, ...talliesOf(plays), messageIds: r.ids, card: r.card, ...(early ? { early: true, ...(source.rolling ? { through: endMs } : {}) } : {}) });
         out.daily = { posted: r.ids.length, day: playedDateKey, plays: plays.length, card: r.card, ...(soFar ? { soFar: true } : {}), ...(early ? { early: true } : {}) };
         // The day's roll-up is up: the play-by-play result cards of the day (and any earlier still there) come down,
         // so the channel keeps the roll-ups alone (2026-11-28, the owner; worker/src/discord-purge.js).
@@ -423,7 +462,7 @@ async function runSource(env, name, source, hook, now, clock, { fetcher, tag, de
         const dateKey = shiftDate(weekStartKey, i);
         const rec = await readJson(env, DIGEST_DAY_KEY(dateKey, name));
         if (rec?.tally) { days.push({ dateKey, count: rec.plays ?? 0, tally: rec.tally, leans: rec.leans ?? null }); continue; }
-        const s = etInstant(dateKey, DIGEST_HOUR); const e = etInstant(shiftDate(dateKey, 1), DIGEST_HOUR);
+        const s = await dayStart(env, name, source, dateKey); const e = etInstant(shiftDate(dateKey, 1), DIGEST_HOUR);
         all ??= await source.plays(env, etInstant(weekStartKey, DIGEST_HOUR), etInstant(clock.date, DIGEST_HOUR), deps);
         const plays = settledIn(all, s, e);
         days.push({ dateKey, count: plays.length, ...talliesOf(plays) });
@@ -474,8 +513,34 @@ export async function slateOver(env, league, dateKey, now, deps = {}) {
 }
 
 /**
+ * Whether tennis's day is over: {done, plays, why}. Read off the day's records and the stored scoreboard (the live
+ * tick's copy, never a call out). Done when a play has settled since the day's start (dayStart), no play posted in
+ * the last TENNIS_OPEN_MS is still open, the last one settled TENNIS_QUIET_MS ago, the scoreboard is fresh, no
+ * match is in play, and none is due to start before the Eastern day's midnight (or, past it, within
+ * TENNIS_SOON_MS). `deps.plays(date)` and `deps.scoreboard()` stand in for storage.
+ */
+export async function tennisDayOver(env, dateKey, now, deps = {}) {
+  const startMs = await dayStart(env, 'tennis', SOURCES.tennis, dateKey);
+  const plays = await tennisPlaysAround(env, startMs, now, deps);
+  const settled = settledIn(plays, startMs, now);
+  if (!settled.length) return { done: false, plays: 0, why: 'no play settled' };
+  const out = (why) => ({ done: false, plays: settled.length, why });
+  if (plays.some((p) => p?.status === 'pending' && now - Number(p.postedAt ?? 0) < TENNIS_OPEN_MS)) return out('a play is not graded yet');
+  if (now - settledAt(settled.at(-1)) < TENNIS_QUIET_MS) return out('a play has just settled');
+  const board = deps.scoreboard ? await deps.scoreboard() : await readJson(env, TENNIS_LIVE_KEY);
+  if (!Array.isArray(board?.matches) || now - Number(board.at ?? 0) > BOARD_MAX_AGE_MS) return out('no fresh scoreboard');
+  if (board.matches.some((m) => m?.state === 'in')) return out('a match is in play');
+  // What is left of the Eastern day the roll-up is named for; past its midnight, the hour ahead.
+  const until = Math.max(now + TENNIS_SOON_MS, etInstant(shiftDate(dateKey, 1), 0));
+  const left = board.matches.some((m) => { const t = Date.parse(m?.date); return m?.state === 'pre' && Number.isFinite(t) && t > now - TENNIS_LATE_MS && t < until; });
+  if (left) return out('a match is still to start');
+  return { done: true, plays: settled.length };
+}
+
+/**
  * The slate-end roll-ups: for each league channel that is set up and has not had the day's, the day's roll-up as
- * soon as its slate is over. Returns {league: what it did}; a league with nothing due is not in it.
+ * soon as its slate is over, and tennis's as soon as its day is. Returns {league: what it did}; one with nothing
+ * due is not in it.
  */
 async function runSlateEnds(env, now, clock, hooks, io, status) {
   const out = {};
@@ -489,6 +554,13 @@ async function runSlateEnds(env, now, clock, hooks, io, status) {
     const r = await runSource(env, name, SOURCES[name], hooks[name], now, clock, { ...io, day: dateKey, early: true });
     out[name] = { ...r.daily, games: slate.games };
     if (r.daily?.posted) { (status[name] ??= {}).lastDaily = { day: dateKey, at: now, plays: r.daily.plays, tagged: Boolean(io.tag), slateEnd: true }; status.dirty = true; }
+  }
+  // Tennis: the day's roll-up once its day is over (tennisDayOver), the same way.
+  if (hooks.tennis && !(await readJson(env, DIGEST_DAY_KEY(dateKey, 'tennis'))) && (await tennisDayOver(env, dateKey, now, io.deps)).done) {
+    io.tag ??= await io.mention();
+    const r = await runSource(env, 'tennis', SOURCES.tennis, hooks.tennis, now, clock, { ...io, day: dateKey, early: true });
+    out.tennis = r.daily;
+    if (r.daily?.posted) { status.tennis = { lastDaily: { day: dateKey, at: now, plays: r.daily.plays, tagged: Boolean(io.tag), dayEnd: true } }; status.dirty = true; }
   }
   return out;
 }
@@ -520,13 +592,13 @@ export async function runResultsDigest(env, now = Date.now(), { force = false, d
     oneOffOuts.push({ id: one.id, source: one.source, ...r.daily });
   }
   if (oneOffOuts.length) oneOffOut = Array.isArray(oneOff) ? oneOffOuts : oneOffOuts[0];
-  // The NBA's and the NFL's day, the moment its slate is over: on any tick, and not on a forced or one-day run (those say what they were asked).
+  // The NBA's and the NFL's day, the moment its slate is over, and tennis's when its day is: on any tick, and not on a forced or one-day run (those say what they were asked).
   let slateOut = null;
   if (!force && !day) {
     const slateStatus = {};
     const ends = await runSlateEnds(env, now, clock, hooks, io, slateStatus).catch((e) => { console.error('Slate-end results failed:', String(e?.message ?? e).slice(0, 120)); return {}; });
     if (Object.keys(ends).length) slateOut = ends;
-    if (slateStatus.dirty) { const st = (await readJson(env, DIGEST_STATUS_KEY)) ?? {}; for (const name of SLATE_SOURCES) if (slateStatus[name]?.lastDaily) (st[name] ??= {}).lastDaily = slateStatus[name].lastDaily; await writeJson(env, DIGEST_STATUS_KEY, st); }
+    if (slateStatus.dirty) { const st = (await readJson(env, DIGEST_STATUS_KEY)) ?? {}; for (const name of SLATE_SOURCES) if (slateStatus[name]?.lastDaily) (st[name] ??= {}).lastDaily = slateStatus[name].lastDaily; if (slateStatus.tennis?.lastDaily) st.lastDaily = slateStatus.tennis.lastDaily; await writeJson(env, DIGEST_STATUS_KEY, st); }
   }
   if (!force && !day && clock.hour !== DIGEST_HOUR) return { skipped: 'hour', ...(oneOffOut ? { oneOff: oneOffOut } : {}), ...(slateOut ? { slateEnd: slateOut } : {}) };
   io.tag ??= await mention();

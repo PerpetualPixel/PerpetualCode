@@ -484,3 +484,111 @@ test('a league\'s day already posted takes the fuller tally when a play of it is
   assert.equal((await runResultsDigest(env, at('2026-11-28', 6, 22), { deps })).nfl.recounted, undefined, 'once');
   assert.equal(d.calls.length, 1);
 });
+
+/* ---------- tennis's day ends ---------- */
+
+import { tennisDayOver, dayStart, SOURCES, TENNIS_QUIET_MS, TENNIS_SOON_MS } from '../worker/src/discord-results-digest.js';
+const TDAY = '2026-12-01';
+const TNEXT = '2026-12-02';
+const match = (state, dateKey, hour, minute = 0) => ({ id: `${state}-${dateKey}-${hour}-${minute}`, tour: 'wta', state, date: new Date(at(dateKey, hour, minute)).toISOString() });
+
+test('tennis\'s day is over when its plays are in, it has gone quiet and no match is left to start that day', async () => {
+  assert.equal(etInstant(TNEXT, 0), Date.parse('2026-12-02T05:00:00Z'), 'midnight ET');
+  assert.deepEqual([TENNIS_QUIET_MS, TENNIS_SOON_MS], [15 * 60e3, 3600e3]);
+  const { env } = makeEnv();
+  const played = [match('post', TDAY, 10), match('post', TDAY, 15)];
+  const tomorrow = [match('pre', TNEXT, 4, 30), match('pre', TNEXT, 10)];
+  const plays = [play({ id: 'a', postedAt: at(TDAY, 14), gradedAt: at(TDAY, 15) }), play({ id: 'b', postedAt: at(TDAY, 16), gradedAt: at(TDAY, 18, 12), result: 'loss', profit: -1 })];
+  const over = (now, matches, list = plays, boardAge = 60e3) => tennisDayOver(env, TDAY, now, { plays: async (d) => (d === TDAY ? list : []), scoreboard: async () => (matches ? { at: now - boardAge, matches } : null) });
+  const evening = at(TDAY, 18, 37);
+  // The owner's evening (2026-12-01): the last play settled at 6:12 PM, tomorrow's matches start at 4:30 AM.
+  assert.deepEqual(await over(evening, [...played, ...tomorrow]), { done: true, plays: 2 });
+  // Nothing settled today: nothing to post.
+  assert.deepEqual(await over(evening, played, []), { done: false, plays: 0, why: 'no play settled' });
+  // A play still open holds the day; one open since the morning does not.
+  assert.equal((await over(evening, played, [...plays, play({ id: 'open', status: 'pending', result: null, postedAt: at(TDAY, 17, 50), gradedAt: null })])).why, 'a play is not graded yet');
+  assert.equal((await over(evening, played, [...plays, play({ id: 'stuck', status: 'pending', result: null, postedAt: at(TDAY, 6, 30), gradedAt: null })])).done, true);
+  // Eight minutes after the last result: not yet.
+  assert.equal((await over(at(TDAY, 18, 20), played)).why, 'a play has just settled');
+  // A match in play, or one left to start tonight, holds the day.
+  assert.equal((await over(evening, [...played, match('in', TDAY, 17)])).why, 'a match is in play');
+  assert.equal((await over(evening, [...played, match('pre', TDAY, 21)])).why, 'a match is still to start');
+  // One listed as not started nine hours after its time is not waited for.
+  assert.equal((await over(evening, [...played, match('pre', TDAY, 9)])).done, true);
+  // No scoreboard, or an old one: the day is not called.
+  assert.equal((await over(evening, null)).why, 'no fresh scoreboard');
+  assert.equal((await over(evening, played, plays, 30 * 60e3)).why, 'no fresh scoreboard');
+  // Past midnight only the hour ahead counts: at 12:30 AM the 4:30 AM match is tomorrow's, at 3:45 AM it is about to start.
+  assert.equal((await over(at(TNEXT, 0, 30), [...played, ...tomorrow])).done, true);
+  assert.equal((await over(at(TNEXT, 3, 45), [...played, ...tomorrow])).why, 'a match is still to start');
+});
+
+test('tennis\'s day is posted the same evening, once; the morning posts nothing more, and what settles overnight is in the next day\'s roll-up', async () => {
+  const { env, store } = makeEnv({ DISCORD_UPDATES_WEBHOOK: UPDATES, DISCORD_LIVE_ROLE_ID: MEMBERS });
+  const a = play({ id: 'a', postedAt: at(TDAY, 14), gradedAt: at(TDAY, 15) });
+  const b = play({ id: 'b', postedAt: at(TDAY, 16), gradedAt: at(TDAY, 18, 12), result: 'loss', profit: -1 });
+  stored(store, TDAY, [a, b]);
+  const board = (now, matches) => store.set('tennis:live', JSON.stringify({ at: now - 60e3, matches }));
+  const d = fakeDiscord();
+  const deps = { fetch: d.fetch, oneOff: null, render: null };
+  // 3:07 PM: a match is on. Nothing.
+  let now = at(TDAY, 15, 22);
+  board(now, [match('post', TDAY, 10), match('in', TDAY, 14, 30)]);
+  assert.deepEqual(await runResultsDigest(env, now, { deps }), { skipped: 'hour' });
+  // 6:37 PM: the last play settled at 6:12, the board is done for the day. The day's roll-up goes now.
+  const evening = at(TDAY, 18, 37);
+  board(evening, [match('post', TDAY, 10), match('post', TDAY, 14, 30), match('pre', TNEXT, 4, 30)]);
+  let r = await runResultsDigest(env, evening, { deps });
+  assert.deepEqual(r, { skipped: 'hour', slateEnd: { tennis: { posted: 1, day: TDAY, plays: 2, card: false, early: true } } });
+  assert.equal(d.calls.length, 1);
+  assert.equal(d.calls[0].url, `${UPDATES}?wait=true`);
+  assert.equal(d.calls[0].body.content, `<@&${MEMBERS}> Results for Tue, Dec 1`);
+  assert.equal(d.calls[0].body.embeds[0].title, '📊 TENNIS RESULTS · Tue, Dec 1 · 2 plays');
+  assert.doesNotMatch(JSON.stringify(d.calls[0].body), /so far/i);
+  let rec = JSON.parse(store.get(DIGEST_DAY_KEY(TDAY)));
+  assert.deepEqual([rec.early, rec.through, rec.plays], [true, evening, 2], 'the day is closed at the moment it was posted');
+  assert.deepEqual((await digestStatus(env)).lastDaily, { day: TDAY, at: evening, plays: 2, tagged: true, dayEnd: true });
+  // The next tick: nothing.
+  now = at(TDAY, 18, 52);
+  board(now, [match('post', TDAY, 10), match('post', TDAY, 14, 30), match('pre', TNEXT, 4, 30)]);
+  assert.deepEqual(await runResultsDigest(env, now, { deps }), { skipped: 'hour' });
+  // A play of the early session settles at 5:30 AM. The morning run posts nothing for the day already up, and leaves its tally alone.
+  const c = play({ id: 'c', postedAt: at(TNEXT, 4, 40), gradedAt: at(TNEXT, 5, 30) });
+  stored(store, TNEXT, [c]);
+  now = at(TNEXT, 6, 7);
+  board(now, [match('post', TNEXT, 4, 30), match('pre', TNEXT, 10)]);
+  r = await runResultsDigest(env, now, { deps });
+  assert.deepEqual(r.daily, { skipped: 'posted', day: TDAY });
+  assert.equal(r.slateEnd, undefined, 'today has matches left');
+  assert.equal(d.calls.length, 1);
+  assert.equal(JSON.parse(store.get(DIGEST_DAY_KEY(TDAY))).plays, 2);
+  // The next day starts where the last roll-up ended, so the 5:30 AM play is in it.
+  assert.equal(await dayStart(env, 'tennis', SOURCES.tennis, TNEXT), evening);
+  assert.equal(await dayStart(env, 'nba', SOURCES.nba, TNEXT), at(TNEXT, DIGEST_HOUR));
+  stored(store, TNEXT, [c, play({ id: 'e', postedAt: at(TNEXT, 14), gradedAt: at(TNEXT, 15, 10), result: 'loss', profit: -1 })]);
+  now = at(TNEXT, 17, 7);
+  board(now, [match('post', TNEXT, 4, 30), match('post', TNEXT, 10)]);
+  r = await runResultsDigest(env, now, { deps });
+  assert.deepEqual(r.slateEnd, { tennis: { posted: 1, day: TNEXT, plays: 2, card: false, early: true } });
+  assert.equal(d.calls.length, 2);
+  assert.equal(d.calls[1].body.embeds[0].title, '📊 TENNIS RESULTS · Wed, Dec 2 · 2 plays');
+  rec = JSON.parse(store.get(DIGEST_DAY_KEY(TNEXT)));
+  assert.deepEqual([rec.plays, rec.tally.wins, rec.tally.losses, rec.through], [2, 1, 1, now]);
+});
+
+test('a tennis day that never reads as over still goes at 6am, from where the last roll-up ended', async () => {
+  const { env, store } = makeEnv({ DISCORD_UPDATES_WEBHOOK: UPDATES });
+  // Monday's roll-up went out at 6:37 PM. Tuesday: a play at 9 PM Monday, one on Tuesday afternoon, and no scoreboard on file all day.
+  store.set(DIGEST_DAY_KEY('2026-11-30'), JSON.stringify({ at: at('2026-11-30', 18, 37), plays: 1, ...talliesOf([play()]), early: true, through: at('2026-11-30', 18, 37) }));
+  stored(store, '2026-11-30', [play({ id: 'counted', gradedAt: at('2026-11-30', 15) }), play({ id: 'night', gradedAt: at('2026-11-30', 21) })]);
+  stored(store, TDAY, [play({ id: 'day', gradedAt: at(TDAY, 15), result: 'loss', profit: -1 })]);
+  const d = fakeDiscord();
+  const deps = { fetch: d.fetch, oneOff: null, render: null };
+  assert.deepEqual(await runResultsDigest(env, at(TDAY, 18, 37), { deps }), { skipped: 'hour' });
+  const r = await runResultsDigest(env, at(TNEXT, 6, 7), { deps });
+  assert.deepEqual(r.daily, { posted: 1, day: TDAY, plays: 2, card: false });
+  assert.equal(d.calls.length, 1);
+  assert.equal(d.calls[0].body.embeds[0].title, '📊 TENNIS RESULTS · Tue, Dec 1 · 2 plays');
+  assert.equal(JSON.parse(store.get(DIGEST_DAY_KEY(TDAY))).through, undefined, 'a morning roll-up ends at 6am: the next day starts there');
+  assert.equal(await dayStart(env, 'tennis', SOURCES.tennis, TNEXT), at(TNEXT, DIGEST_HOUR));
+});
