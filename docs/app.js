@@ -10500,21 +10500,96 @@ function renderMvpSection() {
   return `${head}${how}${picks.map(renderMvpCard).join('')}${nearHtml}`;
 }
 
+/**
+ * A ticket as one small card (2026-12-02, the owner, of a tab that ran a ticket down the page: "small cards with the
+ * play presented first, condensed and easy to see all the legs in one spot, kind of like the discord posts ... click on
+ * the card to expand each leg's info and the breakdown ... the links for all sportsbooks available"). The face is the
+ * Discord card: the price and the book, every leg on a row with its record, when it tips and the stake. Under it, every
+ * book that prices the ticket, each a link that puts the legs on that book's slip where the book takes one. A tap on
+ * the face opens the legs in full (the breakdown, the chart, the research) with Playbook and the rest of the books.
+ */
+const pickOpen = new Set(); // the tickets opened to their legs, kept across a redraw of the tab
+const PICK_TIER_CHIP = { perfect: 'Perfect', form: 'Form', strong: 'Strong', edge: 'Matchup edge' };
+function pickFaceLeg(leg) {
+  const l20 = leg.periods?.l20;
+  const home = String(espnAbbr(leg.sportKey, leg.home) ?? '').toUpperCase();
+  const at = leg.team && home ? (String(leg.team).toUpperCase() === home ? 'vs' : '@') : 'vs';
+  const sub = [leg.team, leg.opponent ? `${at} ${leg.opponent}` : null, l20?.games ? `${l20.hits}/${l20.games} last ${l20.games}` : null].filter(Boolean).join(' · ');
+  const outcome = leg.result ? `<small class="pick-face-out is-${esc(leg.result)}">${esc(legResultText(leg))}</small>` : Number.isFinite(leg.american) ? `<small>${esc(formatAmerican(leg.american))}</small>` : '';
+  return `<span class="pick-face-leg"><span class="pick-face-who"><b>${esc(leg.playerName ?? leg.selection ?? '')}</b><small>${esc(sub)}</small></span><span class="pick-face-sel"><b>${esc(leg.yesNo || !Number.isFinite(leg.point) ? lineText(leg) : `${sideWord(leg.side)} ${leg.point} ${leg.statLabel ?? leg.marketLabel ?? ''}`.trim())}</b>${outcome}</span></span>`;
+}
+/** Every book that prices the ticket, the ticket's own first: a link that fills the slip where the book takes one, else the book itself. */
+function pickBooksStrip(bet) {
+  if (bet.status === 'graded' || bet.status === 'void') return '';
+  const legs = (bet.legs ?? []).filter((l) => l.selection);
+  const n = legs.length;
+  const ownId = bookIdFor(bet.bookId) ?? bet.bookId;
+  const urlOf = (bookId) => SPORTSBOOKS[bookIdFor(bookId) ?? bookId]?.url ?? null;
+  const ownSlip = (bet.type === 'parlay' && n > 1 ? combinedSlipLink(bet.bookId, bet.legs.map((l) => l.link)) : null) ?? bet.link ?? null;
+  const chip = ({ bookId, book, american, slip, href, note = '', main = false }) => {
+    // Two short lines, so two books sit side by side on a phone: the book, then its price and what it has of the ticket.
+    const to = slip ?? href;
+    const inner = `<span class="pick-book-name">${bookBadge(bookId, book)}<span>${esc(book)}</span></span><span class="pick-book-price">${Number.isFinite(american) ? `<b>${esc(formatAmerican(american))}</b>` : ''}${note ? `<small>${esc(note)}</small>` : ''}${slip ? '<span class="pick-book-go" aria-hidden="true">↗</span>' : ''}</span>`;
+    if (!to) return `<span class="pick-book ${main ? 'is-main' : ''}">${inner}</span>`;
+    const title = slip ? `Open ${book} with ${n === 1 ? 'the bet' : 'the legs'} on your slip` : `Open ${book} and add ${n === 1 ? 'the bet' : 'the legs'} there`;
+    return `<a class="pick-book ${main ? 'is-main' : ''} ${slip ? 'is-slip' : ''}" href="${escUrl(to)}" target="_blank" rel="noopener" title="${esc(title)}" data-price-link>${inner}</a>`;
+  };
+  const ways = Array.isArray(bet.books) ? bet.books : ticketAtBooks(legs, [], { exclude: bet.bookId });
+  const rows = ticketBookRows(legs, ways, { exclude: ownId });
+  const priced = rows.filter((w) => !w.unpriced);
+  const rest = rows.filter((w) => w.unpriced);
+  const chips = [chip({ bookId: bet.bookId, book: bet.book, american: bet.american, slip: ownSlip, href: bet.bookUrl ?? urlOf(bet.bookId), main: true }), ...priced.map((w) => {
+    const k = w.legs.length;
+    const slip = k > 1 ? combinedSlipLink(w.bookId, w.legs.map((l) => l.link)) : (w.legs[0]?.link ?? null);
+    const note = [w.complete ? '' : `${k} of ${n} legs`, w.moved ? 'line moved' : ''].filter(Boolean).join(' · ');
+    return chip({ bookId: w.bookId, book: w.book, american: w.american, slip, href: urlOf(w.bookId), note });
+  })];
+  // The books our odds feed has none of the ticket at: Playbook writes their slip, in the breakdown.
+  const more = rest.length ? `<button type="button" class="pick-book is-more" data-pick-toggle="${esc(bet.id)}" data-pick-books title="${esc(`${rest.map((w) => w.book).join(', ')}: not in our odds feed. Playbook writes the slip for each.`)}">+${rest.length} more</button>` : '';
+  return `<div class="pick-books" role="group" aria-label="Add this ticket at a sportsbook"><span class="pick-books-h">Add to slip</span>${chips.join('')}${more}</div>`;
+}
 function renderBetCard(bet) {
-  return `<article class="trend-card pick-bet-card" aria-label="${esc(betTypeLabel(bet))} at ${esc(bet.book)}">
-    <div class="pick-bet-head">
-      <span class="pick-bet-type">${esc(betTypeLabel(bet))}</span>
-      <span class="pick-bet-book">${bookBadge(bet.bookId, bet.book)}${esc(bet.book)}</span>
-      <span class="pick-bet-price">${esc(formatAmerican(bet.american))}</span>
-      <span class="pick-bet-stake">${esc(String(bet.units))} unit</span>
-      ${betResultBadge(bet)}
+  const open = pickOpen.has(bet.id);
+  const games = new Set(bet.legs.map((l) => l.eventId ?? `${l.away}@${l.home}`)).size;
+  const started = bet.commenceMs <= Date.now();
+  const tier = PICK_TIER_CHIP[bet.tier];
+  const bodyId = `pickBody-${String(bet.id).replace(/[^A-Za-z0-9_-]/g, '-')}`;
+  return `<article class="trend-card pick-bet-card pick-card ${open ? 'is-open' : ''}" data-pick-card="${esc(bet.id)}" aria-label="${esc(betTypeLabel(bet))} at ${esc(bet.book)}">
+    <button type="button" class="pick-face" data-pick-toggle="${esc(bet.id)}" aria-expanded="${open ? 'true' : 'false'}" aria-controls="${esc(bodyId)}">
+      <span class="pick-face-top">
+        <span class="pick-face-tag">Pixel's Pick</span>${tier ? `<span class="pick-face-tier">${esc(tier)}</span>` : ''}
+        <span class="pick-face-price"><b>${esc(formatAmerican(bet.american))}</b><small>${esc(bet.book)}</small></span>
+      </span>
+      <span class="pick-face-panel">
+        <span class="pick-face-kind"><b>${esc(betTypeLabel(bet))}</b><small>${games} game${games === 1 ? '' : 's'}</small></span>
+        ${bet.legs.map(pickFaceLeg).join('')}
+        <span class="pick-face-foot"><small>${started ? 'Started' : 'Tips'} ${esc(trendTimeFmt.format(new Date(bet.commenceMs)))}</small><span class="pick-face-stake">Recommended <b>${esc(String(bet.units))}u</b></span>${bet.status === 'pending' && !started ? '' : betResultBadge(bet)}</span>
+      </span>
+      <span class="pick-face-more"><span data-pick-more-label>${open ? 'Hide the breakdown' : 'Legs and breakdown'}</span><span class="pick-face-caret" aria-hidden="true"></span></span>
+    </button>
+    ${pickBooksStrip(bet)}
+    <div class="pick-card-body" id="${esc(bodyId)}" ${open ? '' : 'hidden'}>
+      ${betTierNote(bet)}
+      <div class="pick-legs">${bet.legs.map((leg) => renderPickLeg(leg, bet)).join('')}</div>
+      ${betOutcomeWhy(bet) ? `<p class="pick-note pick-why">${esc(betOutcomeWhy(bet))}</p>` : ''}
+      ${ticketSlipFoot(bet)}
+      ${otherBooksFold(bet, { open: true })}
     </div>
-    ${betTierNote(bet)}
-    <div class="pick-legs">${bet.legs.map((leg) => renderPickLeg(leg, bet)).join('')}</div>
-    ${betOutcomeWhy(bet) ? `<p class="pick-note pick-why">${esc(betOutcomeWhy(bet))}</p>` : ''}
-    ${ticketSlipFoot(bet)}
-    ${otherBooksFold(bet, { open: true })}
   </article>`;
+}
+/** Open or close a ticket's breakdown where it stands; `books` opens it and brings the rest of the sportsbooks into view. */
+function togglePickCard(id, { books = false } = {}) {
+  const card = [...(el.trendPicksBody?.querySelectorAll('[data-pick-card]') ?? [])].find((c) => c.dataset.pickCard === id);
+  if (!card) return;
+  const open = books ? true : !pickOpen.has(id);
+  if (open) pickOpen.add(id); else pickOpen.delete(id);
+  card.classList.toggle('is-open', open);
+  const body = card.querySelector('.pick-card-body');
+  if (body) body.hidden = !open;
+  card.querySelector('.pick-face')?.setAttribute('aria-expanded', open ? 'true' : 'false');
+  const label = card.querySelector('[data-pick-more-label]');
+  if (label) label.textContent = open ? 'Hide the breakdown' : 'Legs and breakdown';
+  if (books) { const fold = card.querySelector('.book-ways'); if (fold) { fold.open = true; fold.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); } }
 }
 
 /** The days with a settled bet in the filter, oldest first, each with its net and the running total in units. */
@@ -10633,7 +10708,7 @@ function renderTrendPicks() {
   const mvpPicks = mvpOn ? (d?.mvp?.today?.picks ?? []).length : 0;
   const picksToday = bets.length > 0 || mvpPicks > 0 || ufcToday || tennisToday;
   const boardHtml = renderPickBoard(board);
-  const todayHtml = (mvpPicks ? mvpHtml : '') + bets.map(renderBetCard).join('') + (ufcToday ? ufcHtml : '') + (tennisToday ? tennisHtml : '');
+  const todayHtml = (mvpPicks ? mvpHtml : '') + (bets.length ? `<div class="pick-cards">${bets.map(renderBetCard).join('')}</div>` : '') + (ufcToday ? ufcHtml : '') + (tennisToday ? tennisHtml : '');
   const laterHtml = (ufcToday ? '' : ufcHtml) + (tennisToday ? '' : tennisHtml);
   const mvpTail = mvpPicks ? '' : mvpHtml;
   if (bets.length) {
@@ -10677,6 +10752,8 @@ function renderTrendPicks() {
 
 el.trendPicksView?.addEventListener('click', (event) => {
   if (event.target.closest('[data-price-link], .pick-bet-link')) return; // the book's link, not the card
+  const toggle = event.target.closest('[data-pick-toggle]');
+  if (toggle) { togglePickCard(toggle.dataset.pickToggle, { books: toggle.hasAttribute('data-pick-books') }); return; }
   const player = event.target.closest('[data-open-player]');
   if (player) { openPlayerByName(player.dataset.openPlayer, 'team'); return; }
   // A UFC ticket here opens the UFC tab, where its bouts and their breakdowns are.
