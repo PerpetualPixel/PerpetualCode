@@ -10154,6 +10154,11 @@ const betTypeLabel = (bet) => `${bet.play ? bet.play.replace(/^PrizePicks /, '')
  * How a ticket qualified, when it is not the perfect test (worker/src/trend-picks.js): on current form (every game this
  * season, most of the last 20: PICK_FORM_MIN_GAMES), or from the wider look (strong, not perfect: PICK_STRONG_RATE).
  */
+/** The floor tickets' own record, once one has settled: "; 3-1 so far (+0.42 units)". */
+function floorRecordText() {
+  const r = trendPicksState.data?.byTier?.floor;
+  return r && (r.wins || r.losses) ? `; ${r.wins}-${r.losses} so far (${signedUnits(r.units)} units)` : '';
+}
 /** The edge tickets' own record, once one has settled: ", 3-1 so far (+1.42 units)". */
 function edgeRecordText() {
   const r = trendPicksState.data?.byTier?.edge;
@@ -10161,6 +10166,7 @@ function edgeRecordText() {
 }
 const betTierNote = (bet) => (bet.tier === 'form'
   ? `<p class="pick-note pick-tier"><strong>Current form.</strong> A leg here has landed in every game this season and in most of the last 20, where the perfect test asks for all 20. The misses are from before this season. Tracked like any ticket.</p>`
+  : bet.tier === 'floor' ? `<p class="pick-note pick-tier"><strong>High floor.</strong> Two legs, each a number far under what the player usually does: landed in 85% or more of this season's games, 18 or more of the last 20 and all of the last five, at a price that agrees it is likely. Built to win often, at a short price: it has to land about ${esc(pct(impliedProb(bet.american)))} of the time to break even${floorRecordText()}.</p>`
   : bet.tier === 'edge' ? `<p class="pick-note pick-tier"><strong>Matchup edge.</strong> The number sits under what the player averages this season, he has been landing it, and something about tonight is behind it: a soft matchup, a teammate out, or a clean record against this opponent. The reasons are under each leg. Tracked like any ticket${edgeRecordText()}.</p>`
   : bet.tier === 'strong' ? `<p class="pick-note pick-tier"><strong>Strong, not perfect.</strong> No perfect line made a ticket today, so this is the best of the strong ones: each leg has landed in 90% or more of the last 20 and of the last 10, at a price that rate beats. Tracked like any ticket.</p>` : '');
 
@@ -10191,6 +10197,7 @@ function renderPickLeg(leg, bet) {
         <p class="trend-player">${esc(leg.playerName)}${leg.team ? `<small>${esc(leg.team)}</small>` : ''}</p>
         <p class="trend-line">${esc(lineText(leg))}</p>
         ${leg.form ? `<p class="row-sub pick-form">This season ${esc(String(leg.form.hits))} of ${esc(String(leg.form.games))}${leg.form.low != null ? ` · ${leg.side === 'under' ? 'most' : 'fewest'} in a game ${esc(String(leg.form.low))}` : ''}${leg.periods?.l20?.games ? ` · last 20: ${esc(String(leg.periods.l20.hits))} of ${esc(String(leg.periods.l20.games))}` : ''}</p>` : ''}
+        ${leg.floor ? `<p class="row-sub pick-form">${esc(String(leg.floor.avg))} a game this season · the number asks for ${esc(String(leg.floor.need))} · fewest this season ${esc(String(leg.floor.low))}</p>` : ''}
         ${leg.edge ? `<p class="row-sub pick-form">${esc(String(leg.edge.avg))} a game this season · the number asks for ${esc(String(leg.edge.need))}${leg.side === 'under' ? ' or fewer' : ''}</p>` : ''}
         ${injuryTag(leg.injury)}
       </div>
@@ -10509,7 +10516,7 @@ function renderMvpSection() {
  * the face opens the legs in full (the breakdown, the chart, the research) with Playbook and the rest of the books.
  */
 const pickOpen = new Set(); // the tickets opened to their legs, kept across a redraw of the tab
-const PICK_TIER_CHIP = { perfect: 'Perfect', form: 'Form', strong: 'Strong', edge: 'Matchup edge' };
+const PICK_TIER_CHIP = { perfect: 'Perfect', form: 'Form', strong: 'Strong', edge: 'Matchup edge', floor: 'High floor' };
 function pickFaceLeg(leg) {
   const l20 = leg.periods?.l20;
   const home = String(espnAbbr(leg.sportKey, leg.home) ?? '').toUpperCase();

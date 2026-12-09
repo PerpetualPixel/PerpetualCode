@@ -22,7 +22,7 @@ import { etParts, etDatePlusDays } from './potd.js';
 import { fetchContext, hasContext } from './context.js';
 import { fetchBasketballGamelog, basketballStatRows } from './basketball-props.js';
 import { fetchNflGamelog, gamelogStatIndex, nflStatRows } from './football-props.js';
-import { bundlePlayer, loadBundleTeams, loadInjuries, injuryFor, loadRoles, roleFor } from './espn-bundle.js';
+import { bundlePlayer, loadBundleTeams, loadInjuries, injuryFor, loadRoles, roleFor, loadContext } from './espn-bundle.js';
 import { lineupFlags } from './line-check.js';
 import { DEFENCE_STATS } from './matchup.js';
 import { lineFlags, lineVerdict, looksTooGood } from '../../docs/line-check.js';
@@ -272,6 +272,98 @@ export function edgeCase(row, lineup = [], { top = null } = {}) {
   return { reasons, edges, tough: matchups.some((f) => f.tone === 'warn') };
 }
 
+/**
+ * The high floor (2026-12-09, the owner, of a capper's two-leg tickets, thirteen landed in a row by his count: "there's
+ * gotta be a method to his madness. Find that out, depict it, and we need to replicate this ... I want a high win rate.
+ * I want to be winning more than I'm losing"). The ticket he showed: a team's moneyline as 9.5-point favourites with one
+ * of its starters at 10+ points, a number he clears in 86% of his games this season, five of his last five, 18 of his
+ * last 20 and seven straight against that opponent, the two at -170.
+ *
+ * The method, as far as it can be read: two legs that are each very likely on their own, a number a long way under what
+ * the player usually does, priced so the pair lands near -170. Not a hit rate at a generous price. Our own record says
+ * why that matters. By 2026-12-08 the tickets stood 11-20: the legs had landed 61% of the time against a price that
+ * asked for 73%, the lines that had "landed 20 of 20" at -250 or better were the worst of them, and the edge tickets
+ * (a number 5% under the average) were 0-5. A line with a perfect record at a price that says 70% is a line the book
+ * knows something about.
+ *
+ * scripts/floor-backtest.mjs asked the NBA's game logs (two seasons, players at 24 minutes or more) how often each kind
+ * of number lands the next game: 5% under the average with a good run, 77%; 90% of the last 20 and of the last 10, 89%;
+ * his rule (85% of the season, five of five, 90% of the last 20), 92%; a number one standard deviation under the season
+ * average with 90% of the last 20, 91%. Threes were the weakest stat under every rule.
+ *
+ * So a floor leg is an NBA over on points, rebounds, assists or their sums that passes his rule AND sits a standard
+ * deviation or more under the season average (FLOOR_Z), for a player in a real role, at a price between FLOOR_LEG's
+ * ends: -250 or shorter, so the book agrees it is likely, and no shorter than -700, so two of them still pay. The day's
+ * ticket is two of them, different players, one book, inside FLOOR_PARLAY and as near FLOOR_BAND as the board allows;
+ * one ticket a day, or none. It is researched like any line. Not built: a team's moneyline as a leg (a book prices a
+ * same-game pair itself, and no feed gives that price); the favourite's spread is read instead, as a reason.
+ *
+ * And it is measured: every line that passes the test goes in the day's pool, ticket or not, and is graded with the
+ * tickets (floorMeasure), so the hit rate can be set against the price over hundreds of lines, not a dozen tickets.
+ * PICK_STYLE 'floor' makes this the one ticket the day draws; 'classic' is the perfect, form, strong and edge looks.
+ */
+export const PICK_STYLE = 'floor';
+export const FLOOR_SPORTS = ['basketball_nba'];
+export const FLOOR_STATS = ['points', 'pra', 'pr', 'pa', 'rebounds', 'ra', 'assists'];
+export const FLOOR_SEASON_GAMES = 10;
+export const FLOOR_SEASON_RATE = 0.85;
+export const FLOOR_L20 = 0.9;
+export const FLOOR_Z = 1;
+export const FLOOR_LEG = [-700, -250];
+export const FLOOR_PARLAY = [-220, 100];
+export const FLOOR_BAND = [-180, -130];
+/** A team favoured by this much has the game going its way without the starters sitting the fourth. */
+export const FLOOR_FAVOURED = [-11.5, -3];
+/** Players screened a look (stored records only), players researched a look, looks a day, tickets a day, and the lines kept for the measure. */
+export const FLOOR_SCREEN = 24;
+export const FLOOR_RESEARCHED = 4;
+export const FLOOR_TRIES = 8;
+export const FLOOR_MAX_BETS = 1;
+export const FLOOR_POOL = 60;
+
+/**
+ * A line's floor: {year, games, hits, avg, sd, need, z, low}, or null when the line is not a floor leg. `z` is how
+ * many standard deviations of his season the number sits under his season average, `low` his worst game this season.
+ */
+export function floorLine(r, now = Date.now()) {
+  if (!r || r.noLog || Number.isFinite(r.prob) || r.injury?.level === 'out' || r.side !== 'over') return null;
+  if (!FLOOR_SPORTS.includes(r.sportKey) || !FLOOR_STATS.includes(r.statKey)) return null;
+  const p = r.periods ?? {}; const year = r.seasons?.[0]; const s = year ? p[`s${year}`] : null;
+  const point = Number(r.point);
+  if (!s || s.games < FLOOR_SEASON_GAMES || !Number.isFinite(s.avg) || !Number.isFinite(point)) return null;
+  if (!(s.rate >= FLOOR_SEASON_RATE) || !(p.l5?.games >= 5 && p.l5.rate === 1) || !(p.l20?.games >= 15 && p.l20.rate >= FLOOR_L20)) return null;
+  if (p.h2h?.games >= 2 && p.h2h.rate < PICK_STRONG_H2H) return null;
+  if (!playingNow(r, now)) return null;
+  const values = (r.series ?? []).filter((g) => g.season === year).map((g) => Number(g.value)).filter(Number.isFinite);
+  if (values.length < 8) return null;
+  const m = values.reduce((a, v) => a + v, 0) / values.length;
+  const sd = Math.sqrt(values.reduce((a, v) => a + (v - m) ** 2, 0) / (values.length - 1));
+  const need = overNeed(point);
+  if (!(sd > 0) || !((s.avg - need) / sd >= FLOOR_Z)) return null;
+  return { year, games: s.games, hits: s.hits, avg: round1(s.avg), sd: round1(sd), need, z: Math.round(((s.avg - need) / sd) * 100) / 100, low: Math.min(...values) };
+}
+
+/**
+ * The case for a floor leg: {reasons: [{key, text}], supports, tough}. The floor is the ground; `supports` counts what
+ * stands with it tonight (a soft matchup, a clean record against this opponent, his team favoured without a blowout in
+ * sight), which ranks the legs and never makes one. `spread` is his team's own (negative for a favourite), or null.
+ */
+export function floorCase(row, lineup = [], { spread = null } = {}) {
+  const f = row?.floor; const p = row?.periods ?? {};
+  if (!f) return { reasons: [], supports: 0, tough: false };
+  const stat = String(row.statLabel ?? row.marketLabel ?? row.statKey ?? 'the stat').toLowerCase();
+  const reasons = [
+    { key: 'floor', text: `Averages ${f.avg} ${stat} this season and the number asks for ${f.need}. The fewest in a game this season: ${f.low}.` },
+    { key: 'run', text: `Landed in ${f.hits} of ${f.games} this season, ${p.l20.hits} of the last ${p.l20.games} and all of the last ${p.l5.games}.` },
+  ];
+  let supports = 0;
+  const matchups = (lineup ?? []).filter((x) => String(x.key).startsWith('matchup:'));
+  for (const x of matchups.filter((y) => y.tone === 'info')) { reasons.push({ key: 'matchup', text: x.text }); supports += 1; }
+  if (p.h2h?.games >= 2 && p.h2h.rate === 1) { reasons.push({ key: 'h2h', text: `Landed in all ${p.h2h.games} against ${row.opponent ?? 'this opponent'}${Number.isFinite(p.h2h.avg) ? `, ${round1(p.h2h.avg)} a game` : ''}.` }); supports += 1; }
+  if (Number.isFinite(spread) && spread >= FLOOR_FAVOURED[0] && spread <= FLOOR_FAVOURED[1]) { reasons.push({ key: 'favoured', text: `${row.team ?? 'The team'} are favoured by ${Math.abs(spread)}: a game going their way, not one the starters sit out.` }); supports += 1; }
+  return { reasons, supports, tough: matchups.some((x) => x.tone === 'warn') };
+}
+
 /** The stored record's shape; an older day is drawn again. */
 export const RECORD_VERSION = 6;
 /**
@@ -338,14 +430,20 @@ export const inRange = (american, [lo, hi]) => american >= lo && american <= hi;
  * quotes a ticket can use (inside LEG_RANGE) that the hit rate beats by
  * PICK_STRONG_EDGE. Ranked by hit rate first.
  */
-export function qualifyingRows(rows, dateKey, now, { strong = false, edge = false } = {}) {
+export function qualifyingRows(rows, dateKey, now, { strong = false, edge = false, floor = false } = {}) {
   const groups = new Map();
   for (const r of rows ?? []) {
     if (!r || r.commenceMs <= now || etParts(r.commenceMs).date !== dateKey) continue;
     const l20 = r.periods?.l20;
     const h2h = r.periods?.h2h;
-    let quotes; let tier = null; let form = null; let room = null;
-    if (edge) {
+    let quotes; let tier = null; let form = null; let room = null; let base = null;
+    if (floor) {
+      // The high floor (see PICK_STYLE): his rule and a standard deviation under the average, at a price that agrees.
+      base = floorLine(r, now);
+      if (!base) continue;
+      quotes = pickQuotes(r).filter((q) => q.bookId !== PRIZEPICKS && inRange(q.american, FLOOR_LEG));
+      tier = 'floor';
+    } else if (edge) {
       // The matchup edge's first two parts (see PICK_EDGE_ROOM); what is behind it tonight is read after (edgeLook).
       room = edgeRoom(r, now);
       if (!room) continue;
@@ -368,7 +466,7 @@ export function qualifyingRows(rows, dateKey, now, { strong = false, edge = fals
       tier = 'form';
     }
     if (!quotes.length) continue;
-    const line = { ...r, ...(tier ? { tier } : {}), ...(form ? { form } : {}), ...(room ? { edge: room } : {}), quotes, american: quotes[0].american, decimal: quotes[0].decimal ?? americanToDecimal(quotes[0].american), book: pickBookName(quotes[0].bookId), bookId: quotes[0].bookId, bookKey: quotes[0].bookKey, link: quotes[0].link ?? null };
+    const line = { ...r, ...(tier ? { tier } : {}), ...(form ? { form } : {}), ...(room ? { edge: room } : {}), ...(base ? { floor: base } : {}), quotes, american: quotes[0].american, decimal: quotes[0].decimal ?? americanToDecimal(quotes[0].american), book: pickBookName(quotes[0].bookId), bookId: quotes[0].bookId, bookKey: quotes[0].bookKey, link: quotes[0].link ?? null };
     const k = `${fold(r.playerName)}|${r.statKey}|${r.side}`;
     if (!groups.has(k)) groups.set(k, { key: k, playerName: r.playerName, statKey: r.statKey, side: r.side, sportKey: r.sportKey, eventId: r.eventId, lines: [] });
     groups.get(k).lines.push(line);
@@ -376,6 +474,11 @@ export function qualifyingRows(rows, dateKey, now, { strong = false, edge = fals
   const seasonRate = (r) => { const s = r.seasons?.[0]; return s ? (r.periods?.[`s${s}`]?.rate ?? 0) : 0; };
   const out = [...groups.values()];
   for (const g of out) { g.lines.sort((a, b) => b.american - a.american); g.best = g.lines[0]; }
+  if (floor) {
+    // Every number of his that passes stays for the ticket builder; the deepest floor leads, and the groups with it.
+    for (const g of out) { g.tier = 'floor'; g.best = [...g.lines].sort((a, b) => b.floor.z - a.floor.z)[0]; }
+    return out.sort((a, b) => (b.best.floor.z - a.best.floor.z) || (b.best.american - a.best.american));
+  }
   if (edge) {
     // One number a player and stat: the safest one a straight can use (the lowest price inside EDGE_STRAIGHT), else the best paying.
     for (const g of out) {
@@ -387,12 +490,12 @@ export function qualifyingRows(rows, dateKey, now, { strong = false, edge = fals
   if (strong) return out.sort((a, b) => (b.best.periods.l20.rate - a.best.periods.l20.rate) || (b.best.periods.l20.games - a.best.periods.l20.games) || (seasonRate(b.best) - seasonRate(a.best)) || (b.best.american - a.best.american));
   // A group with a perfect number is a perfect group; one with form numbers alone follows them, the most floor first.
   for (const g of out) g.tier = g.lines.some((l) => l.tier === 'perfect') ? 'perfect' : 'form';
-  const floor = (g) => Math.max(...g.lines.map((l) => l.form?.cushion ?? -Infinity));
+  const cushion = (g) => Math.max(...g.lines.map((l) => l.form?.cushion ?? -Infinity));
   const games = (g) => Math.max(...g.lines.map((l) => l.form?.games ?? 0));
   return out.sort((a, b) => (Number(b.tier === 'perfect') - Number(a.tier === 'perfect'))
     || (a.tier === 'perfect'
       ? (b.best.periods.l20.games - a.best.periods.l20.games) || (seasonRate(b.best) - seasonRate(a.best)) || (b.best.american - a.best.american)
-      : (floor(b) - floor(a)) || (games(b) - games(a)) || (b.best.periods.l20.rate - a.best.periods.l20.rate) || (b.best.american - a.best.american)));
+      : (cushion(b) - cushion(a)) || (games(b) - games(a)) || (b.best.periods.l20.rate - a.best.periods.l20.rate) || (b.best.american - a.best.american)));
 }
 
 /**
@@ -515,6 +618,123 @@ export function buildEdgeBet(groups) {
     if (best) return { type: 'parlay', shape: null, tier: 'edge', legs: best.legs, american: best.american, decimal: best.decimal };
   }
   return null;
+}
+
+/**
+ * The floor ticket from the floor groups that passed research, in rank order (see PICK_STYLE): two legs, different
+ * players, one book, each leg priced inside FLOOR_LEG and the pair inside FLOOR_PARLAY. Among the pairs that fit, the
+ * one nearest FLOOR_BAND, from different games where it can be, from the better-ranked groups. One ticket, or null.
+ */
+const offFloorBand = (american) => (american < FLOOR_BAND[0] ? FLOOR_BAND[0] - american : american > FLOOR_BAND[1] ? american - FLOOR_BAND[1] : 0);
+export function buildFloorBet(groups) {
+  const list = groups ?? [];
+  const opts = (g) => g.lines.flatMap((line) => line.quotes.filter((q) => q.bookId !== PRIZEPICKS && inRange(q.american, FLOOR_LEG))
+    .map((q) => ({ group: g, line, bookId: q.bookId, american: q.american, decimal: q.decimal ?? americanToDecimal(q.american), link: q.link ?? null })));
+  let best = null;
+  for (let i = 0; i < list.length; i++) for (let j = i + 1; j < list.length; j++) {
+    if (fold(list[i].playerName) === fold(list[j].playerName)) continue;
+    for (const a of opts(list[i])) for (const b of opts(list[j])) {
+      if (a.bookId !== b.bookId) continue;
+      const decimal = a.decimal * b.decimal; const american = toAmerican(decimal);
+      if (!inRange(american, FLOOR_PARLAY)) continue;
+      // The band first, two games before one (a blowout takes both legs of one game), then the better-ranked groups and the deeper floors.
+      const score = offFloorBand(american) * 10 + (list[i].eventId === list[j].eventId ? 300 : 0) + (i + j) - (a.line.floor.z + b.line.floor.z) / 10;
+      if (!best || score < best.score) best = { legs: [a, b], decimal, american, score };
+    }
+  }
+  return best ? { type: 'parlay', shape: null, tier: 'floor', legs: best.legs, american: best.american, decimal: best.decimal } : null;
+}
+
+/** A floor line as the measure keeps it: what the grader needs and what the line stood on, as a one-leg entry graded like a ticket. */
+function poolEntry(g, now) {
+  const r = g.best; const q = r.quotes[0];
+  return { status: 'pending', result: null, units: 1, commenceMs: r.commenceMs, american: q.american, legs: [{
+    id: r.id, postedAt: now, sportKey: r.sportKey, eventId: r.eventId, commenceMs: r.commenceMs, gameDate: etParts(r.commenceMs).date, team: r.team, opponent: r.opponent,
+    playerName: r.playerName, athleteId: r.athleteId, statKey: r.statKey, point: r.point, side: r.side, selection: r.selection,
+    american: q.american, decimal: q.decimal ?? americanToDecimal(q.american), bookId: q.bookId, floor: r.floor, l20: { hits: r.periods.l20.hits, games: r.periods.l20.games }, actual: null, result: null,
+  }] };
+}
+
+/**
+ * The day's look for the floor ticket (see PICK_STYLE). The lines that pass the floor test are screened on stored
+ * records alone (his minutes, the lineup around him, the matchup, his team's spread): a bench role, a role just cut, a
+ * teammate back or a tough matchup drops a line. The rest are ranked by what stands with them tonight and then by how
+ * deep the floor is, researched best first (FLOOR_RESEARCHED new players a look; `skip` are the players an earlier
+ * look passed on), and the ones that pass make the ticket. Returns {bet, summary, pool}: `pool` is every screened
+ * line, for the measure.
+ */
+async function floorLook(rows, dateKey, now, env, ctx, { deps = {}, taken = new Set(), skip = new Set(), byPlayer = new Map(), research = new Map() } = {}) {
+  const groups = qualifyingRows(rows, dateKey, now, { floor: true }).filter((g) => !taken.has(fold(g.playerName)));
+  const teams = new Map(); const reports = new Map(); const contexts = new Map();
+  const teamOf = async (row) => {
+    const k = `${row.sportKey}|${String(row.team ?? '').toUpperCase()}`;
+    if (!teams.has(k)) teams.set(k, (await loadBundleTeams(env, row.sportKey, [row.team]).catch(() => new Map())).get(String(row.team ?? '').toUpperCase()) ?? null);
+    return teams.get(k);
+  };
+  const reportOf = async (row) => {
+    if (!reports.has(row.sportKey)) reports.set(row.sportKey, deps.injuriesReport ? await deps.injuriesReport(row.sportKey) : await loadInjuries(env, row.sportKey).catch(() => ({ players: {} })));
+    return reports.get(row.sportKey) ?? { players: {} };
+  };
+  const spreadOf = async (row) => {
+    if (deps.spread) return deps.spread(row);
+    if (!contexts.has(row.sportKey)) contexts.set(row.sportKey, await loadContext(env, row.sportKey).catch(() => ({ lines: {} })));
+    const line = contexts.get(row.sportKey)?.lines?.[String(row.team ?? '').toUpperCase()];
+    return Number.isFinite(line?.spread) ? line.spread : null;
+  };
+  const minutesIn = async (row) => {
+    if (deps.edgeMinutes) return deps.edgeMinutes(row);
+    if (!row.athleteId) return [];
+    const team = await teamOf(row).catch(() => null);
+    const me = (team?.players ?? []).find((p) => String(p.id) === String(row.athleteId));
+    return me?.log ? basketballStatRows(me.log, 'minutes', { allSeasons: false }).map((x) => x.value) : [];
+  };
+  const mean = (list) => list.reduce((s, v) => s + v, 0) / list.length;
+  const roles = new Map(); const screened = new Set(); const cases = []; const pool = [];
+  for (const g of groups) {
+    const who = fold(g.playerName);
+    if (!screened.has(who) && screened.size >= FLOOR_SCREEN) continue;
+    if (!roles.has(who)) {
+      const mins = (await minutesIn(g.best)).filter(Number.isFinite);
+      roles.set(who, mins.length < 5 || (mean(mins.slice(0, 10)) >= PICK_EDGE_MINUTES && mean(mins.slice(0, 3)) >= mean(mins.slice(0, 10)) * PICK_MIN_MINUTES_RATIO));
+    }
+    if (!roles.get(who)) continue;
+    screened.add(who);
+    pool.push(poolEntry(g, now));
+    const lineup = deps.lineup ? await deps.lineup(g.best) : await lineupFlags(env, g.best, ctx, { deps: { team: teamOf, report: reportOf, context: async () => null } }).catch(() => []);
+    const spread = await spreadOf(g.best);
+    const found = floorCase(g.best, lineup, { spread });
+    if (found.tough || lineup.some((x) => x.tone === 'bad')) continue;
+    cases.push({ g, lineup, spread, supports: found.supports });
+  }
+  cases.sort((a, b) => (b.supports - a.supports) || (b.g.best.floor.z - a.g.best.floor.z));
+  const ok = []; const passed = []; let researched = 0;
+  for (const { g, lineup, spread } of cases) {
+    const who = fold(g.playerName);
+    if (skip.has(who)) continue;
+    let r = byPlayer.get(who);
+    if (!r) {
+      if (researched >= FLOOR_RESEARCHED) continue;
+      researched += 1;
+      r = await researchPick(g.best, env, ctx, { now, deps: { ...deps, lineup: async () => lineup } });
+      byPlayer.set(who, r);
+      if (r.verdict !== 'post') passed.push({ player: g.playerName, selection: g.best.selection, reasons: r.flags.filter((x) => x.startsWith('pass:')).map((x) => x.slice(6)) });
+    }
+    if (r.verdict !== 'post') continue;
+    // Each of his numbers carries its own case: the builder may take the one that makes the price.
+    for (const line of g.lines) line.caseOf = floorCase(line, lineup, { spread }).reasons.map((x) => x.text);
+    research.set(g.key, r);
+    ok.push(g);
+  }
+  const bet = buildFloorBet(ok);
+  return { bet, pool, summary: { at: now, considered: groups.length, screened: cases.length, researched, passed, posted: Boolean(bet) } };
+}
+
+/** The measure's pool with a look's lines added: one entry a line, the earliest kept, FLOOR_POOL at most. */
+function mergePool(existing, added) {
+  const out = [...(existing ?? [])];
+  const have = new Set(out.map((e) => e.legs?.[0]?.id));
+  for (const e of added ?? []) { if (out.length >= FLOOR_POOL) break; const id = e.legs[0].id; if (!have.has(id)) { have.add(id); out.push(e); } }
+  return out;
 }
 
 /**
@@ -841,6 +1061,7 @@ export async function researchPick(row, env, ctx, { now = Date.now(), deps = {} 
       `Line: ${row.selection} at ${row.american} (${row.book}).`,
       form ? `This season: landed ${form.hits} of ${form.games}${form.low != null ? `; his ${row.side === 'under' ? 'most' : 'fewest'} in a game ${form.low}` : ''}. The line qualified on this season, not on a perfect last 20.` : null,
       row.edge ? `This season: averages ${row.edge.avg} over ${row.edge.games} games; the number asks for ${row.edge.need}${row.side === 'under' ? ' or fewer' : ''}. The line qualified on that average, his recent games and tonight's matchup, not on a perfect record.` : null,
+      row.floor ? `This season: averages ${row.floor.avg} over ${row.floor.games} games, landed ${row.floor.hits} of them; the number asks for ${row.floor.need}; his fewest in a game ${row.floor.low}. The line qualified as a number far under what he usually does.` : null,
       ...(row.edge ? lineup.filter((x) => String(x.key).startsWith('matchup:') && x.tone === 'info').map((f) => `Matchup: ${f.text}`) : []),
       away !== null ? `He is ${away ? 'away' : 'at home'}${theirWin != null ? `; the opponent is given ${Math.round(theirWin * 100)}% to win` : ''}.` : null,
       allowed != null ? `${theirs?.name ?? row.opponent} have allowed ${allowed} points a game over their last five.` : null,
@@ -942,7 +1163,8 @@ export function legRecord(leg, research, now) {
     ...(row.form ? { form: row.form } : {}),
     // An edge line: the room under the number, and the reasons it went up, in the numbers they were found in.
     ...(row.edge ? { edge: row.edge } : {}),
-    ...(research.case?.length ? { case: research.case } : {}),
+    ...(row.floor ? { floor: row.floor } : {}),
+    ...((row.caseOf ?? research.case)?.length ? { case: row.caseOf ?? research.case } : {}),
     series: (row.series ?? []).slice(0, 20),
     note: research.note,
     flags: research.flags,
@@ -1198,7 +1420,8 @@ export function refreshLegs(record, rows, now = Date.now(), reports = {}) {
  * RETRY_MINUTES until its games start, since the rows fill in over the
  * morning. A day stored by an older build is drawn again.
  */
-export async function runTrendPicksDaily(env, ctx, now = Date.now(), { deps = {}, enabled = TREND_ENABLED_SPORTS } = {}) {
+export async function runTrendPicksDaily(env, ctx, now = Date.now(), { deps = {}, enabled = TREND_ENABLED_SPORTS, style = PICK_STYLE } = {}) {
+  const classic = style !== 'floor';
   const dateKey = etParts(now).date;
   const raw = await env.POTD_KV.get(key(dateKey));
   const stored = raw ? JSON.parse(raw) : null;
@@ -1221,7 +1444,21 @@ export async function runTrendPicksDaily(env, ctx, now = Date.now(), { deps = {}
   if (existing?.final) {
     // The edge ticket (see PICK_EDGE_ROOM) is looked for beside tickets already up: they may have posted before its
     // look opened. Hourly, PICK_EDGE_TRIES looks a day, until it posts; a player on a ticket is not put on another.
-    if (!(existing.bets ?? []).some((b) => b.tier === 'edge') && (existing.edge?.tries ?? 0) < PICK_EDGE_TRIES && now - (existing.edge?.at ?? 0) >= RETRY_MINUTES * 60e3) {
+    // The floor ticket (see PICK_STYLE) beside tickets an earlier build's rules put up: one a day, looked for hourly.
+    if (!classic && (existing.bets ?? []).filter((b) => b.tier === 'floor').length < FLOOR_MAX_BETS && (existing.floor?.tries ?? 0) < FLOOR_TRIES && now - (existing.floor?.at ?? 0) >= RETRY_MINUTES * 60e3) {
+      const rows = await loadRows();
+      if (wideLookOpen(rows, dateKey, now)) {
+        const research = new Map();
+        const taken = new Set((existing.bets ?? []).flatMap((b) => b.legs.map((l) => fold(l.playerName))));
+        const skip = new Set(existing.floor?.skip ?? []);
+        const look = await floorLook(rows, dateKey, now, env, ctx, { deps, taken, skip, research });
+        existing = { ...existing, floor: { ...look.summary, tries: (existing.floor?.tries ?? 0) + 1, skip: [...new Set([...skip, ...look.summary.passed.map((x) => fold(x.player))])] }, floorPool: mergePool(existing.floorPool, look.pool) };
+        if (look.bet) existing.bets = [...(existing.bets ?? []), betRecord(look.bet, existing.bets?.length ?? 0, dateKey, research, now, rows)];
+        await env.POTD_KV.put(key(dateKey), JSON.stringify(existing), { expirationTtl: KV_TTL_SECONDS });
+        if (look.bet) return { skipped: false, dateKey, posted: 1, floor: true };
+      }
+    }
+    if (classic && !(existing.bets ?? []).some((b) => b.tier === 'edge') && (existing.edge?.tries ?? 0) < PICK_EDGE_TRIES && now - (existing.edge?.at ?? 0) >= RETRY_MINUTES * 60e3) {
       const rows = await loadRows();
       if (wideLookOpen(rows, dateKey, now)) {
         const research = new Map();
@@ -1251,7 +1488,7 @@ export async function runTrendPicksDaily(env, ctx, now = Date.now(), { deps = {}
   if (existing && now - (existing.checkedAt ?? 0) < RETRY_MINUTES * 60e3) return { skipped: true, reason: 'checked recently', dateKey };
 
   const rows = await loadRows();
-  const groups = qualifyingRows(rows, dateKey, now);
+  const groups = classic ? qualifyingRows(rows, dateKey, now) : qualifyingRows(rows, dateKey, now, { floor: true });
   // Nothing left to draw from and an earlier look found something: the day's games have started. The record keeps
   // what that look found (how many lines qualified, who was researched and why nothing posted), where a late empty
   // look used to write over it and leave a day that read "considered 0".
@@ -1262,7 +1499,7 @@ export async function runTrendPicksDaily(env, ctx, now = Date.now(), { deps = {}
   // Only a line some listed book prices inside LEG_RANGE can sit on a
   // ticket, so a line priced -1100 everywhere is not worth a research
   // call: the day's calls go to the lines that could post.
-  const usable = groups.filter((g) => g.lines.some((l) => l.quotes.some((q) => inRange(q.american, LEG_RANGE))));
+  const usable = classic ? groups.filter((g) => g.lines.some((l) => l.quotes.some((q) => inRange(q.american, LEG_RANGE)))) : [];
   // The research is the player's (minutes, health, role, blowout,
   // matchup), so it runs once per player and every one of his
   // qualifying lines rides on it: his points line at one book and his
@@ -1293,7 +1530,18 @@ export async function runTrendPicksDaily(env, ctx, now = Date.now(), { deps = {}
   const open = wideLookOpen(rows, dateKey, now);
   let edge = existing?.edge ?? null;
   let edgeBet = null;
-  if (open && (edge?.tries ?? 0) < PICK_EDGE_TRIES) {
+  // The floor ticket (see PICK_STYLE): the day's one ticket, looked for once the later look is open, FLOOR_TRIES looks at most.
+  let floor = existing?.floor ?? null;
+  let floorPool = existing?.floorPool ?? [];
+  if (!classic && open && (floor?.tries ?? 0) < FLOOR_TRIES) {
+    const skip = new Set(floor?.skip ?? []);
+    const look = await floorLook(rows, dateKey, now, env, ctx, { deps, skip, byPlayer, research });
+    if (look.bet) built = [look.bet];
+    for (const x of look.summary.passed) passed.push({ selection: x.selection, reasons: x.reasons });
+    floor = { ...look.summary, tries: (floor?.tries ?? 0) + 1, skip: [...new Set([...skip, ...look.summary.passed.map((x) => fold(x.player))])] };
+    floorPool = mergePool(floorPool, look.pool);
+  }
+  if (classic && open && (edge?.tries ?? 0) < PICK_EDGE_TRIES) {
     const taken = new Set(built.flatMap((b) => b.legs.map((l) => fold(l.group.playerName))));
     const look = await edgeLook(rows, dateKey, now, env, ctx, { deps, taken, byPlayer, research });
     edgeBet = look.bet;
@@ -1301,7 +1549,7 @@ export async function runTrendPicksDaily(env, ctx, now = Date.now(), { deps = {}
   }
   // No perfect ticket and no edge ticket: the wider look (see PICK_STRONG_RATE), once it is open. The perfect lines that
   // passed research stay in the pool, a player's strong numbers beside his perfect one, and it makes one ticket at most.
-  const wide = !built.length && !edgeBet && open;
+  const wide = classic && !built.length && !edgeBet && open;
   let strong = null;
   if (wide) {
     const strongGroups = qualifyingRows(rows, dateKey, now, { strong: true });
@@ -1336,6 +1584,9 @@ export async function runTrendPicksDaily(env, ctx, now = Date.now(), { deps = {}
     strong,
     // The edge look: when it last ran, how many lines stood the test, how many had something behind them tonight, who passed research.
     ...(edge ? { edge } : {}),
+    // The floor look: when it last ran, how many lines passed the test and the screen, who the research passed on; and the day's lines for the measure.
+    ...(floor ? { floor } : {}),
+    ...(floorPool.length ? { floorPool } : {}),
     bets,
     passed,
     unused,
@@ -1420,8 +1671,11 @@ export async function runTrendPicksGrading(env, ctx, now = Date.now(), { deps = 
     if (!raw) continue;
     const record = JSON.parse(raw);
     if (record.version !== RECORD_VERSION) continue;
-    const { changed, graded: n } = await gradeBets(record.bets ?? [], env, ctx, now, deps);
+    const { changed: betsChanged, graded: n } = await gradeBets(record.bets ?? [], env, ctx, now, deps);
     graded += n;
+    // The measure's lines are graded with the tickets, and count for nothing but the measure.
+    const { changed: poolChanged } = await gradeBets(record.floorPool ?? [], env, ctx, now, deps);
+    const changed = betsChanged || poolChanged;
     if (changed) await env.POTD_KV.put(key(dateKey), JSON.stringify(record), { expirationTtl: KV_TTL_SECONDS });
   }
   return { graded };
@@ -1474,6 +1728,20 @@ export function betRecordOf(bets) {
   return { wins: count('win'), losses: count('loss'), pushes: count('push'), voids: count('void'), units, risked, roi };
 }
 
+/**
+ * The measure (see PICK_STYLE): over the days' pools, how often a floor line landed against what its price asked, in
+ * all and by how deep the floor was. {lines, hits, rate, priced, byDepth: {'1 to 1.25': {...}, ...}}; null with no line graded.
+ */
+export function floorMeasure(history) {
+  const legs = (history ?? []).flatMap((d) => (d.floorPool ?? []).map((e) => e.legs?.[0])).filter((l) => l && (l.result === 'win' || l.result === 'loss'));
+  if (!legs.length) return null;
+  const sum = (list) => { const hits = list.filter((l) => l.result === 'win').length; const priced = list.reduce((s, l) => s + impliedOf(l.american), 0) / list.length; return { lines: list.length, hits, rate: Math.round((hits / list.length) * 1000) / 1000, priced: Math.round(priced * 1000) / 1000 }; };
+  const depth = (l) => (l.floor?.z >= 1.5 ? '1.5 and deeper' : l.floor?.z >= 1.25 ? '1.25 to 1.5' : '1 to 1.25');
+  const byDepth = {};
+  for (const k of ['1 to 1.25', '1.25 to 1.5', '1.5 and deeper']) { const list = legs.filter((l) => depth(l) === k); if (list.length) byDepth[k] = sum(list); }
+  return { ...sum(legs), byDepth };
+}
+
 /** Today's record and the last `days` days of bets, newest first, with the running record overall and per league. */
 export async function getTrendPicks(env, now = Date.now(), { days = 60 } = {}) {
   const today = etParts(now).date;
@@ -1488,15 +1756,16 @@ export async function getTrendPicks(env, now = Date.now(), { days = 60 } = {}) {
   const bets = history.flatMap((d) => d.bets ?? []);
   const bySport = {};
   for (const sportKey of TREND_ENABLED_SPORTS) bySport[sportKey] = betRecordOf(bets.filter((b) => b.sportKey === sportKey));
-  // How each kind of ticket has done: the perfect test, current form, the wider look and the matchup edge.
+  // How each kind of ticket has done: the perfect test, current form, the wider look, the matchup edge and the high floor.
   const byTier = {};
-  for (const tier of ['perfect', 'form', 'strong', 'edge']) byTier[tier] = betRecordOf(bets.filter((b) => b.tier === tier));
+  for (const tier of ['perfect', 'form', 'strong', 'edge', 'floor']) byTier[tier] = betRecordOf(bets.filter((b) => b.tier === tier));
   return {
     today: history.find((d) => d.date === today) ?? null,
     history,
     record: betRecordOf(bets),
     bySport,
     byTier,
+    floorMeasure: floorMeasure(history),
     books: PICK_BOOKS,
   };
 }

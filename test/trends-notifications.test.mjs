@@ -30,7 +30,7 @@ const users = async () => [{ email: 'a@example.com', username: 'ana' }, { email:
 
 test('the day\'s tickets go to the users who asked, once each, with every leg, the book, the price and the note', async () => {
   const { env, sent, store } = makeEnv();
-  await runTrendPicksDaily(env, ctx, NOW, { deps: { ...deps, rowsFor: async () => [row('a', 'Collin Sexton', -250), row('b', 'LaMelo Ball', -250, { eventId: 'e-2' }), row('c', 'Brandon Miller', -150, { eventId: 'e-3', book: 'fanduel' })] }, enabled: ['basketball_nba'] });
+  await runTrendPicksDaily(env, ctx, NOW, { deps: { ...deps, rowsFor: async () => [row('a', 'Collin Sexton', -250), row('b', 'LaMelo Ball', -250, { eventId: 'e-2' }), row('c', 'Brandon Miller', -150, { eventId: 'e-3', book: 'fanduel' })] }, enabled: ['basketball_nba'], style: 'classic' });
   assert.equal(await sendTicketNotifications(env, NOW, { deps: { users } }), 2, 'two tickets, both new');
   assert.equal(sent.length, 2, 'one email per user');
   assert.equal(sent[0].subject, "Pixel's Picks for Tue, Oct 27: 2 tickets");
@@ -48,7 +48,7 @@ test('the day\'s tickets go to the users who asked, once each, with every leg, t
 
 test('the weekly report tallies the week\'s settled tickets overall and per league, lists each, and says so when none settled', async () => {
   const { env, sent } = makeEnv();
-  await runTrendPicksDaily(env, ctx, NOW, { deps: { ...deps, rowsFor: async () => [row('a', 'Collin Sexton', -250), row('b', 'LaMelo Ball', -250, { eventId: 'e-2' })] }, enabled: ['basketball_nba'] });
+  await runTrendPicksDaily(env, ctx, NOW, { deps: { ...deps, rowsFor: async () => [row('a', 'Collin Sexton', -250), row('b', 'LaMelo Ball', -250, { eventId: 'e-2' })] }, enabled: ['basketball_nba'], style: 'classic' });
   const later = NOW + 20 * 3.6e6;
   await runTrendPicksGrading(env, ctx, later, { deps: { actual: async () => 12 } });
   const { sections, lines, settled } = await weeklyTicketSummary(env, later);

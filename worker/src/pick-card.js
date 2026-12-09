@@ -28,7 +28,7 @@ export const legWords = (l) => `${l.side === 'under' ? 'Under' : 'Over'} ${l.poi
 /** Where the player stands: "20/20 last 20", from the leg's periods. */
 export const formWords = (l) => { const p = l.periods?.l20; return p?.games ? `${p.hits ?? Math.round((p.rate ?? 0) * p.games)}/${p.games} last ${p.games}` : ''; };
 /** The tier's words. */
-export const tierWords = (bet) => (bet.tier === 'perfect' ? 'PERFECT 20/20' : bet.mvp ? 'MVP PICK' : 'STRONG');
+export const tierWords = (bet) => (bet.tier === 'perfect' ? 'PERFECT 20/20' : bet.mvp ? 'MVP PICK' : bet.tier === 'floor' ? 'HIGH FLOOR' : bet.tier === 'edge' ? 'MATCHUP EDGE' : bet.tier === 'form' ? 'FORM' : 'STRONG');
 
 export function pickCardSvg(bet, { logo = null } = {}) {
   const legs = (bet.legs ?? []).slice(0, 8);
