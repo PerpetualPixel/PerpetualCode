@@ -320,18 +320,30 @@ export const FLOOR_RESEARCHED = 4;
 export const FLOOR_TRIES = 8;
 export const FLOOR_MAX_BETS = 1;
 export const FLOOR_POOL = 60;
+/** The floor test's numbers in one place, so the preview can set another setting beside the one in use. */
+export const FLOOR_RULE = { season: FLOOR_SEASON_RATE, l20: FLOOR_L20, l5: 1, z: FLOOR_Z, leg: FLOOR_LEG };
+/**
+ * The settings the preview sets side by side (floorPreview): the one in use, the same test with shorter legs let in,
+ * and two looser tests at the same prices. For judging a change on a real board before it is made.
+ */
+export const FLOOR_VARIANTS = {
+  'in use': FLOOR_RULE,
+  'legs to -1200': { ...FLOOR_RULE, leg: [-1200, -250] },
+  'looser: 80% season, 4 of 5, 85% of 20, 0.75 sd': { season: 0.8, l20: 0.85, l5: 0.8, z: 0.75, leg: FLOOR_LEG },
+  'loosest: 75% season, 4 of 5, 80% of 20, 0.5 sd': { season: 0.75, l20: 0.8, l5: 0.8, z: 0.5, leg: FLOOR_LEG },
+};
 
 /**
  * A line's floor: {year, games, hits, avg, sd, need, z, low}, or null when the line is not a floor leg. `z` is how
  * many standard deviations of his season the number sits under his season average, `low` his worst game this season.
  */
-export function floorLine(r, now = Date.now()) {
+export function floorLine(r, now = Date.now(), rule = FLOOR_RULE) {
   if (!r || r.noLog || Number.isFinite(r.prob) || r.injury?.level === 'out' || r.side !== 'over') return null;
   if (!FLOOR_SPORTS.includes(r.sportKey) || !FLOOR_STATS.includes(r.statKey)) return null;
   const p = r.periods ?? {}; const year = r.seasons?.[0]; const s = year ? p[`s${year}`] : null;
   const point = Number(r.point);
   if (!s || s.games < FLOOR_SEASON_GAMES || !Number.isFinite(s.avg) || !Number.isFinite(point)) return null;
-  if (!(s.rate >= FLOOR_SEASON_RATE) || !(p.l5?.games >= 5 && p.l5.rate === 1) || !(p.l20?.games >= 15 && p.l20.rate >= FLOOR_L20)) return null;
+  if (!(s.rate >= rule.season) || !(p.l5?.games >= 5 && p.l5.rate >= rule.l5) || !(p.l20?.games >= 15 && p.l20.rate >= rule.l20)) return null;
   if (p.h2h?.games >= 2 && p.h2h.rate < PICK_STRONG_H2H) return null;
   if (!playingNow(r, now)) return null;
   const values = (r.series ?? []).filter((g) => g.season === year).map((g) => Number(g.value)).filter(Number.isFinite);
@@ -339,7 +351,7 @@ export function floorLine(r, now = Date.now()) {
   const m = values.reduce((a, v) => a + v, 0) / values.length;
   const sd = Math.sqrt(values.reduce((a, v) => a + (v - m) ** 2, 0) / (values.length - 1));
   const need = overNeed(point);
-  if (!(sd > 0) || !((s.avg - need) / sd >= FLOOR_Z)) return null;
+  if (!(sd > 0) || !((s.avg - need) / sd >= rule.z)) return null;
   return { year, games: s.games, hits: s.hits, avg: round1(s.avg), sd: round1(sd), need, z: Math.round(((s.avg - need) / sd) * 100) / 100, low: Math.min(...values) };
 }
 
@@ -473,7 +485,7 @@ export const inRange = (american, [lo, hi]) => american >= lo && american <= hi;
  * quotes a ticket can use (inside LEG_RANGE) that the hit rate beats by
  * PICK_STRONG_EDGE. Ranked by hit rate first.
  */
-export function qualifyingRows(rows, dateKey, now, { strong = false, edge = false, floor = false } = {}) {
+export function qualifyingRows(rows, dateKey, now, { strong = false, edge = false, floor = false, floorRule = FLOOR_RULE } = {}) {
   const groups = new Map();
   for (const r of rows ?? []) {
     if (!r || r.commenceMs <= now || etParts(r.commenceMs).date !== dateKey) continue;
@@ -482,9 +494,9 @@ export function qualifyingRows(rows, dateKey, now, { strong = false, edge = fals
     let quotes; let tier = null; let form = null; let room = null; let base = null;
     if (floor) {
       // The high floor (see PICK_STYLE): his rule and a standard deviation under the average, at a price that agrees.
-      base = floorLine(r, now);
+      base = floorLine(r, now, floorRule);
       if (!base) continue;
-      quotes = pickQuotes(r).filter((q) => q.bookId !== PRIZEPICKS && inRange(q.american, FLOOR_LEG));
+      quotes = pickQuotes(r).filter((q) => q.bookId !== PRIZEPICKS && inRange(q.american, floorRule.leg));
       tier = 'floor';
     } else if (edge) {
       // The matchup edge's first two parts (see PICK_EDGE_ROOM); what is behind it tonight is read after (edgeLook).
@@ -669,9 +681,9 @@ export function buildEdgeBet(groups) {
  * one nearest FLOOR_BAND, from different games where it can be, from the better-ranked groups. One ticket, or null.
  */
 const offFloorBand = (american) => (american < FLOOR_BAND[0] ? FLOOR_BAND[0] - american : american > FLOOR_BAND[1] ? american - FLOOR_BAND[1] : 0);
-export function buildFloorBet(groups) {
+export function buildFloorBet(groups, rule = FLOOR_RULE) {
   const list = groups ?? [];
-  const opts = (g) => g.lines.flatMap((line) => line.quotes.filter((q) => q.bookId !== PRIZEPICKS && inRange(q.american, FLOOR_LEG))
+  const opts = (g) => g.lines.flatMap((line) => line.quotes.filter((q) => q.bookId !== PRIZEPICKS && inRange(q.american, rule.leg))
     .map((q) => ({ group: g, line, bookId: q.bookId, american: q.american, decimal: q.decimal ?? americanToDecimal(q.american), link: q.link ?? null })));
   let best = null;
   for (let i = 0; i < list.length; i++) for (let j = i + 1; j < list.length; j++) {
@@ -771,6 +783,29 @@ async function floorLook(rows, dateKey, now, env, ctx, { deps = {}, taken = new 
   const bet = buildFloorBet(ok);
   // With no ticket, what the board held: how the passing lines were priced and what the band's lines missed.
   return { bet, pool, summary: { at: now, considered: groups.length, screened: cases.length, researched, passed, posted: Boolean(bet), ...(bet ? {} : { why: floorWhy(rows, dateKey, now) }) } };
+}
+
+/**
+ * What a day's board would give the floor ticket under each setting (FLOOR_VARIANTS), from the stored lines alone: no
+ * screen, no research, nothing posted or kept. {date, at, why, variants: {name: {players, lines, ticket}}}: `ticket`
+ * is the pair the builder would take, each leg with its price, depth and season record, or null. `dateKey` is the
+ * Eastern day (today's by default; tomorrow's lines are on the board from the morning before).
+ */
+export async function floorPreview(env, dateKey = null, now = Date.now(), { deps = {} } = {}) {
+  const day = dateKey ?? etParts(now).date;
+  const rows = [];
+  for (const sportKey of FLOOR_SPORTS) rows.push(...((deps.rowsFor ? await deps.rowsFor(sportKey) : await getTrends(env, sportKey).then((t) => attachSeries(t?.rows, t?.logs))) ?? []));
+  const variants = {};
+  for (const [name, rule] of Object.entries(FLOOR_VARIANTS)) {
+    const groups = qualifyingRows(rows, day, now, { floor: true, floorRule: rule });
+    const bet = buildFloorBet(groups, rule);
+    variants[name] = {
+      players: new Set(groups.map((g) => fold(g.playerName))).size,
+      lines: groups.reduce((n, g) => n + g.lines.length, 0),
+      ticket: bet ? { american: bet.american, book: pickBookName(bet.legs[0].bookId), legs: bet.legs.map((l) => ({ selection: l.line.selection, american: l.american, z: l.line.floor.z, season: `${l.line.floor.hits}/${l.line.floor.games}`, l20: `${l.line.periods.l20.hits}/${l.line.periods.l20.games}`, avg: l.line.floor.avg, need: l.line.floor.need })) } : null,
+    };
+  }
+  return { date: day, at: now, why: floorWhy(rows, day, now), variants };
 }
 
 /** The measure's pool with a look's lines added: one entry a line, the earliest kept, FLOOR_POOL at most. */
