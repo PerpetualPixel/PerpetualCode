@@ -344,6 +344,49 @@ export function floorLine(r, now = Date.now()) {
 }
 
 /**
+ * Why a day has the floor lines it has (2026-12-09: the first full day's look found none on a five-game slate, and
+ * said nothing of why). Over today's NBA overs on the floor's stats: how many pass the floor test and where their
+ * best price at a listed book sits against FLOOR_LEG (`short` of it, `inBand`, `long`), and of the lines a book
+ * prices inside the band, which part of the test each misses first. `nearest` are the passing lines priced closest
+ * to the band, `closest` the band's lines that miss by the least depth: the numbers a setting would be judged on.
+ */
+export function floorWhy(rows, dateKey, now = Date.now()) {
+  const out = { lines: 0, pass: 0, short: 0, inBand: 0, long: 0, unpriced: 0, band: 0, bandMiss: {}, nearest: [], closest: [] };
+  const near = []; const close = [];
+  for (const r of rows ?? []) {
+    if (!r || r.commenceMs <= now || etParts(r.commenceMs).date !== dateKey || r.noLog || Number.isFinite(r.prob) || r.side !== 'over') continue;
+    if (!FLOOR_SPORTS.includes(r.sportKey) || !FLOOR_STATS.includes(r.statKey)) continue;
+    out.lines += 1;
+    const quotes = pickQuotes(r).filter((q) => q.bookId !== PRIZEPICKS);
+    const best = quotes[0]?.american ?? null;
+    const base = floorLine(r, now);
+    if (base) {
+      out.pass += 1;
+      if (best == null) out.unpriced += 1; else if (best < FLOOR_LEG[0]) { out.short += 1; near.push({ selection: r.selection, american: best, z: base.z }); } else if (best > FLOOR_LEG[1]) out.long += 1; else out.inBand += 1;
+    }
+    if (!quotes.some((q) => inRange(q.american, FLOOR_LEG))) continue;
+    out.band += 1;
+    if (base) continue;
+    const p = r.periods ?? {}; const year = r.seasons?.[0]; const s = year ? p[`s${year}`] : null;
+    const values = (r.series ?? []).filter((g) => g.season === year).map((g) => Number(g.value)).filter(Number.isFinite);
+    const m = values.length ? values.reduce((a, v) => a + v, 0) / values.length : 0;
+    const sd = values.length > 1 ? Math.sqrt(values.reduce((a, v) => a + (v - m) ** 2, 0) / (values.length - 1)) : 0;
+    const z = s && sd > 0 ? (s.avg - overNeed(Number(r.point))) / sd : null;
+    const miss = !s || s.games < FLOOR_SEASON_GAMES || values.length < 8 ? 'games this season'
+      : !(s.rate >= FLOOR_SEASON_RATE) ? 'season rate'
+        : !(p.l5?.games >= 5 && p.l5.rate === 1) ? 'last five'
+          : !(p.l20?.games >= 15 && p.l20.rate >= FLOOR_L20) ? 'last twenty'
+            : p.h2h?.games >= 2 && p.h2h.rate < PICK_STRONG_H2H ? 'this opponent'
+              : !(z >= FLOOR_Z) ? 'depth under the average' : 'other';
+    out.bandMiss[miss] = (out.bandMiss[miss] ?? 0) + 1;
+    if (s && z != null) close.push({ selection: r.selection, american: quotes.find((q) => inRange(q.american, FLOOR_LEG)).american, z: Math.round(z * 100) / 100, season: `${s.hits}/${s.games}`, l20: p.l20 ? `${p.l20.hits}/${p.l20.games}` : null, l5: p.l5 ? `${p.l5.hits}/${p.l5.games}` : null, miss });
+  }
+  out.nearest = near.sort((a, b) => b.american - a.american).slice(0, 8);
+  out.closest = close.sort((a, b) => b.z - a.z).slice(0, 12);
+  return out;
+}
+
+/**
  * The case for a floor leg: {reasons: [{key, text}], supports, tough}. The floor is the ground; `supports` counts what
  * stands with it tonight (a soft matchup, a clean record against this opponent, his team favoured without a blowout in
  * sight), which ranks the legs and never makes one. `spread` is his team's own (negative for a favourite), or null.
@@ -726,7 +769,8 @@ async function floorLook(rows, dateKey, now, env, ctx, { deps = {}, taken = new 
     ok.push(g);
   }
   const bet = buildFloorBet(ok);
-  return { bet, pool, summary: { at: now, considered: groups.length, screened: cases.length, researched, passed, posted: Boolean(bet) } };
+  // With no ticket, what the board held: how the passing lines were priced and what the band's lines missed.
+  return { bet, pool, summary: { at: now, considered: groups.length, screened: cases.length, researched, passed, posted: Boolean(bet), ...(bet ? {} : { why: floorWhy(rows, dateKey, now) }) } };
 }
 
 /** The measure's pool with a look's lines added: one entry a line, the earliest kept, FLOOR_POOL at most. */

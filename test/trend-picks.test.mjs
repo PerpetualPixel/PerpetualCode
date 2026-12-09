@@ -11,7 +11,7 @@ import {
   qualifyingRows, researchPick, runTrendPicksDaily, runTrendPicksGrading, getTrendPicks, settle, settleBet, parseVerdict, buildBets, pickQuotes, refreshLegs,
   PICK_MIN_GAMES, PICK_MAX_BETS, PICK_BOOKS, TICKET_UNITS, bestOnBoard, PICK_RULES, wideLookOpen, strongEdge, PICK_STRONG_EDGE, vettedBoard, BOARD_CHECKS,
   currentForm, formEdge, scriptRisk, allowedLastFive, matchWinProb, PICK_FORM_MIN_GAMES, PICK_FORM_EDGE, PARLAY_BAND, SCRIPT_PASS,
-  edgeRoom, edgeCase, buildEdgeBet, floorLine, floorCase, buildFloorBet, floorMeasure, PICK_STYLE, FLOOR_LEG,
+  edgeRoom, edgeCase, buildEdgeBet, floorLine, floorCase, buildFloorBet, floorMeasure, floorWhy, PICK_STYLE, FLOOR_LEG,
 } from '../worker/src/trend-picks.js';
 
 const NOW = Date.parse('2026-10-27T15:00:00Z'); // 11am ET Oct 27
@@ -1088,4 +1088,19 @@ test('the floor look waits for the later look, is tried again while nothing post
   assert.deepEqual(JSON.parse(old.store.get('trendpicks:2026-10-27')).bets.map((b) => b.tier), ['perfect']);
   const added = await runTrendPicksDaily(old.env, ctx, NOW + 3600e3, { deps: { ...deps, rowsFor: async () => both }, enabled: ['basketball_nba'] });
   assert.deepEqual([added.posted, added.floor, JSON.parse(old.store.get('trendpicks:2026-10-27')).bets.map((b) => [b.id, b.tier])], [1, true, [['2026-10-27:1', 'perfect'], ['2026-10-27:2', 'floor']]]);
+});
+
+test('a day with no floor ticket says what the board held: how the passing lines were priced, and what the lines inside the price band missed', () => {
+  const rows = [
+    floorRow('deep', { player: 'A Deep', american: -1500 }), // passes, priced past the band
+    floorRow('ok', { player: 'B Fits', american: -400 }), // passes, inside it
+    floorRow('thin', { player: 'C Thin', american: -300, point: 13.5 }), // inside the band, a number inside his swing
+    floorRow('cold', { player: 'D Cold', american: -350, l5: period(0.8, 5) }), // inside the band, four of the last five
+    floorRow('three', { player: 'E Threes', american: -300, statKey: 'threes' }), // not a floor stat: not counted
+  ];
+  const why = floorWhy(rows, '2026-10-27', NOW);
+  assert.deepEqual([why.lines, why.pass, why.short, why.inBand, why.long, why.band], [4, 2, 1, 1, 0, 3]);
+  assert.deepEqual(why.bandMiss, { 'depth under the average': 1, 'last five': 1 });
+  assert.deepEqual(why.nearest, [{ selection: 'A Deep Over 9.5 Pts', american: -1500, z: why.nearest[0].z }]);
+  assert.deepEqual(why.closest.map((c) => [c.selection, c.american, c.miss]), [['D Cold Over 9.5 Pts', -350, 'last five'], ['C Thin Over 13.5 Pts', -300, 'depth under the average']]);
 });
