@@ -27,6 +27,10 @@ export const RULES = {
   'capper + 20% room': (n, c) => RULES['capper: 85% season, 5 of 5, 90% of L20'](n, c) && c.avg >= n * 1.2,
   'capper + 35% room': (n, c) => RULES['capper: 85% season, 5 of 5, 90% of L20'](n, c) && c.avg >= n * 1.35,
   'capper + 50% room': (n, c) => RULES['capper: 85% season, 5 of 5, 90% of L20'](n, c) && c.avg >= n * 1.5,
+  // The settings the preview sets side by side (worker/src/trend-picks.js FLOOR_VARIANTS).
+  'floor in use: capper and 1 sd under': (n, c) => RULES['capper: 85% season, 5 of 5, 90% of L20'](n, c) && n <= c.avg - c.sd,
+  'floor looser: 80% season, 4 of 5, 85% of L20, 0.75 sd': (n, c) => rate(c.season, n) >= 0.8 && rate(c.l5, n) >= 0.8 && rate(c.l20, n) >= 0.85 && n <= c.avg - 0.75 * c.sd,
+  'floor loosest: 75% season, 4 of 5, 80% of L20, 0.5 sd': (n, c) => rate(c.season, n) >= 0.75 && rate(c.l5, n) >= 0.8 && rate(c.l20, n) >= 0.8 && n <= c.avg - 0.5 * c.sd,
   '1 sd under the average, 90% of L20': (n, c) => n <= c.avg - c.sd && rate(c.l20, n) >= 0.9,
   '1.25 sd under, 90% of L20': (n, c) => n <= c.avg - 1.25 * c.sd && rate(c.l20, n) >= 0.9,
   '1.5 sd under, 90% of L20': (n, c) => n <= c.avg - 1.5 * c.sd && rate(c.l20, n) >= 0.9,
