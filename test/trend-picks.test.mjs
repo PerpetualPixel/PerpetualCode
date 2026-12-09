@@ -11,7 +11,7 @@ import {
   qualifyingRows, researchPick, runTrendPicksDaily, runTrendPicksGrading, getTrendPicks, settle, settleBet, parseVerdict, buildBets, pickQuotes, refreshLegs,
   PICK_MIN_GAMES, PICK_MAX_BETS, PICK_BOOKS, TICKET_UNITS, bestOnBoard, PICK_RULES, wideLookOpen, strongEdge, PICK_STRONG_EDGE, vettedBoard, BOARD_CHECKS,
   currentForm, formEdge, scriptRisk, allowedLastFive, matchWinProb, PICK_FORM_MIN_GAMES, PICK_FORM_EDGE, PARLAY_BAND, SCRIPT_PASS,
-  edgeRoom, edgeCase, buildEdgeBet,
+  edgeRoom, edgeCase, buildEdgeBet, floorLine, floorCase, buildFloorBet, floorMeasure, PICK_STYLE, FLOOR_LEG,
 } from '../worker/src/trend-picks.js';
 
 const NOW = Date.parse('2026-10-27T15:00:00Z'); // 11am ET Oct 27
@@ -190,7 +190,7 @@ test('the day researches the ranked groups, builds the tickets from the ones tha
     context: async () => null,
     model: async () => '{"verdict":"post","reason":"ok","note":"none"}',
   };
-  const r = await runTrendPicksDaily(env, ctx, NOW, { deps, enabled: ['basketball_nba'] });
+  const r = await runTrendPicksDaily(env, ctx, NOW, { deps, enabled: ['basketball_nba'], style: 'classic' });
   assert.equal(r.posted, 2);
   assert.equal(r.considered, 5);
   const rec = JSON.parse(store.get('trendpicks:2026-10-27'));
@@ -212,19 +212,19 @@ test('the day researches the ranked groups, builds the tickets from the ones tha
     row('h2', { player: 'Jrue Holiday', american: -261, books: { draftkings: -261 }, statKey: 'points', point: 7.5, team: 'POR', eventId: 'e-9' }),
     row('w1', { player: 'Robert Williams', american: -348, books: { draftkings: -348 }, statKey: 'rebounds', point: 4.5, team: 'POR', eventId: 'e-9' }),
   ];
-  await runTrendPicksDaily(multi.env, ctx, NOW, { deps: { ...deps, rowsFor: async () => mrows, minutes: async (r) => { calls.push(r.playerName); return Array(20).fill(32); } }, enabled: ['basketball_nba'] });
+  await runTrendPicksDaily(multi.env, ctx, NOW, { deps: { ...deps, rowsFor: async () => mrows, minutes: async (r) => { calls.push(r.playerName); return Array(20).fill(32); } }, enabled: ['basketball_nba'], style: 'classic' });
   const mrec = JSON.parse(multi.store.get('trendpicks:2026-10-27'));
   assert.deepEqual(calls, ['Jrue Holiday', 'Robert Williams'], 'one research call per player');
   assert.deepEqual(mrec.bets.map((b) => [b.type, b.book, b.american, b.legs.map((l) => l.selection)]), [['parlay', 'DraftKings', -128, ['Jrue Holiday Over 7.5 Pts', 'Robert Williams Over 4.5 Pts']]]);
   assert.deepEqual(mrec.unused, []);
   assert.equal(rec.final, true);
   assert.equal(rec.bets[0].status, 'pending');
-  assert.equal((await runTrendPicksDaily(env, ctx, NOW + 60e3, { deps, enabled: ['basketball_nba'] })).reason, 'posted');
+  assert.equal((await runTrendPicksDaily(env, ctx, NOW + 60e3, { deps, enabled: ['basketball_nba'], style: 'classic' })).reason, 'posted');
 
   // A parlay day: two -250s on DraftKings make one ticket at -104, the third line rides straight.
   const parlayDay = makeKvStore();
   const prows = [row('a', { american: -250, books: { draftkings: -250 } }), row('b', { american: -250, player: 'LaMelo Ball', books: { draftkings: -250 }, eventId: 'e-2' }), row('c', { american: -150, player: 'Brandon Miller', books: { fanduel: -150 }, eventId: 'e-3' })];
-  await runTrendPicksDaily(parlayDay.env, ctx, NOW, { deps: { ...deps, rowsFor: async () => prows }, enabled: ['basketball_nba'] });
+  await runTrendPicksDaily(parlayDay.env, ctx, NOW, { deps: { ...deps, rowsFor: async () => prows }, enabled: ['basketball_nba'], style: 'classic' });
   const prec = JSON.parse(parlayDay.store.get('trendpicks:2026-10-27'));
   assert.deepEqual(prec.bets.map((b) => [b.type, b.legs.map((l) => l.playerName), b.american, b.book]), [['parlay', ['Collin Sexton', 'LaMelo Ball'], -104, 'DraftKings'], ['straight', ['Brandon Miller'], -150, 'FanDuel']]);
   assert.equal(prec.bets[0].link, null, 'a parlay has no single deep link');
@@ -233,14 +233,14 @@ test('the day researches the ranked groups, builds the tickets from the ones tha
   // A day stored by the older build is drawn again, whatever it said.
   const old = makeKvStore();
   old.store.set('trendpicks:2026-10-27', JSON.stringify({ version: 2, date: '2026-10-27', final: true, checkedAt: NOW, bets: [] }));
-  assert.equal((await runTrendPicksDaily(old.env, ctx, NOW + 60e3, { deps, enabled: ['basketball_nba'] })).posted, 2);
+  assert.equal((await runTrendPicksDaily(old.env, ctx, NOW + 60e3, { deps, enabled: ['basketball_nba'], style: 'classic' })).posted, 2);
 
   // A day with nothing qualifying is checked again in an hour, not every tick.
   const empty = makeKvStore();
   const none = { ...deps, rowsFor: async () => [row('x', { rate: 0.8 })] };
-  assert.equal((await runTrendPicksDaily(empty.env, ctx, NOW, { deps: none, enabled: ['basketball_nba'] })).posted, 0);
-  assert.equal((await runTrendPicksDaily(empty.env, ctx, NOW + 10 * 60e3, { deps: none, enabled: ['basketball_nba'] })).reason, 'checked recently');
-  assert.equal((await runTrendPicksDaily(empty.env, ctx, NOW + 61 * 60e3, { deps: none, enabled: ['basketball_nba'] })).skipped, false);
+  assert.equal((await runTrendPicksDaily(empty.env, ctx, NOW, { deps: none, enabled: ['basketball_nba'], style: 'classic' })).posted, 0);
+  assert.equal((await runTrendPicksDaily(empty.env, ctx, NOW + 10 * 60e3, { deps: none, enabled: ['basketball_nba'], style: 'classic' })).reason, 'checked recently');
+  assert.equal((await runTrendPicksDaily(empty.env, ctx, NOW + 61 * 60e3, { deps: none, enabled: ['basketball_nba'], style: 'classic' })).skipped, false);
 });
 
 test('a ticket settles like the book settles it: a lost leg loses it, a pushed or voided leg drops out and it pays at the legs left, nothing left is a push', () => {
@@ -273,7 +273,7 @@ test('bets are graded leg by leg off the game log once the games are over, a no-
   const { env } = makeKvStore();
   const rows = [row('a', { american: -250, books: { draftkings: -250 } }), row('b', { player: 'LaMelo Ball', american: -250, point: 5, side: 'under', statKey: 'assists', books: { draftkings: -250 }, eventId: 'e-2' })];
   const deps = { rowsFor: async () => rows, minutes: async () => Array(20).fill(32), context: async () => null, model: async () => '{"verdict":"post","reason":"ok","note":"none"}' };
-  await runTrendPicksDaily(env, ctx, NOW, { deps, enabled: ['basketball_nba'] });
+  await runTrendPicksDaily(env, ctx, NOW, { deps, enabled: ['basketball_nba'], style: 'classic' });
   assert.equal(settle({ point: 9.5, side: 'over' }, 10), 'win');
   assert.equal(settle({ point: 9.5, side: 'over' }, 9), 'loss');
   assert.equal(settle({ point: 5, side: 'under' }, 5), 'push');
@@ -302,11 +302,11 @@ test('a pending ticket never moves what is tracked: a moved number is noted as c
   const deps = { minutes: async () => Array(20).fill(32), context: async () => null, model: async () => '{"verdict":"post","reason":"ok","note":"none"}' };
   const brown = (point, extra = {}) => row(`jb-${point}`, { player: 'Jaylen Brown', american: -137, point, books: { prizepicks: -137 }, team: 'PHI', eventId: 'e-phi', ...extra });
   const murray = (american) => row('dm', { player: 'Dejounte Murray', american, point: 0.5, statKey: 'steals', books: { prizepicks: american }, team: 'NO', eventId: 'e-no' });
-  await runTrendPicksDaily(env, ctx, NOW, { deps: { ...deps, rowsFor: async () => [brown(13.5), murray(-137)] }, enabled: ['basketball_nba'] });
+  await runTrendPicksDaily(env, ctx, NOW, { deps: { ...deps, rowsFor: async () => [brown(13.5), murray(-137)] }, enabled: ['basketball_nba'], style: 'classic' });
   let rec = JSON.parse(store.get('trendpicks:2026-10-27'));
   assert.deepEqual(rec.bets.map((b) => [b.shape, b.legs.map((l) => l.point)]), [['power2', [13.5, 0.5]]]);
   // The projection moves to 14.5 and the 14.5 still landed every game: the leg stays on the 13.5, notes the 14.5, and says the ticket tracks the 13.5.
-  const later = await runTrendPicksDaily(env, ctx, NOW + 60e3, { deps: { ...deps, rowsFor: async () => [brown(14.5), murray(-137)] }, enabled: ['basketball_nba'] });
+  const later = await runTrendPicksDaily(env, ctx, NOW + 60e3, { deps: { ...deps, rowsFor: async () => [brown(14.5), murray(-137)] }, enabled: ['basketball_nba'], style: 'classic' });
   assert.deepEqual(later, { skipped: true, reason: 'posted', dateKey: '2026-10-27', refreshed: 1 });
   rec = JSON.parse(store.get('trendpicks:2026-10-27'));
   let leg = rec.bets[0].legs[0];
@@ -319,9 +319,9 @@ test('a pending ticket never moves what is tracked: a moved number is noted as c
   assert.equal(rec.bets[0].american, 200);
   assert.equal(rec.refreshedAt, NOW + 60e3);
   // Nothing moved: nothing written.
-  assert.equal((await runTrendPicksDaily(env, ctx, NOW + 120e3, { deps: { ...deps, rowsFor: async () => [brown(14.5), murray(-137)] }, enabled: ['basketball_nba'] })).refreshed, 0);
+  assert.equal((await runTrendPicksDaily(env, ctx, NOW + 120e3, { deps: { ...deps, rowsFor: async () => [brown(14.5), murray(-137)] }, enabled: ['basketball_nba'], style: 'classic' })).refreshed, 0);
   // It moves again to a number that has missed: still the 13.5 tracked; the warning names the record and says not to add the 16.5 without the 13.5.
-  await runTrendPicksDaily(env, ctx, NOW + 180e3, { deps: { ...deps, rowsFor: async () => [brown(16.5, { rate: 0.9 }), murray(-137)] }, enabled: ['basketball_nba'] });
+  await runTrendPicksDaily(env, ctx, NOW + 180e3, { deps: { ...deps, rowsFor: async () => [brown(16.5, { rate: 0.9 }), murray(-137)] }, enabled: ['basketball_nba'], style: 'classic' });
   rec = JSON.parse(store.get('trendpicks:2026-10-27'));
   leg = rec.bets[0].legs[0];
   assert.equal(leg.point, 13.5);
@@ -330,7 +330,7 @@ test('a pending ticket never moves what is tracked: a moved number is noted as c
   assert.deepEqual(leg.moves.map((m) => [m.from, m.to]), [[13.5, 14.5], [14.5, 16.5]]);
   assert.match(leg.warning, /landed 18 of the last 20.*Not used for tracking: the ticket stays on the 13\.5\. Do not add the 16\.5 to your slip unless you got the 13\.5/);
   // The 13.5 comes back: the note clears and the price follows again.
-  await runTrendPicksDaily(env, ctx, NOW + 240e3, { deps: { ...deps, rowsFor: async () => [brown(13.5, { american: -150, books: { prizepicks: -150 } }), murray(-137)] }, enabled: ['basketball_nba'] });
+  await runTrendPicksDaily(env, ctx, NOW + 240e3, { deps: { ...deps, rowsFor: async () => [brown(13.5, { american: -150, books: { prizepicks: -150 } }), murray(-137)] }, enabled: ['basketball_nba'], style: 'classic' });
   leg = JSON.parse(store.get('trendpicks:2026-10-27')).bets[0].legs[0];
   assert.equal(leg.current, null);
   assert.equal(leg.warning, null);
@@ -397,7 +397,7 @@ test('no PrizePicks ticket on an alternate number: the quote is dropped, and a p
   const oldLeg = (name, team) => ({ playerName: name, team, eventId: 'e-x', statKey: 'points', side: 'over', point: 5.5, selection: `${name} Over 5.5 Pts`, bookId: 'prizepicks', american: -137, decimal: 1.73, commenceMs: NOW + 8 * 3.6e6, marketLabel: 'Points (alt)' });
   store.set('trendpicks:2026-10-27', JSON.stringify({ version: 6, date: '2026-10-27', generatedAt: NOW - 3.6e6, checkedAt: NOW - 3.6e6, final: true, considered: 2, usable: 2, bets: [{ id: 'old', status: 'pending', commenceMs: NOW + 8 * 3.6e6, shape: 'power2', units: 1, legs: [oldLeg('Tre Jones', 'CHI'), oldLeg('VJ Edgecombe', 'PHI')] }], passed: [], unused: [] }));
   const rows = [row('a', { player: 'Collin Sexton', american: -140, books: { draftkings: -140 } }), row('b', { player: 'LaMelo Ball', american: -130, books: { draftkings: -130 }, eventId: 'e-2' })];
-  const r = await runTrendPicksDaily(env, ctx, NOW, { deps: { ...deps, rowsFor: async () => rows }, enabled: ['basketball_nba'] });
+  const r = await runTrendPicksDaily(env, ctx, NOW, { deps: { ...deps, rowsFor: async () => rows }, enabled: ['basketball_nba'], style: 'classic' });
   assert.equal(r.skipped, false, 'drawn again, not "posted"');
   const rec = JSON.parse(store.get('trendpicks:2026-10-27'));
   assert.equal(rec.rules, PICK_RULES);
@@ -405,14 +405,14 @@ test('no PrizePicks ticket on an alternate number: the quote is dropped, and a p
   assert.equal(rec.generatedAt, NOW - 3.6e6, 'the day keeps its first draw time');
   assert.deepEqual(rec.bets.map((b) => [b.bookId, b.legs.map((l) => l.playerName)]).sort(), [['draftkings', ['Collin Sexton']], ['draftkings', ['LaMelo Ball']]], 'two straights: the pair would parlay past +150');
   // Drawn under the current rules: posted stands.
-  assert.equal((await runTrendPicksDaily(env, ctx, NOW + 60e3, { deps: { ...deps, rowsFor: async () => rows }, enabled: ['basketball_nba'] })).reason, 'posted');
+  assert.equal((await runTrendPicksDaily(env, ctx, NOW + 60e3, { deps: { ...deps, rowsFor: async () => rows }, enabled: ['basketball_nba'], style: 'classic' })).reason, 'posted');
 });
 
 test('the box score grades a leg as soon as the runner writes it, and a no-show the box confirms voids on the spot instead of a day and a half on', async () => {
   const { env, store } = makeKvStore();
   const rows = [row('a', { american: -250, books: { draftkings: -250 } }), { ...row('b', { player: 'LaMelo Ball', american: -250, point: 5, side: 'under', statKey: 'assists', books: { draftkings: -250 }, eventId: 'e-2' }), athleteId: '5' }];
   const deps = { rowsFor: async () => rows, minutes: async () => Array(20).fill(32), context: async () => null, model: async () => '{"verdict":"post","reason":"ok","note":"none"}' };
-  await runTrendPicksDaily(env, ctx, NOW, { deps, enabled: ['basketball_nba'] });
+  await runTrendPicksDaily(env, ctx, NOW, { deps, enabled: ['basketball_nba'], style: 'classic' });
   const posted = JSON.parse(store.get(`trendpicks:2026-10-27`));
   assert.equal(posted.bets[0].legs[0].gameDate, '2026-10-27');
   // The runner's record for the game date: Sexton's line, and Ball not in a final box.
@@ -453,13 +453,13 @@ test('a day with nothing posted keeps what its last real look found; a late look
   // One line qualifies but nothing can be built from it (-1100: outside the range a ticket takes).
   const rows = [row('a', { american: -1100 })];
   const deps = { rowsFor: async () => rows, minutes: async () => Array(20).fill(32), context: async () => null, model: async () => '{"verdict":"post","reason":"ok","note":"none"}' };
-  const first = await runTrendPicksDaily(env, ctx, NOW, { deps, enabled: ['basketball_nba'] });
+  const first = await runTrendPicksDaily(env, ctx, NOW, { deps, enabled: ['basketball_nba'], style: 'classic' });
   assert.deepEqual([first.posted, first.considered], [0, 1]);
   const key = [...store.keys()].find((k) => k.startsWith('trendpicks:'));
   const seen = JSON.parse(store.get(key));
   assert.deepEqual([seen.considered, seen.final], [1, false]);
   // Ten hours on every game has started: there is nothing to draw from.
-  const late = await runTrendPicksDaily(env, ctx, NOW + 10 * 3.6e6, { deps, enabled: ['basketball_nba'] });
+  const late = await runTrendPicksDaily(env, ctx, NOW + 10 * 3.6e6, { deps, enabled: ['basketball_nba'], style: 'classic' });
   assert.equal(late.reason, 'nothing left to draw');
   const kept = JSON.parse(store.get(key));
   assert.deepEqual([kept.considered, kept.usable, kept.final, kept.checkedAt, kept.closedAt], [1, seen.usable, false, NOW + 10 * 3.6e6, NOW + 10 * 3.6e6]);
@@ -507,7 +507,7 @@ test('a parlay may mix leagues: two perfect lines priced too short to ride alone
   // The day itself: the ticket posts, is perfect, and says which leagues it holds.
   const { env, store } = makeKvStore();
   const deps = { rowsFor: async (k) => rows.filter((r) => r.sportKey === k), minutes: async () => Array(20).fill(32), context: async () => null, model: async () => '{"verdict":"post","reason":"ok","note":"none"}' };
-  const r = await runTrendPicksDaily(env, ctx, NOW, { deps, enabled: ['basketball_nba', 'icehockey_nhl'] });
+  const r = await runTrendPicksDaily(env, ctx, NOW, { deps, enabled: ['basketball_nba', 'icehockey_nhl'], style: 'classic' });
   assert.equal(r.posted, 1);
   const rec = JSON.parse(store.get('trendpicks:2026-10-27'));
   assert.deepEqual([rec.rules, rec.considered, rec.usable, rec.wide, rec.bets[0].tier, rec.bets[0].american, rec.bets[0].book], [PICK_RULES, 5, 2, false, 'perfect', -141, 'Fanatics']);
@@ -551,13 +551,13 @@ test('the wider look: with no perfect ticket, strong lines (90% of the last 20 a
   // Overnight the wider look is shut: nothing posts, and the record says it has not looked wider yet.
   const night = makeKvStore();
   const early = Date.parse('2026-10-27T05:07:00Z');
-  assert.equal((await runTrendPicksDaily(night.env, ctx, early, { deps, enabled: ['basketball_nba'] })).posted, 0);
+  assert.equal((await runTrendPicksDaily(night.env, ctx, early, { deps, enabled: ['basketball_nba'], style: 'classic' })).posted, 0);
   const nrec = JSON.parse(night.store.get('trendpicks:2026-10-27'));
   assert.deepEqual([nrec.considered, nrec.usable, nrec.wide, nrec.strong, nrec.final], [2, 0, false, null, false]);
   assert.deepEqual(researched, [], 'and no research call is spent');
   // At eleven it is open.
   const { env, store } = makeKvStore();
-  const r = await runTrendPicksDaily(env, ctx, NOW, { deps, enabled: ['basketball_nba'] });
+  const r = await runTrendPicksDaily(env, ctx, NOW, { deps, enabled: ['basketball_nba'], style: 'classic' });
   assert.equal(r.posted, 1, 'one ticket from the wider look, never two');
   const rec = JSON.parse(store.get('trendpicks:2026-10-27'));
   assert.deepEqual([rec.wide, rec.strong, rec.final, rec.bets.length], [true, 4, true, 1]);
@@ -571,7 +571,7 @@ test('the wider look: with no perfect ticket, strong lines (90% of the last 20 a
 
   // Nothing strong either: no ticket, and the record says the wider look ran and found none.
   const bare = makeKvStore();
-  await runTrendPicksDaily(bare.env, ctx, NOW, { deps: { ...deps, rowsFor: async () => rows.slice(0, 2) }, enabled: ['basketball_nba'] });
+  await runTrendPicksDaily(bare.env, ctx, NOW, { deps: { ...deps, rowsFor: async () => rows.slice(0, 2) }, enabled: ['basketball_nba'], style: 'classic' });
   const brec = JSON.parse(bare.store.get('trendpicks:2026-10-27'));
   assert.deepEqual([brec.wide, brec.strong, brec.bets.length, brec.final], [true, 0, 0, false]);
 });
@@ -634,7 +634,7 @@ test('the same traps keep a line off a tracked ticket: a teammate back, or a rec
   // The day's record carries the checked board and what it passed over.
   const day = makeKvStore();
   const rows = [row('x', { player: 'Flagged Star', rate: 0.8, american: -150 }), row('y', { player: 'Clean Line', rate: 0.8, american: -160, eventId: 'e-2' })];
-  await runTrendPicksDaily(day.env, ctx, NOW, { deps: { ...base, rowsFor: async () => rows, lineup: async (r) => (r.playerName === 'Flagged Star' ? [flag] : []), injuriesReport: async () => ({ players: {} }), roles: async () => null }, enabled: ['basketball_nba'] });
+  await runTrendPicksDaily(day.env, ctx, NOW, { deps: { ...base, rowsFor: async () => rows, lineup: async (r) => (r.playerName === 'Flagged Star' ? [flag] : []), injuriesReport: async () => ({ players: {} }), roles: async () => null }, enabled: ['basketball_nba'], style: 'classic' });
   const rec = JSON.parse(day.store.get('trendpicks:2026-10-27'));
   assert.equal(rec.showcase.basketball_nba.playerName, 'Clean Line');
   assert.equal(rec.showcase.basketball_nba.check.verdict, 'fair');
@@ -766,7 +766,7 @@ test('a ticket made with a form leg is marked form, and its leg keeps the season
   const rows = [formRow('bijan', { american: -240, books: { draftkings: -240 } }), row('perfect', { player: 'Collin Sexton', american: -230, books: { draftkings: -230 }, eventId: 'e-p' })];
   const deps = { rowsFor: async (k) => rows.filter((r) => r.sportKey === k), context: async () => null, lineup: async () => [], injuries: async () => [], model: async () => '{"verdict":"post","reason":"ok","note":"none"}', minutes: async () => Array(20).fill(32) };
   const { env, store } = makeKvStore();
-  const out = await runTrendPicksDaily(env, ctx, NOW, { deps, enabled: ['basketball_nba', 'americanfootball_nfl'] });
+  const out = await runTrendPicksDaily(env, ctx, NOW, { deps, enabled: ['basketball_nba', 'americanfootball_nfl'], style: 'classic' });
   assert.equal(out.posted, 1);
   const rec = JSON.parse(store.get('trendpicks:2026-10-27'));
   const bet = rec.bets[0];
@@ -880,7 +880,7 @@ test('the day: an edge ticket stands beside the others, its own, with its reason
     model: async () => '{"verdict":"post","reason":"ok","note":"none"}',
     lineup: async (r) => (r.playerName === 'Collin Sexton' ? [SOFT] : []),
   };
-  const r = await runTrendPicksDaily(env, ctx, NOW, { deps, enabled: ['basketball_nba'] });
+  const r = await runTrendPicksDaily(env, ctx, NOW, { deps, enabled: ['basketball_nba'], style: 'classic' });
   assert.equal(r.posted, 2);
   const rec = JSON.parse(store.get('trendpicks:2026-10-27'));
   assert.deepEqual(rec.bets.map((b) => [b.id, b.tier, b.type, b.legs[0].playerName, b.american]), [['2026-10-27:1', 'perfect', 'straight', 'Brandon Miller', -110], ['2026-10-27:2', 'edge', 'straight', 'Collin Sexton', -150]]);
@@ -892,32 +892,32 @@ test('the day: an edge ticket stands beside the others, its own, with its reason
   // The model is told what the line stands on.
   let prompt = '';
   const again = makeKvStore();
-  await runTrendPicksDaily(again.env, ctx, NOW, { deps: { ...deps, model: async (p) => { if (/Collin Sexton/.test(p)) prompt = p; return '{"verdict":"post","reason":"ok","note":"none"}'; } }, enabled: ['basketball_nba'] });
+  await runTrendPicksDaily(again.env, ctx, NOW, { deps: { ...deps, model: async (p) => { if (/Collin Sexton/.test(p)) prompt = p; return '{"verdict":"post","reason":"ok","note":"none"}'; } }, enabled: ['basketball_nba'], style: 'classic' });
   assert.match(prompt, /This season: averages 12 over 12 games; the number asks for 10\. The line qualified on that average/);
   assert.match(prompt, /Matchup: ORL give opposing guards 112%/);
   // Nothing behind any line: no edge ticket, and the day is as it was.
   const none = makeKvStore();
-  await runTrendPicksDaily(none.env, ctx, NOW, { deps: { ...deps, lineup: async () => [] }, enabled: ['basketball_nba'] });
+  await runTrendPicksDaily(none.env, ctx, NOW, { deps: { ...deps, lineup: async () => [] }, enabled: ['basketball_nba'], style: 'classic' });
   const plain = JSON.parse(none.store.get('trendpicks:2026-10-27'));
   assert.deepEqual(plain.bets.map((b) => b.tier), ['perfect']);
   assert.deepEqual([plain.edge.withEdge, plain.edge.posted], [0, false]);
   // A bench role, or minutes just cut, is no edge line; neither is one with a teammate back. None costs a research call.
   for (const [what, over] of [['bench', { edgeMinutes: async () => Array(12).fill(19) }], ['cut', { edgeMinutes: async () => [20, 21, 19, ...Array(9).fill(33)] }], ['back', { lineup: async () => [SOFT, { key: 'back:Miles Bridges', tone: 'bad', title: 'Miles Bridges is back', text: 'He missed 4.' }] }]]) {
     const kv = makeKvStore(); const calls = [];
-    await runTrendPicksDaily(kv.env, ctx, NOW, { deps: { ...deps, ...over, rowsFor: async () => [edgeRow('a')], minutes: async (r) => { calls.push(r.playerName); return Array(20).fill(32); } }, enabled: ['basketball_nba'] });
+    await runTrendPicksDaily(kv.env, ctx, NOW, { deps: { ...deps, ...over, rowsFor: async () => [edgeRow('a')], minutes: async (r) => { calls.push(r.playerName); return Array(20).fill(32); } }, enabled: ['basketball_nba'], style: 'classic' });
     const day = JSON.parse(kv.store.get('trendpicks:2026-10-27'));
     assert.deepEqual([what, day.bets.length, day.edge.withEdge, calls.length], [what, 0, 0, 0]);
   }
   const starter = makeKvStore();
-  await runTrendPicksDaily(starter.env, ctx, NOW, { deps: { ...deps, edgeMinutes: async () => Array(12).fill(33), rowsFor: async () => [edgeRow('a')] }, enabled: ['basketball_nba'] });
+  await runTrendPicksDaily(starter.env, ctx, NOW, { deps: { ...deps, edgeMinutes: async () => Array(12).fill(33), rowsFor: async () => [edgeRow('a')] }, enabled: ['basketball_nba'], style: 'classic' });
   assert.deepEqual(JSON.parse(starter.store.get('trendpicks:2026-10-27')).bets.map((b) => b.tier), ['edge']);
   // A tough matchup takes the line off whatever else it has.
   const tough = makeKvStore();
-  await runTrendPicksDaily(tough.env, ctx, NOW, { deps: { ...deps, lineup: async () => [SOFT, TOUGH] }, enabled: ['basketball_nba'] });
+  await runTrendPicksDaily(tough.env, ctx, NOW, { deps: { ...deps, lineup: async () => [SOFT, TOUGH] }, enabled: ['basketball_nba'], style: 'classic' });
   assert.deepEqual(JSON.parse(tough.store.get('trendpicks:2026-10-27')).bets.map((b) => b.tier), ['perfect']);
   // Its record is kept apart.
   const picks = await getTrendPicks(env, NOW);
-  assert.deepEqual(Object.keys(picks.byTier), ['perfect', 'form', 'strong', 'edge']);
+  assert.deepEqual(Object.keys(picks.byTier), ['perfect', 'form', 'strong', 'edge', 'floor']);
 });
 
 test('the day: a ticket posted before the later look opens gets the edge ticket added when it does, once, and an edge-only day does not take the wider look', async () => {
@@ -925,24 +925,167 @@ test('the day: a ticket posted before the later look opens gets the edge ticket 
   const EARLY = Date.parse('2026-10-27T11:00:00Z'); // 7am ET: the later look is not open (first game at 7pm)
   const rows = [row('p', { player: 'Brandon Miller', american: -110, eventId: 'e-9' }), edgeRow('a')];
   const deps = { rowsFor: async () => rows, minutes: async () => Array(20).fill(32), context: async () => null, model: async () => '{"verdict":"post","reason":"ok","note":"none"}', lineup: async () => [SOFT] };
-  assert.equal((await runTrendPicksDaily(env, ctx, EARLY, { deps, enabled: ['basketball_nba'] })).posted, 1);
+  assert.equal((await runTrendPicksDaily(env, ctx, EARLY, { deps, enabled: ['basketball_nba'], style: 'classic' })).posted, 1);
   assert.deepEqual(JSON.parse(store.get('trendpicks:2026-10-27')).bets.map((b) => b.tier), ['perfect']);
-  assert.equal((await runTrendPicksDaily(env, ctx, EARLY + 3600e3, { deps, enabled: ['basketball_nba'] })).reason, 'posted', 'still too early');
-  const added = await runTrendPicksDaily(env, ctx, NOW, { deps, enabled: ['basketball_nba'] });
+  assert.equal((await runTrendPicksDaily(env, ctx, EARLY + 3600e3, { deps, enabled: ['basketball_nba'], style: 'classic' })).reason, 'posted', 'still too early');
+  const added = await runTrendPicksDaily(env, ctx, NOW, { deps, enabled: ['basketball_nba'], style: 'classic' });
   assert.deepEqual([added.skipped, added.posted, added.edge], [false, 1, true], 'reported as a post, so it is sent');
   const rec = JSON.parse(store.get('trendpicks:2026-10-27'));
   assert.deepEqual(rec.bets.map((b) => [b.id, b.tier, b.legs[0].playerName]), [['2026-10-27:1', 'perfect', 'Brandon Miller'], ['2026-10-27:2', 'edge', 'Collin Sexton']]);
   assert.equal(rec.bets[1].postedAt, NOW);
-  assert.equal((await runTrendPicksDaily(env, ctx, NOW + 3600e3, { deps, enabled: ['basketball_nba'] })).reason, 'posted');
+  assert.equal((await runTrendPicksDaily(env, ctx, NOW + 3600e3, { deps, enabled: ['basketball_nba'], style: 'classic' })).reason, 'posted');
   assert.equal(JSON.parse(store.get('trendpicks:2026-10-27')).bets.length, 2, 'one edge ticket a day');
   // A player already on a ticket is not put on the edge ticket.
   const same = makeKvStore();
-  await runTrendPicksDaily(same.env, ctx, NOW, { deps: { ...deps, rowsFor: async () => [row('p', { american: -110 }), edgeRow('a', { statKey: 'rebounds' })] }, enabled: ['basketball_nba'] });
+  await runTrendPicksDaily(same.env, ctx, NOW, { deps: { ...deps, rowsFor: async () => [row('p', { american: -110 }), edgeRow('a', { statKey: 'rebounds' })] }, enabled: ['basketball_nba'], style: 'classic' });
   assert.deepEqual(JSON.parse(same.store.get('trendpicks:2026-10-27')).bets.map((b) => b.tier), ['perfect']);
   // An edge ticket alone makes the day; the strong lines are not looked at on top of it.
   const only = makeKvStore();
   const strong = row('s', { player: 'Miles Bridges', rate: 0.95, american: -120, eventId: 'e-5' });
-  await runTrendPicksDaily(only.env, ctx, NOW, { deps: { ...deps, rowsFor: async () => [edgeRow('a'), strong], lineup: async (r) => (r.playerName === 'Collin Sexton' ? [SOFT] : []) }, enabled: ['basketball_nba'] });
+  await runTrendPicksDaily(only.env, ctx, NOW, { deps: { ...deps, rowsFor: async () => [edgeRow('a'), strong], lineup: async (r) => (r.playerName === 'Collin Sexton' ? [SOFT] : []) }, enabled: ['basketball_nba'], style: 'classic' });
   const day = JSON.parse(only.store.get('trendpicks:2026-10-27'));
   assert.deepEqual([day.bets.map((b) => b.tier), day.wide, day.final], [['edge'], false, true]);
+});
+
+/* ---------- the high floor (2026-12-09) ---------- */
+
+// A number far under what he does: about 15 a game with little swing, a number of 9.5, 11 of 12 this season, 19 of 20, five of five.
+const FLOOR_VALUES = [15, 17, 13, 16, 14, 18, 15, 16, 12, 17, 14, 16];
+function floorRow(id, over = {}) {
+  const r = row(id, { rate: 0.95, l10: period(1, 10), h2h: period(null, 0), american: -400, ...over });
+  r.periods.l5 = over.l5 ?? period(1, 5);
+  r.periods.s2026 = { rate: over.seasonRate ?? 11 / 12, hits: Math.round((over.seasonRate ?? 11 / 12) * 12), games: 12, avg: 15.25, median: 15.5 };
+  r.series = (over.values ?? FLOOR_VALUES).map((value, i) => ({ value, season: 2026, date: NOW - (i + 1) * 2 * 864e5, opponent: 'DEN' }));
+  return r;
+}
+
+test('a floor leg: an NBA over on points, rebounds, assists or their sums, his rule passed and a standard deviation under the average, at a price that agrees', () => {
+  const f = floorLine(floorRow('a'), NOW);
+  assert.deepEqual([f.year, f.games, f.hits, f.avg, f.need, f.low], [2026, 12, 11, 15.3, 10, 12]);
+  assert.ok(f.z > 2.5 && f.sd > 1.5 && f.sd < 2);
+  assert.equal(floorLine(floorRow('a', { point: 13.5 }), NOW), null, 'a number inside his usual swing is no floor');
+  assert.equal(floorLine(floorRow('a', { l5: period(0.8, 5) }), NOW), null, 'four of the last five is not all of them');
+  assert.equal(floorLine(floorRow('a', { seasonRate: 0.8 }), NOW), null);
+  assert.equal(floorLine(floorRow('a', { rate: 0.85 }), NOW), null, '17 of 20 is short of 90%');
+  assert.equal(floorLine(floorRow('a', { statKey: 'threes' }), NOW), null, 'threes were the weakest stat in the back-test');
+  assert.equal(floorLine(floorRow('a', { side: 'under' }), NOW), null);
+  assert.equal(floorLine(floorRow('a', { sportKey: 'icehockey_nhl' }), NOW), null, 'the back-test is the NBA\'s');
+  assert.equal(floorLine(floorRow('a', { h2h: period(0.5, 4) }), NOW), null);
+  assert.equal(floorLine(floorRow('a', { values: FLOOR_VALUES.slice(0, 6) }), NOW), null, 'too few games to know his swing');
+  const day = '2026-10-27';
+  const q = (o) => qualifyingRows([floorRow('a', o)], day, NOW, { floor: true });
+  assert.deepEqual([q({}).length, q({})[0].tier, q({})[0].best.floor.need], [1, 'floor', 10]);
+  assert.equal(q({ american: -200 }).length, 0, 'a perfect record at -200 is a line the book knows something about');
+  assert.equal(q({ american: -900 }).length, 0, 'and past -700 two of them pay nothing');
+  assert.equal(q({ books: { prizepicks: -400 } }).length, 0);
+  assert.deepEqual(FLOOR_LEG, [-700, -250]);
+  assert.equal(PICK_STYLE, 'floor', 'the floor ticket is the day\'s ticket');
+});
+
+test('the floor\'s case: the average against the number and the run; a soft matchup, a clean record against the opponent and a team favoured stand with it', () => {
+  const [g] = qualifyingRows([floorRow('a', { h2h: period(1, 3) })], '2026-10-27', NOW, { floor: true });
+  const c = floorCase(g.best, [SOFT], { spread: -9.5 });
+  assert.deepEqual(c.reasons.map((r) => r.key), ['floor', 'run', 'matchup', 'h2h', 'favoured']);
+  assert.deepEqual(c.reasons.map((r) => r.text), [
+    'Averages 15.3 pts this season and the number asks for 10. The fewest in a game this season: 12.',
+    'Landed in 11 of 12 this season, 19 of the last 20 and all of the last 5.',
+    SOFT.text,
+    'Landed in all 3 against ORL, 12 a game.',
+    'CHA are favoured by 9.5: a game going their way, not one the starters sit out.',
+  ]);
+  assert.equal(c.supports, 3); assert.equal(c.tough, false);
+  assert.equal(floorCase(g.best, [], { spread: -14 }).supports, 1, 'a 14-point favourite sits its starters late: no reason');
+  assert.equal(floorCase(g.best, [], { spread: 4 }).supports, 1);
+  assert.equal(floorCase(g.best, [TOUGH]).tough, true);
+});
+
+test('the floor ticket: two legs, different players, one book, the pair between -220 and +100 and as near -180 to -130 as the board allows', () => {
+  const groupsOf = (rows) => qualifyingRows(rows, '2026-10-27', NOW, { floor: true });
+  const b = (player, eventId, books) => floorRow(player, { player, eventId, books });
+  const bet = buildFloorBet(groupsOf([b('A One', 'e1', { draftkings: -400, fanduel: -380 }), b('B Two', 'e2', { draftkings: -350, fanduel: -700 })]));
+  // DraftKings has both at -165; FanDuel's pair would be -225, too short.
+  assert.deepEqual([bet.type, bet.tier, bet.american, bet.legs.map((l) => `${l.group.playerName} ${l.american} ${l.bookId}`).sort()], ['parlay', 'floor', -165, ['A One -400 draftkings', 'B Two -350 draftkings']]);
+  // Inside the band before outside it: two legs at -300 make -129, a point out; either with the -600 makes -180.
+  const band = buildFloorBet(groupsOf([b('A One', 'e1', { draftkings: -300 }), b('B Two', 'e2', { draftkings: -300 }), b('C Three', 'e3', { draftkings: -600 })]));
+  assert.deepEqual([band.american, band.legs.some((l) => l.group.playerName === 'C Three')], [-180, true]);
+  assert.equal(buildFloorBet(groupsOf([b('A One', 'e1', { draftkings: -400 }), b('B Two', 'e2', { fanduel: -350 })])), null, 'no book has both');
+  assert.equal(buildFloorBet(groupsOf([b('A One', 'e1', { draftkings: -650 }), b('B Two', 'e2', { draftkings: -650 })])), null, 'two legs at -650 make -302: too short to play');
+  assert.equal(buildFloorBet(groupsOf([b('A One', 'e1', { draftkings: -400 }), floorRow('x', { player: 'A One', statKey: 'pra', books: { draftkings: -350 } })])), null, 'never the same player twice');
+  assert.equal(buildFloorBet(groupsOf([b('A One', 'e1', { draftkings: -400 })])), null, 'one leg is not the ticket');
+  // Two games before one: the same pair of prices from one game loses to the pair from two.
+  const games = buildFloorBet(groupsOf([b('A One', 'e1', { draftkings: -400 }), b('B Two', 'e1', { draftkings: -350 }), b('C Three', 'e2', { draftkings: -350 })]));
+  assert.equal(new Set(games.legs.map((l) => l.group.eventId)).size, 2);
+  const one = buildFloorBet(groupsOf([b('A One', 'e1', { draftkings: -400 }), b('B Two', 'e1', { draftkings: -350 })]));
+  assert.equal(one.american, -165, 'one game is taken when it is all there is');
+});
+
+test('the day in the floor style: one two-leg floor ticket, its reasons on each leg, no other kind of ticket; every line that passed is kept and graded for the measure', async () => {
+  const { env, store } = makeKvStore();
+  const rows = [
+    row('p', { player: 'Brandon Miller', american: -110, eventId: 'e-9' }), // a perfect line the classic style would post
+    floorRow('a', { player: 'A One', eventId: 'e1', books: { draftkings: -400 } }),
+    floorRow('b', { player: 'B Two', eventId: 'e2', books: { draftkings: -350 }, team: 'ORL' }),
+    floorRow('c', { player: 'C Bench', eventId: 'e3', books: { draftkings: -300 } }),
+    floorRow('d', { player: 'D Hurt', eventId: 'e4', books: { draftkings: -300 } }),
+  ];
+  const researched = [];
+  const deps = {
+    rowsFor: async () => rows,
+    minutes: async (r) => { researched.push(r.playerName); return r.playerName === 'D Hurt' ? [10, 11, 12, ...Array(17).fill(33)] : Array(20).fill(33); },
+    edgeMinutes: async (r) => (r.playerName === 'C Bench' ? Array(12).fill(18) : Array(12).fill(33)),
+    context: async () => null,
+    model: async () => '{"verdict":"post","reason":"ok","note":"none"}',
+    lineup: async (r) => (r.playerName === 'A One' ? [SOFT] : []),
+    spread: async (r) => (r.playerName === 'B Two' ? -6.5 : null),
+  };
+  const out = await runTrendPicksDaily(env, ctx, NOW, { deps, enabled: ['basketball_nba'] });
+  assert.equal(out.posted, 1);
+  const rec = JSON.parse(store.get('trendpicks:2026-10-27'));
+  assert.deepEqual(rec.bets.map((b) => [b.tier, b.type, b.american, b.legs.map((l) => l.playerName).sort()]), [['floor', 'parlay', -165, ['A One', 'B Two']]]);
+  const legOf = (name) => rec.bets[0].legs.find((l) => l.playerName === name);
+  assert.equal(legOf('A One').tier, 'floor'); assert.equal(legOf('A One').floor.need, 10);
+  assert.match(legOf('A One').case.join(' '), /Averages 15\.3 pts this season and the number asks for 10\..*Landed in 11 of 12 this season.*ORL give opposing guards/);
+  assert.match(legOf('B Two').case.join(' '), /ORL are favoured by 6\.5/);
+  assert.ok(!researched.includes('Brandon Miller') && !researched.includes('C Bench'), 'a classic line and a bench player cost no research');
+  assert.deepEqual([rec.floor.considered, rec.floor.screened, rec.floor.researched, rec.floor.posted, rec.floor.tries, rec.floor.skip], [4, 3, 3, true, 1, ['d hurt']]);
+  assert.deepEqual(rec.passed.map((p) => p.selection), ['D Hurt Over 9.5 Pts']);
+  // The measure: the three lines in a real role, ticket or not, each graded once its game is in.
+  assert.deepEqual(rec.floorPool.map((e) => [e.legs[0].playerName, e.american, e.status]).sort(), [['A One', -400, 'pending'], ['B Two', -350, 'pending'], ['D Hurt', -300, 'pending']]);
+  await runTrendPicksGrading(env, ctx, NOW + 30 * 3600e3, { deps: { actual: async (leg) => (leg.playerName === 'B Two' ? 8 : 14) } });
+  const graded = JSON.parse(store.get('trendpicks:2026-10-27'));
+  assert.deepEqual([graded.bets[0].result, graded.bets[0].legs.map((l) => `${l.playerName} ${l.result}`).sort()], ['loss', ['A One win', 'B Two loss']]);
+  assert.deepEqual(graded.floorPool.map((e) => `${e.legs[0].playerName} ${e.legs[0].result}`).sort(), ['A One win', 'B Two loss', 'D Hurt win']);
+  const picks = await getTrendPicks(env, NOW + 30 * 3600e3);
+  assert.deepEqual([picks.floorMeasure.lines, picks.floorMeasure.hits, picks.floorMeasure.rate], [3, 2, 0.667]);
+  assert.ok(picks.floorMeasure.priced > 0.76 && picks.floorMeasure.priced < 0.78, 'what the three prices asked for');
+  assert.deepEqual(picks.byTier.floor, { wins: 0, losses: 1, pushes: 0, voids: 0, units: -1, risked: 1, roi: -1 });
+  assert.equal(floorMeasure([]), null);
+});
+
+test('the floor look waits for the later look, is tried again while nothing posts, never researches a passed player twice, and joins tickets an older build put up', async () => {
+  const EARLY = Date.parse('2026-10-27T11:00:00Z'); // 7am ET
+  const rows = [floorRow('a', { player: 'A One', eventId: 'e1', books: { draftkings: -400 } }), floorRow('d', { player: 'D Hurt', eventId: 'e4', books: { draftkings: -300 } })];
+  const calls = [];
+  const deps = { rowsFor: async () => rows, minutes: async (r) => { calls.push(r.playerName); return r.playerName === 'D Hurt' ? [10, 11, 12, ...Array(17).fill(33)] : Array(20).fill(33); }, context: async () => null, model: async () => '{"verdict":"post","reason":"ok","note":"none"}', lineup: async () => [], spread: async () => null };
+  const { env, store } = makeKvStore();
+  const early = await runTrendPicksDaily(env, ctx, EARLY, { deps, enabled: ['basketball_nba'] });
+  assert.deepEqual([early.posted, calls.length, JSON.parse(store.get('trendpicks:2026-10-27')).floor ?? null], [0, 0, null], 'too early: nothing looked at');
+  await runTrendPicksDaily(env, ctx, NOW, { deps, enabled: ['basketball_nba'] });
+  let rec = JSON.parse(store.get('trendpicks:2026-10-27'));
+  assert.deepEqual([rec.final, rec.bets.length, rec.floor.tries, rec.floor.skip, calls.sort()], [false, 0, 1, ['d hurt'], ['A One', 'D Hurt']], 'one leg passed research, and one leg is no ticket');
+  // An hour on a second line is up: the passed player is not researched again, and the ticket posts.
+  rows.push(floorRow('b', { player: 'B Two', eventId: 'e2', books: { draftkings: -350 } }));
+  calls.length = 0;
+  const later = await runTrendPicksDaily(env, ctx, NOW + 3600e3, { deps, enabled: ['basketball_nba'] });
+  rec = JSON.parse(store.get('trendpicks:2026-10-27'));
+  assert.deepEqual([later.posted, rec.final, rec.bets[0].tier, rec.floor.tries, calls.includes('D Hurt')], [1, true, 'floor', 2, false]);
+  assert.equal(rec.floorPool.length, 3, 'the pool keeps the first look\'s lines and adds the second\'s');
+  assert.equal((await runTrendPicksDaily(env, ctx, NOW + 2 * 3600e3, { deps, enabled: ['basketball_nba'] })).reason, 'posted', 'one floor ticket a day');
+  // A day an older build already put a ticket on gets the floor ticket beside it.
+  const old = makeKvStore();
+  const both = [row('p', { player: 'Brandon Miller', american: -110, eventId: 'e-9' }), floorRow('a', { player: 'A One', eventId: 'e1', books: { draftkings: -400 } }), floorRow('b', { player: 'B Two', eventId: 'e2', books: { draftkings: -350 } })];
+  await runTrendPicksDaily(old.env, ctx, NOW, { deps: { ...deps, rowsFor: async () => both }, enabled: ['basketball_nba'], style: 'classic' });
+  assert.deepEqual(JSON.parse(old.store.get('trendpicks:2026-10-27')).bets.map((b) => b.tier), ['perfect']);
+  const added = await runTrendPicksDaily(old.env, ctx, NOW + 3600e3, { deps: { ...deps, rowsFor: async () => both }, enabled: ['basketball_nba'] });
+  assert.deepEqual([added.posted, added.floor, JSON.parse(old.store.get('trendpicks:2026-10-27')).bets.map((b) => [b.id, b.tier])], [1, true, [['2026-10-27:1', 'perfect'], ['2026-10-27:2', 'floor']]]);
 });
