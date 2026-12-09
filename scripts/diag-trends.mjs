@@ -107,3 +107,6 @@ try {
 } catch (e) {
   say(`zones check failed: ${e?.stack ?? e}`);
 }
+
+// The floor back-test (scripts/floor-backtest.mjs): how often each kind of floor line lands the next game.
+try { await (await import('./floor-backtest.mjs')).run(); } catch (e) { say(`floor back-test failed: ${e?.stack ?? e}`); }
