@@ -677,8 +677,8 @@ export function buildEdgeBet(groups) {
 
 /**
  * The floor ticket from the floor groups that passed research, in rank order (see PICK_STYLE): two legs, different
- * players, one book, each leg priced inside FLOOR_LEG and the pair inside FLOOR_PARLAY. Among the pairs that fit, the
- * one nearest FLOOR_BAND, from different games where it can be, from the better-ranked groups. One ticket, or null.
+ * players in different games, one book, each leg priced inside FLOOR_LEG and the pair inside FLOOR_PARLAY. Among the
+ * pairs that fit, the one nearest FLOOR_BAND, from the better-ranked groups. One ticket, or null.
  */
 const offFloorBand = (american) => (american < FLOOR_BAND[0] ? FLOOR_BAND[0] - american : american > FLOOR_BAND[1] ? american - FLOOR_BAND[1] : 0);
 export function buildFloorBet(groups, rule = FLOOR_RULE) {
@@ -688,12 +688,15 @@ export function buildFloorBet(groups, rule = FLOOR_RULE) {
   let best = null;
   for (let i = 0; i < list.length; i++) for (let j = i + 1; j < list.length; j++) {
     if (fold(list[i].playerName) === fold(list[j].playerName)) continue;
+    // Two games, always (2026-12-09: the first real board's only pair was two Rockets). A book takes two legs of one game
+    // as a same-game parlay at a price of its own, which no feed gives: the legs multiplied is not a price anyone can get.
+    if (list[i].eventId === list[j].eventId) continue;
     for (const a of opts(list[i])) for (const b of opts(list[j])) {
       if (a.bookId !== b.bookId) continue;
       const decimal = a.decimal * b.decimal; const american = toAmerican(decimal);
       if (!inRange(american, FLOOR_PARLAY)) continue;
-      // The band first, two games before one (a blowout takes both legs of one game), then the better-ranked groups and the deeper floors.
-      const score = offFloorBand(american) * 10 + (list[i].eventId === list[j].eventId ? 300 : 0) + (i + j) - (a.line.floor.z + b.line.floor.z) / 10;
+      // The band first, then the better-ranked groups and the deeper floors.
+      const score = offFloorBand(american) * 10 + (i + j) - (a.line.floor.z + b.line.floor.z) / 10;
       if (!best || score < best.score) best = { legs: [a, b], decimal, american, score };
     }
   }
