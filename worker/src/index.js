@@ -86,7 +86,7 @@ import { sendUfcTicketNotifications, sendUfcChangeNotifications } from './notifi
 import { legBreakdown } from './parlay-builder.js';
 import { lineCheck, redFlags, RED_CHECK_LINES } from './line-check.js';
 import { matchupStatus, matchupLook } from './matchup.js';
-import { runTrendPicksDaily, runTrendPicksGrading, getTrendPicks } from './trend-picks.js';
+import { runTrendPicksDaily, runTrendPicksGrading, getTrendPicks, floorPreview } from './trend-picks.js';
 import { runMvpPicksDaily, runMvpPicksGrading, getMvpPicks } from './mvp-picks.js';
 import { runLiveProbe, runLiveFast, liveFastStatus, getLiveProbe, checkLiveLines, liveCheckStatus } from './live-probe.js';
 import { CROSS_ON, runCross, getCrossBoard, crossStatus } from './live-cross.js';
@@ -1931,6 +1931,15 @@ export default {
       catch (error) { return json({ today: null, history: [], record: null, error: String(error).slice(0, 120) }, { status: 500, headers: cors }); }
     }
 
+    // What a day's board would give the high-floor ticket under each setting: counts and lines off the stored board, nothing posted.
+    if (pathname === '/trend-picks/floor' && request.method === 'GET') {
+      try {
+        const date = new URL(request.url).searchParams.get('date');
+        return json(await floorPreview(env, /^\d{4}-\d{2}-\d{2}$/.test(date ?? '') ? date : null, Date.now()), { headers: { ...cors, 'Cache-Control': 'no-store' } });
+      } catch (error) {
+        return json({ error: String(error).slice(0, 120) }, { status: 500, headers: cors });
+      }
+    }
     if (pathname === '/trend-picks' && request.method === 'GET') {
       try {
         const data = await getTrendPicks(env, Date.now());

@@ -11,7 +11,7 @@ import {
   qualifyingRows, researchPick, runTrendPicksDaily, runTrendPicksGrading, getTrendPicks, settle, settleBet, parseVerdict, buildBets, pickQuotes, refreshLegs,
   PICK_MIN_GAMES, PICK_MAX_BETS, PICK_BOOKS, TICKET_UNITS, bestOnBoard, PICK_RULES, wideLookOpen, strongEdge, PICK_STRONG_EDGE, vettedBoard, BOARD_CHECKS,
   currentForm, formEdge, scriptRisk, allowedLastFive, matchWinProb, PICK_FORM_MIN_GAMES, PICK_FORM_EDGE, PARLAY_BAND, SCRIPT_PASS,
-  edgeRoom, edgeCase, buildEdgeBet, floorLine, floorCase, buildFloorBet, floorMeasure, floorWhy, PICK_STYLE, FLOOR_LEG,
+  edgeRoom, edgeCase, buildEdgeBet, floorLine, floorCase, buildFloorBet, floorMeasure, floorWhy, floorPreview, FLOOR_VARIANTS, PICK_STYLE, FLOOR_LEG,
 } from '../worker/src/trend-picks.js';
 
 const NOW = Date.parse('2026-10-27T15:00:00Z'); // 11am ET Oct 27
@@ -1103,4 +1103,20 @@ test('a day with no floor ticket says what the board held: how the passing lines
   assert.deepEqual(why.bandMiss, { 'depth under the average': 1, 'last five': 1 });
   assert.deepEqual(why.nearest, [{ selection: 'A Deep Over 9.5 Pts', american: -1500, z: why.nearest[0].z }]);
   assert.deepEqual(why.closest.map((c) => [c.selection, c.american, c.miss]), [['D Cold Over 9.5 Pts', -350, 'last five'], ['C Thin Over 13.5 Pts', -300, 'depth under the average']]);
+});
+
+test('the preview sets each setting beside the one in use on a day\'s board: the players that qualify and the pair the builder would take', async () => {
+  const rows = [
+    floorRow('a', { player: 'A One', eventId: 'e1', books: { draftkings: -400 } }),
+    floorRow('b', { player: 'B Two', eventId: 'e2', books: { draftkings: -900 } }), // passes, priced past the band in use
+    floorRow('c', { player: 'C Three', eventId: 'e3', books: { draftkings: -300 }, l5: period(0.8, 5) }), // four of five: only a looser test takes it
+  ];
+  const out = await floorPreview({}, '2026-10-27', NOW, { deps: { rowsFor: async () => rows } });
+  assert.deepEqual(Object.keys(out.variants), Object.keys(FLOOR_VARIANTS));
+  assert.deepEqual([out.variants['in use'].players, out.variants['in use'].ticket], [1, null]);
+  // The shorter legs let B in, but -400 with -900 makes -257: past what a ticket may be.
+  assert.deepEqual([out.variants['legs to -1200'].players, out.variants['legs to -1200'].ticket], [2, null]);
+  const looser = out.variants['looser: 80% season, 4 of 5, 85% of 20, 0.75 sd'];
+  assert.deepEqual([looser.players, looser.ticket.american, looser.ticket.legs.map((l) => l.selection).sort()], [2, -150, ['A One Over 9.5 Pts', 'C Three Over 9.5 Pts']]);
+  assert.deepEqual([out.date, out.why.lines, out.why.pass, out.why.short], ['2026-10-27', 3, 2, 1]);
 });
