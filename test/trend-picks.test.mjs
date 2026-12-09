@@ -1012,11 +1012,10 @@ test('the floor ticket: two legs, different players, one book, the pair between 
   assert.equal(buildFloorBet(groupsOf([b('A One', 'e1', { draftkings: -650 }), b('B Two', 'e2', { draftkings: -650 })])), null, 'two legs at -650 make -302: too short to play');
   assert.equal(buildFloorBet(groupsOf([b('A One', 'e1', { draftkings: -400 }), floorRow('x', { player: 'A One', statKey: 'pra', books: { draftkings: -350 } })])), null, 'never the same player twice');
   assert.equal(buildFloorBet(groupsOf([b('A One', 'e1', { draftkings: -400 })])), null, 'one leg is not the ticket');
-  // Two games before one: the same pair of prices from one game loses to the pair from two.
+  // Two games, always.
   const games = buildFloorBet(groupsOf([b('A One', 'e1', { draftkings: -400 }), b('B Two', 'e1', { draftkings: -350 }), b('C Three', 'e2', { draftkings: -350 })]));
   assert.equal(new Set(games.legs.map((l) => l.group.eventId)).size, 2);
-  const one = buildFloorBet(groupsOf([b('A One', 'e1', { draftkings: -400 }), b('B Two', 'e1', { draftkings: -350 })]));
-  assert.equal(one.american, -165, 'one game is taken when it is all there is');
+  assert.equal(buildFloorBet(groupsOf([b('A One', 'e1', { draftkings: -400 }), b('B Two', 'e1', { draftkings: -350 })])), null, 'two legs of one game are a same-game parlay, at a price of the book\'s own: never the ticket');
 });
 
 test('the day in the floor style: one two-leg floor ticket, its reasons on each leg, no other kind of ticket; every line that passed is kept and graded for the measure', async () => {
