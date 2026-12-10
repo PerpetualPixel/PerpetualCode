@@ -21,12 +21,12 @@
      only page that reads the feed; the other pages' connect-src stays the
      worker alone. -->
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: https:; connect-src 'self' https://pixel-pick-odds.mgbouldering.workers.dev https://perpetualpixel.github.io; object-src 'none'; base-uri 'self'; form-action 'self'">
-<script src="frame-guard.js?v=1.468"></script>
+<script src="frame-guard.js?v=1.470"></script>
 <!-- The first board is asked for here, while the rest of the page is still arriving (docs/early.js). -->
 <link rel="preconnect" href="https://pixel-pick-odds.mgbouldering.workers.dev" crossorigin>
-<script src="early.js?v=1.468"></script>
+<script src="early.js?v=1.470"></script>
 <!-- The loader's animation (docs/loader-fx.js): deferred, it draws the loaders already in the page as soon as the page has arrived. -->
-<script src="loader-fx.js?v=1.468" defer></script>
+<script src="loader-fx.js?v=1.470" defer></script>
 <title>Perpetual Picks - App</title>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#05050A">
@@ -42,7 +42,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Syne:wght@600;700;800&family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="styles.css?v=1.468">
+<link rel="stylesheet" href="styles.css?v=1.470">
 <!-- modulepreload:start (written by update-version.js: every file app.js imports, fetched alongside it rather than one after another) -->
 <link rel="modulepreload" href="config.js">
 <link rel="modulepreload" href="demo.js">
@@ -76,7 +76,7 @@
 <link rel="modulepreload" href="take-or-fade.js">
 <!-- modulepreload:end -->
 <!-- Before first paint: a desktop reader who chose "Fit screen" gets the wide shell without a flash of the narrow one. -->
-<script src="wide.js?v=1.468"></script>
+<script src="wide.js?v=1.470"></script>
 </head>
 <body>
 
@@ -206,6 +206,7 @@
       <li><strong>Live, faster:</strong> while an NFL or NBA game is in play its prices are now checked about every two minutes, where it was every seven or eight. A new play is posted as soon as it is made, and each game shows when its prices were last checked. Always check the price at your sportsbook before you place a live bet.</li>
       <li><strong>Live, custom parlay mode:</strong> a Clear button over the board unticks every line you have selected in one tap. The same button is on your ticket.</li>
       <li><strong>Live, custom parlay mode:</strong> the Create link button now checks your lines at the sportsbook first. Any line the book has taken down comes off your ticket, you are told which, and the slip is made from the rest. Live lines move in seconds, so one can still close between the check and the slip.</li>
+      <li><strong>Live, swing alerts:</strong> when an NBA favorite falls behind in the first quarter and a sportsbook offers that team at 8 points or more better than its closing spread, the Live tab and the NBA live channel get an alert with the number, the price and a link for every book that has it. Alerts are tracked with their own record and carry no units for now: over the last season and a half this spot covered about half the time at that number, so the record has to earn a stake.</li>
       <li><strong>Pixel's Picks, high floor:</strong> the day's ticket is now two legs that are each very likely on their own: an NBA number far under what the player usually does (85% or more of this season's games, 18 of the last 20, all of the last five), at a price that agrees. One ticket a day, usually between -220 and -130, built to win often. The card says how often it has to land to break even, and every line that passes the test is graded, ticket or not, so the record shows whether the method holds.</li>
       <li><strong>Pixel's Picks, smaller cards:</strong> each ticket is now one small card: the price, every leg with its record, when it tips and the stake. Under it, every sportsbook that prices the ticket, each a link that puts the legs on your slip there. Tap the card to open each leg's breakdown.</li>
       <li><strong>Pixel's Picks, matchup edge:</strong> a new kind of ticket, one a day at most. The number sits under what the player averages this season, he has landed it in most of his recent games, and tonight adds to it: a defense among the league's softest against his position or where he scores, a teammate out, or a clean record against this opponent. One line, or two heavier ones paired, with the reasons written under each leg and in the Discord post. Marked Matchup edge and tracked with its own record.</li>
@@ -1279,6 +1280,6 @@
   </div>
 </aside>
 
-<script type="module" src="app.js?v=1.468"></script>
+<script type="module" src="app.js?v=1.470"></script>
 </body>
 </html>

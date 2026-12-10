@@ -89,6 +89,7 @@ import { matchupStatus, matchupLook } from './matchup.js';
 import { runTrendPicksDaily, runTrendPicksGrading, getTrendPicks, floorPreview } from './trend-picks.js';
 import { runMvpPicksDaily, runMvpPicksGrading, getMvpPicks } from './mvp-picks.js';
 import { runLiveProbe, runLiveFast, liveFastStatus, getLiveProbe, checkLiveLines, liveCheckStatus } from './live-probe.js';
+import { runLiveSwing, getSwing } from './live-swing.js';
 import { CROSS_ON, runCross, getCrossBoard, crossStatus } from './live-cross.js';
 import { getLiveBoard, getLiveRecap, archiveLiveResults, getLiveResults } from './live-board.js';
 
@@ -547,6 +548,9 @@ export default {
           if (r?.built?.includes('nfl')) await syncFootballDiscord(env, now);
         })
         .catch((e) => console.error('Live fast lane failed:', String(e?.message ?? e).slice(0, 120))));
+      // The swing (worker/src/live-swing.js): an NBA favourite behind after one quarter whose live spread is eight points better than it
+      // closed, posted once with the real price and graded. Its own ledger, so it runs beside the syncs; a few store reads when no game is at that point.
+      ctx.waitUntil(runLiveSwing(env, ctx, now).catch((e) => console.error('Swing alert failed:', String(e?.message ?? e).slice(0, 120))));
       // A manual post of today's pre-game tennis slate, when the runner has asked for one (worker/src/discord-pregame.js runPregameAsk): one
       // read of the store and out when it has not. Never on the minute the hourly pre-game run takes: the two share a ledger.
       if (new Date(now).getUTCMinutes() !== 5) ctx.waitUntil(runPregameAsk(env, now).catch((e) => console.error('Pre-game manual post failed:', String(e?.message ?? e).slice(0, 120))));
@@ -1722,7 +1726,9 @@ export default {
       const tennisLower = await getLowerLive(env, now).catch(() => null);
       // cross: the multi-game parlays still open (worker/src/live-cross.js), each with where its players stand and every book's price.
       const cross = await getCrossBoard(env, now).catch((e) => { console.error('Multi-game board failed:', String(e?.message ?? e).slice(0, 120)); return []; });
-      return json({ ...board, cross, tennis, tennisLive, tennisLower }, { headers: { ...cors, 'Cache-Control': 'no-store' } });
+      // swing: the day's swing alerts and their record (worker/src/live-swing.js).
+      const swing = await getSwing(env, now).catch(() => null);
+      return json({ ...board, cross, swing, tennis, tennisLive, tennisLower }, { headers: { ...cors, 'Cache-Control': 'no-store' } });
     }
     // Last night's slips graded against the final box scores (worker/src/live-board.js): read-only.
     if (pathname === '/live/recap' && request.method === 'GET') {

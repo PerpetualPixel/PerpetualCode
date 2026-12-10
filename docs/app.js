@@ -12750,6 +12750,32 @@ function liveCrossHtml(d) {
   return `<section class="live-cross" aria-label="Multi-game parlays"><p class="live-sub">Multi-game parlays <small>one player from each of several games, each close to a number he usually reaches</small></p>${list.map((p, i) => liveSlip({ key: slipKey(p), lead: p, slips: [p] }, i, null, 'cross')).join('')}</section>`;
 }
 
+/**
+ * The swing alerts (worker/src/live-swing.js; 2026-12-10): an NBA favourite behind after one quarter whose live spread is
+ * eight points or more better than it closed. Each is one row: the team and number with the book that has it, what it
+ * closed at and what it trailed by, every book's price as a link, and how it finished. Tracked, not staked, with its record.
+ */
+function liveSwingHtml(d) {
+  const s = d?.swing;
+  if (!s || !liveState.leagues.has('nba')) return '';
+  const list = s.today ?? [];
+  const rec = s.record ?? {};
+  if (!list.length && !(rec.wins || rec.losses)) return '';
+  const signed = (n) => (n > 0 ? `+${n}` : n === 0 ? 'PK' : String(n));
+  const record = rec.wins || rec.losses ? ` · ${rec.wins}-${rec.losses}${rec.pushes ? `-${rec.pushes}` : ''} so far, ${rec.flat >= 0 ? '+' : ''}${Number(rec.flat).toFixed(2)} units at one unit each` : '';
+  const row = (p) => {
+    const done = p.result ? `<span class="pick-result is-${esc(p.result)}">${p.result === 'win' ? 'Covered' : p.result === 'loss' ? 'Missed' : 'Push'}${p.final ? ` · ${esc(`${p.fav} ${p.final[p.fav]}, ${p.dog} ${p.final[p.dog]}`)}` : ''}</span>` : `<span class="pick-result is-live">${postedTag(p.at)}</span>`;
+    const chip = (b, main) => { const inner = `<span class="pick-book-name">${bookBadge(b.bookId, b.book)}<span>${esc(b.book)}</span></span><span class="pick-book-price"><b>${esc(signed(b.point))}</b><small>${esc(formatAmerican(b.american))}</small>${b.link ? '<span class="pick-book-go" aria-hidden="true">↗</span>' : ''}</span>`; return b.link ? `<a class="pick-book ${main ? 'is-main' : ''}" href="${escUrl(b.link)}" target="_blank" rel="noopener" title="${esc(`Open ${b.book} at this number`)}">${inner}</a>` : `<span class="pick-book ${main ? 'is-main' : ''}">${inner}</span>`; };
+    return `<article class="trend-card live-swing-card" aria-label="${esc(`Swing alert: ${p.favName ?? p.fav} ${signed(p.point)}`)}">
+      <div class="live-swing-head"><span class="pick-face-tag">Swing alert</span><span class="pick-face-tier">Tracked · no units</span>${done}</div>
+      <p class="live-swing-line"><strong>${esc(p.favName ?? p.fav)} ${esc(signed(p.point))}</strong> <span>${esc(formatAmerican(p.american))} at ${esc(p.book)}</span></p>
+      <p class="row-sub">${esc(p.game ?? '')} · closed ${esc(p.fav)} ${esc(signed(p.close))} · down ${esc(String(p.deficit))} after the 1st (${esc(`${p.fav} ${p.score?.[p.fav] ?? '?'}, ${p.dog} ${p.score?.[p.dog] ?? '?'}`)}) · ${esc(String(Math.round((p.point - p.close) * 10) / 10))} points better than the close</p>
+      ${p.result ? '' : `<div class="pick-books live-swing-books" role="group" aria-label="Take it at a sportsbook">${(p.books ?? []).map((b, i) => chip(b, i === 0)).join('')}</div>`}
+    </article>`;
+  };
+  return `<section class="live-cross live-swing" aria-label="Swing alerts"><p class="live-sub">Swing alerts <small>an NBA favourite behind after the first quarter, its live spread ${esc(String(s.rule?.move ?? 8))} points or more better than it closed · tracked, no units${esc(record)}</small></p>${list.length ? list.map(row).join('') : '<p class="row-sub">None today yet. An alert goes up at the end of a first quarter when a book has the number.</p>'}</section>`;
+}
+
 /** The card's count of what can be played right now, with how long ago the newest was posted. */
 function livePlaysBadge(g, slips) {
   if (g.tick?.state !== 'in') return '';
@@ -13045,7 +13071,7 @@ function renderLive() {
     const chosen = [...liveState.leagues].filter((k) => k !== 'tennis').map(league).join(' or ');
     const over = (d?.games ?? []).length - all.length;
     const note = all.length ? `No ${esc(chosen)} game still to play on today's board. ${all.length} ${esc([...new Set(all.map((g) => league(g.league)))].join(' and '))} game${all.length === 1 ? '' : 's'} left today: turn the league on above.` : over ? 'Today\'s games are over. A game comes off this list when it ends.' : chosen ? `No ${esc(chosen)} game in play or still to start today. The watcher lists the day's games as it starts, reads each one from tip-off, and a game comes off the list when it ends.` : '';
-    el.liveBody.innerHTML = `${liveLeaguePicker(all)}${(tennis?.matches ?? []).some((x) => x.state === 'in' || x.state === 'pre') ? '' : `<p class="empty">${note || 'Nothing on today\'s board.'}</p>`}${tennisHtml}<p class="row-sub">${watcherNote}.</p>`;
+    el.liveBody.innerHTML = `${liveLeaguePicker(all)}${(tennis?.matches ?? []).some((x) => x.state === 'in' || x.state === 'pre') ? '' : `<p class="empty">${note || 'Nothing on today\'s board.'}</p>`}${liveSwingHtml(d)}${tennisHtml}<p class="row-sub">${watcherNote}.</p>`;
     return;
   }
   const slips = games.reduce((n, g) => n + groupLiveSlips(liveSlipsFor(g)).length, 0);
@@ -13055,7 +13081,7 @@ function renderLive() {
   const reads = games.reduce((n, g) => n + (g.game ?? []).filter((r) => !liveState.books.size || liveState.showAll || r.lines.some((l) => liveState.books.has(l.bookId))).length, 0);
   const ordered = liveOrder(games);
   const playable = ordered.filter((g) => g.tick?.state === 'in' && g.play?.playable).length;
-  el.liveBody.innerHTML = `<div class="live-top"><span class="live-count ${slips || reads ? 'is-on' : ''}">${slips ? `${slips} live slip${slips === 1 ? '' : 's'} ready${where}` : elsewhere ? `No live slip${where}` : inPlay ? 'No live slip yet: they build from the first minutes and rebuild as the game moves' : 'No live slip'}${reads ? ` · ${reads} game line${reads === 1 ? '' : 's'} with an edge` : ''}</span><span class="row-sub">Today's games still to play · board read ${esc(liveTimeFmt.format(new Date(d.at)))}, re-read every minute while open · ${watcherNote}</span></div>${liveBuilderSwitch()}${liveLeaguePicker(all)}${liveBooksPicker()}${liveCrossHtml(d)}<div class="live-list-head"><span class="row-sub">${playable ? `${playable} playable now, most confident first` : inPlay ? `${inPlay} in play, nothing playable yet` : `${games.length} game${games.length === 1 ? '' : 's'} on the slate`} · ${games.length} listed. Tap a game to open it.</span><button type="button" class="link-button" data-live-expand="1">${liveState.expandAll ? 'Collapse all' : 'Expand all'}</button></div>${ordered.map(renderLiveGame).join('')}${tennisHtml}`;
+  el.liveBody.innerHTML = `<div class="live-top"><span class="live-count ${slips || reads ? 'is-on' : ''}">${slips ? `${slips} live slip${slips === 1 ? '' : 's'} ready${where}` : elsewhere ? `No live slip${where}` : inPlay ? 'No live slip yet: they build from the first minutes and rebuild as the game moves' : 'No live slip'}${reads ? ` · ${reads} game line${reads === 1 ? '' : 's'} with an edge` : ''}</span><span class="row-sub">Today's games still to play · board read ${esc(liveTimeFmt.format(new Date(d.at)))}, re-read every minute while open · ${watcherNote}</span></div>${liveBuilderSwitch()}${liveLeaguePicker(all)}${liveBooksPicker()}${liveCrossHtml(d)}${liveSwingHtml(d)}<div class="live-list-head"><span class="row-sub">${playable ? `${playable} playable now, most confident first` : inPlay ? `${inPlay} in play, nothing playable yet` : `${games.length} game${games.length === 1 ? '' : 's'} on the slate`} · ${games.length} listed. Tap a game to open it.</span><button type="button" class="link-button" data-live-expand="1">${liveState.expandAll ? 'Collapse all' : 'Expand all'}</button></div>${ordered.map(renderLiveGame).join('')}${tennisHtml}`;
   liveFocusScroll();
 }
 

@@ -405,7 +405,7 @@ export async function liveCheckStatus(env) {
 }
 
 /** The fast lane's own read of a game: the slips' markets alone, with what the feed says it cost. */
-async function fetchFastProps(sportKey, eventId, env, markets, bookmakers = LIVE_BOOKMAKERS) {
+export async function fetchFastProps(sportKey, eventId, env, markets, bookmakers = LIVE_BOOKMAKERS) {
   const url = new URL(`${UPSTREAM}/sports/${sportKey}/events/${eventId}/odds`);
   url.searchParams.set('apiKey', (env.ODDS_API_KEY ?? '').trim());
   url.searchParams.set('bookmakers', bookmakers);
