@@ -717,8 +717,8 @@ function poolEntry(g, now) {
  * The day's look for the floor ticket (see PICK_STYLE). The lines that pass the floor test are screened on stored
  * records alone (his minutes, the lineup around him, the matchup, his team's spread): a bench role, a role just cut, a
  * teammate back or a tough matchup drops a line. The rest are ranked by what stands with them tonight and then by how
- * deep the floor is, researched best first (FLOOR_RESEARCHED new players a look; `skip` are the players an earlier
- * look passed on), and the ones that pass make the ticket. Returns {bet, summary, pool}: `pool` is every screened
+ * deep the floor is; the builder takes the best pair off them, and that pair's legs are researched (FLOOR_RESEARCHED
+ * research calls a look; `skip` are the players an earlier look passed on), a leg that fails making way for the next pair. Returns {bet, summary, pool}: `pool` is every screened
  * line, for the measure.
  */
 async function floorLook(rows, dateKey, now, env, ctx, { deps = {}, taken = new Set(), skip = new Set(), byPlayer = new Map(), research = new Map() } = {}) {
@@ -765,25 +765,36 @@ async function floorLook(rows, dateKey, now, env, ctx, { deps = {}, taken = new 
     cases.push({ g, lineup, spread, supports: found.supports });
   }
   cases.sort((a, b) => (b.supports - a.supports) || (b.g.best.floor.z - a.g.best.floor.z));
-  const ok = []; const passed = []; let researched = 0;
-  for (const { g, lineup, spread } of cases) {
-    const who = fold(g.playerName);
-    if (skip.has(who)) continue;
-    let r = byPlayer.get(who);
-    if (!r) {
-      if (researched >= FLOOR_RESEARCHED) continue;
+  // The pair first, then its two legs' research (2026-12-10: the first slate with every book up had 59 lines from 32 players
+  // and no ticket. The look researched its four best-ranked players, found no two of them made a pair, and would have gone
+  // to the same four every hour). The builder takes the best pair off every screened line; each leg not yet researched is
+  // researched; a leg the research passes on is dropped and the pair is built again, until both legs stand or the look's
+  // research calls are spent.
+  const passed = []; let researched = 0; let bet = null;
+  const caseBy = new Map(cases.map((c) => [c.g.key, c]));
+  const out = new Set(skip);
+  for (;;) {
+    const pair = buildFloorBet(cases.map((c) => c.g).filter((g) => !out.has(fold(g.playerName))));
+    if (!pair) break;
+    const todo = pair.legs.map((l) => l.group).filter((g) => !byPlayer.has(fold(g.playerName)));
+    if (!todo.length) { bet = pair; break; }
+    if (researched + todo.length > FLOOR_RESEARCHED) break;
+    for (const g of todo) {
+      const who = fold(g.playerName);
       researched += 1;
-      r = await researchPick(g.best, env, ctx, { now, deps: { ...deps, lineup: async () => lineup } });
+      const r = await researchPick(g.best, env, ctx, { now, deps: { ...deps, lineup: async () => caseBy.get(g.key).lineup } });
       byPlayer.set(who, r);
-      if (r.verdict !== 'post') passed.push({ player: g.playerName, selection: g.best.selection, reasons: r.flags.filter((x) => x.startsWith('pass:')).map((x) => x.slice(6)) });
+      if (r.verdict !== 'post') { out.add(who); passed.push({ player: g.playerName, selection: g.best.selection, reasons: r.flags.filter((x) => x.startsWith('pass:')).map((x) => x.slice(6)) }); }
     }
-    if (r.verdict !== 'post') continue;
-    // Each of his numbers carries its own case: the builder may take the one that makes the price.
-    for (const line of g.lines) line.caseOf = floorCase(line, lineup, { spread }).reasons.map((x) => x.text);
-    research.set(g.key, r);
-    ok.push(g);
+    // A player researched before this look (the day's shared research) who did not pass is out too.
+    for (const l of pair.legs) { const who = fold(l.group.playerName); if (byPlayer.get(who)?.verdict !== 'post') out.add(who); }
   }
-  const bet = buildFloorBet(ok);
+  if (bet) for (const l of bet.legs) {
+    const c = caseBy.get(l.group.key);
+    // The leg carries the case of the number the builder took.
+    l.line.caseOf = floorCase(l.line, c.lineup, { spread: c.spread }).reasons.map((x) => x.text);
+    research.set(l.group.key, byPlayer.get(fold(l.group.playerName)));
+  }
   // With no ticket, what the board held: how the passing lines were priced and what the band's lines missed.
   return { bet, pool, summary: { at: now, considered: groups.length, screened: cases.length, researched, passed, posted: Boolean(bet), ...(bet ? {} : { why: floorWhy(rows, dateKey, now) }) } };
 }
