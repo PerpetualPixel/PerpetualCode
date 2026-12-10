@@ -7443,6 +7443,17 @@ span.pick-book { cursor: default; }
 .live-cross { margin: 14px 0 6px; }
 .live-cross .live-sub { margin: 0 0 2px; }
 .live-cross .live-sub small { font-weight: 500; }
+/* The swing alerts (2026-12-10): one small card an alert, the number first, the books under it. */
+.live-swing-card { max-width: 560px; padding: 12px 14px; cursor: default; border-color: rgba(0, 240, 255, 0.35); margin-top: 8px; }
+.live-swing-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.live-swing-head .pick-result { margin-left: auto; }
+.live-swing-line { margin: 8px 0 2px; font-size: 1.05rem; }
+.live-swing-line span { color: var(--muted); font-size: 0.86rem; }
+.live-swing-card .row-sub { margin: 0; line-height: 1.45; }
+.live-swing-books { padding: 10px 0 0; }
+.live-swing-books a.pick-book, .live-swing-books a.pick-book * { text-decoration: none; }
+.live-swing-books a.pick-book { color: var(--text); }
+.live-swing-books a.pick-book.is-main, .live-swing-books a.pick-book.is-main small { color: #06120a; }
 .live-units { padding: 1px 8px; border-radius: 999px; border: 1px solid color-mix(in srgb, var(--success) 60%, var(--line)); color: var(--success); font-weight: 800; white-space: nowrap; }
 .live-cross-why { margin: 0; padding: 2px 12px 8px; font-size: 0.8rem; line-height: 1.45; }
 .live-play-caret { margin-left: auto; width: 0; height: 0; border-left: 6px solid transparent; border-right: 6px solid transparent; border-top: 7px solid var(--muted); transform: rotate(180deg); transition: transform 120ms ease; }

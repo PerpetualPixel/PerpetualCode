@@ -23,6 +23,7 @@
  */
 import { appendFileSync } from 'node:fs';
 import { readKv, writeKv } from './lib/kv.mjs';
+import { homeSpread } from './lib/spread.mjs';
 
 const args = process.argv.slice(2);
 const opt = (name, fallback) => (args.includes(name) ? args[args.indexOf(name) + 1] : fallback);
@@ -135,12 +136,28 @@ function scoreboardTick(event) {
   return { at: Date.now(), state: st.type?.state ?? 'pre', detail: st.type?.detail ?? st.type?.description ?? null, period: st.period ?? null, clock: st.displayClock ?? null, score: Object.fromEntries(competitors.map((c) => [c.team?.abbreviation ?? c.homeAway, Number(c.score ?? 0)])), home: competitors.find((c) => c.homeAway === 'home')?.team?.abbreviation ?? null, away: competitors.find((c) => c.homeAway === 'away')?.team?.abbreviation ?? null, box: [] };
 }
 
+/**
+ * The game's closing spread for the log (worker/src/live-swing.js reads it: the favourite, and how far the live line
+ * has to come from this). `spread` is the home team's, negative when it is the favourite. Read before tip-off from
+ * the scoreboard's line and refreshed until the game starts; a game first seen in play takes the summary's line, which
+ * ESPN leaves at the pre-game number. Once the game is in play it is never changed.
+ */
+export function closeFrom(log, { state, odds, home, away, now = Date.now() } = {}) {
+  if (log.close && state !== 'pre') return log.close;
+  const spread = homeSpread(odds, home, away);
+  if (spread == null) return log.close ?? null;
+  return { spread, at: now, ...(state === 'pre' ? {} : { late: true }) };
+}
+
 /** One game's watch: its log from KV (or fresh), listed in the index. `listOnly` registers a game ahead of its window with a scoreboard tick, so the Live tab shows the whole slate. */
 async function openWatch(event, { listOnly = false } = {}) {
   const key = `live:watch:${event.id}`;
   const existing = DRY ? null : await readKv(key).catch(() => null);
   const log = existing ?? { espnEventId: event.id, name: event.name, date: event.date, league, team: team || null, ticks: [] };
   if (listOnly && !log.ticks.length) log.ticks = [scoreboardTick(event)];
+  // The line on the scoreboard, kept as the closing spread while the game has not started.
+  { const comp = event.competitions?.[0]; const side = (ha) => (comp?.competitors ?? []).find((c) => c.homeAway === ha)?.team?.abbreviation ?? null;
+    const close = closeFrom(log, { state: comp?.status?.type?.state ?? 'pre', odds: comp?.odds?.[0], home: side('home'), away: side('away') }); if (close) log.close = close; }
   registry.set(event.id, { id: event.id, name: event.name, date: event.date, league });
   if (!DRY && listOnly) { try { await writeKv([{ key, value: log }], { ttlSeconds: 14 * 86400 }); } catch (e) { say(`! KV: ${e.message}`); } }
   say(`${listOnly ? 'listed' : 'watching'} ${event.name} (${event.id}), ${event.date}`);
@@ -178,6 +195,8 @@ async function tickWatch(w) {
     box: boxLines(summary),
   };
   w.log.ticks = [...w.log.ticks, tick].slice(-400);
+  // The closing spread: the summary's line until tip-off, then left as it stood.
+  { const close = closeFrom(w.log, { state: tick.state, odds: (summary?.pickcenter ?? []).find((p) => p?.details || Number.isFinite(p?.spread)) ?? comp?.odds?.[0], home: tick.home, away: tick.away }); if (close) w.log.close = close; }
   say(`${w.event.shortName ?? w.event.name}: ${tick.state} ${tick.detail} P${tick.period} ${tick.clock} ${JSON.stringify(tick.score)} ${tick.box.length} box lines`);
   if (!DRY) { try { await writeKv([{ key: w.key, value: w.log }], { ttlSeconds: 14 * 86400 }); } catch (e) { say(`! KV: ${e.message}`); } }
   if (tick.state === 'post') { w.finalSince = w.finalSince ?? Date.now(); if (Date.now() - w.finalSince > 8 * 60e3) { say(`${w.event.shortName ?? w.event.name}: final; done`); return true; } }
