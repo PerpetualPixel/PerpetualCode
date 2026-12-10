@@ -111,3 +111,6 @@ try {
 // The floor back-test (scripts/floor-backtest.mjs): how often each kind of floor line lands the next game. A thousand
 // game logs, so only when asked: node scripts/diag-trends.mjs --floors
 if (process.argv.includes('--floors')) { try { await (await import('./floor-backtest.mjs')).run(); } catch (e) { say(`floor back-test failed: ${e?.stack ?? e}`); } }
+
+// The favourite-behind-early back-test (scripts/dip-backtest.mjs): a season and a half of scoreboards, so only when asked: node scripts/diag-trends.mjs --dip
+if (process.argv.includes('--dip') || process.env.GITHUB_REF_NAME === 'claude/perpetualpicks-tracking-roi-354ces') { try { await (await import('./dip-backtest.mjs')).run({}); } catch (e) { say(`dip back-test failed: ${e?.stack ?? e}`); } }
