@@ -1046,8 +1046,9 @@ test('the day in the floor style: one two-leg floor ticket, its reasons on each 
   assert.match(legOf('A One').case.join(' '), /Averages 15\.3 pts this season and the number asks for 10\..*Landed in 11 of 12 this season.*ORL give opposing guards/);
   assert.match(legOf('B Two').case.join(' '), /ORL are favoured by 6\.5/);
   assert.ok(!researched.includes('Brandon Miller') && !researched.includes('C Bench'), 'a classic line and a bench player cost no research');
-  assert.deepEqual([rec.floor.considered, rec.floor.screened, rec.floor.researched, rec.floor.posted, rec.floor.tries, rec.floor.skip], [4, 3, 3, true, 1, ['d hurt']]);
-  assert.deepEqual(rec.passed.map((p) => p.selection), ['D Hurt Over 9.5 Pts']);
+  // The pair is built first and its two legs researched: the third line, which research would pass on, is never asked about.
+  assert.deepEqual([rec.floor.considered, rec.floor.screened, rec.floor.researched, rec.floor.posted, rec.floor.tries, rec.floor.skip], [4, 3, 2, true, 1, []]);
+  assert.ok(!researched.includes('D Hurt'));
   // The measure: the three lines in a real role, ticket or not, each graded once its game is in.
   assert.deepEqual(rec.floorPool.map((e) => [e.legs[0].playerName, e.american, e.status]).sort(), [['A One', -400, 'pending'], ['B Two', -350, 'pending'], ['D Hurt', -300, 'pending']]);
   await runTrendPicksGrading(env, ctx, NOW + 30 * 3600e3, { deps: { actual: async (leg) => (leg.playerName === 'B Two' ? 8 : 14) } });
@@ -1118,4 +1119,29 @@ test('the preview sets each setting beside the one in use on a day\'s board: the
   const looser = out.variants['looser: 80% season, 4 of 5, 85% of 20, 0.75 sd'];
   assert.deepEqual([looser.players, looser.ticket.american, looser.ticket.legs.map((l) => l.selection).sort()], [2, -150, ['A One Over 9.5 Pts', 'C Three Over 9.5 Pts']]);
   assert.deepEqual([out.date, out.why.lines, out.why.pass, out.why.short], ['2026-10-27', 3, 2, 1]);
+});
+
+test('the floor look builds the pair first and researches its legs: four well-ranked players who cannot make a pair do not use up the look', async () => {
+  const { env, store } = makeKvStore();
+  // Four players with a soft matchup behind them, all in one game: no two of them are a ticket. Two more, plainer, in two other games.
+  const rows = [
+    ...['W One', 'X Two', 'Y Three', 'Z Four'].map((player, i) => floorRow(`s${i}`, { player, eventId: 'same', books: { draftkings: -400 } })),
+    floorRow('a', { player: 'A One', eventId: 'e1', books: { draftkings: -400 } }),
+    floorRow('b', { player: 'B Two', eventId: 'e2', books: { draftkings: -350 } }),
+  ];
+  const researched = [];
+  const deps = { rowsFor: async () => rows, minutes: async (r) => { researched.push(r.playerName); return Array(20).fill(33); }, edgeMinutes: async () => Array(12).fill(33), context: async () => null, model: async () => '{"verdict":"post","reason":"ok","note":"none"}', lineup: async (r) => (/One$|Two$|Three$|Four$/.test(r.playerName) && r.eventId === 'same' ? [SOFT] : []), spread: async () => null };
+  const out = await runTrendPicksDaily(env, ctx, NOW, { deps, enabled: ['basketball_nba'] });
+  const rec = JSON.parse(store.get('trendpicks:2026-10-27'));
+  assert.equal(out.posted, 1);
+  assert.equal(new Set(rec.bets[0].legs.map((l) => l.eventId)).size, 2, 'two games');
+  assert.equal(researched.length, 2, 'only the pair\'s two legs are researched');
+  assert.deepEqual([rec.floor.screened, rec.floor.researched, rec.floor.posted], [6, 2, true]);
+  assert.ok(rec.bets[0].legs.every((l) => l.case?.length >= 2), 'each leg carries its own case');
+  // A leg the research passes on makes way for the next pair, inside the same look.
+  const second = makeKvStore(); const calls = [];
+  const three = [floorRow('a', { player: 'A One', eventId: 'e1', books: { draftkings: -400 } }), floorRow('b', { player: 'B Two', eventId: 'e2', books: { draftkings: -350 } }), floorRow('c', { player: 'C Three', eventId: 'e3', books: { draftkings: -360 } })];
+  await runTrendPicksDaily(second.env, ctx, NOW, { deps: { ...deps, rowsFor: async () => three, lineup: async () => [], minutes: async (r) => { calls.push(r.playerName); return r.playerName === 'B Two' ? [10, 11, 12, ...Array(17).fill(33)] : Array(20).fill(33); } }, enabled: ['basketball_nba'] });
+  const day = JSON.parse(second.store.get('trendpicks:2026-10-27'));
+  assert.deepEqual([day.bets.length, day.bets[0].legs.map((l) => l.playerName).sort(), day.floor.skip, calls.length], [1, ['A One', 'C Three'], ['b two'], 3]);
 });
