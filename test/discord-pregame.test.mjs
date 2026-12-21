@@ -225,7 +225,7 @@ test('dayLabel reads the date in ET', () => {
 });
 
 // --- the researched leans below the tours ---
-import { lowerCalls, lowerLegId, LOWER_UNITS } from '../worker/src/discord-pregame.js';
+import { lowerCalls, lowerLegId, LOWER_UNITS, LOWER_LEANS_STAKED } from '../worker/src/discord-pregame.js';
 import { mergeLower, lowerBoard, TENNIS_LOWER_KEY, LOWER_RULE, PREGAME_ASK_KEY } from '../worker/src/tennis-lower.js';
 /** The rule with the missed price on (it is off in use since 2026-11-29): the card still has to say one right when it is turned back on. */
 const WITH_MISSED = { ...LOWER_RULE, edgeDog: 0.06 };
@@ -256,7 +256,7 @@ test('the researched leans below the tours are calls: an edge or a missed price 
   assert.deepEqual(short.map((p) => [p.leg.short, p.leg.market, p.leg.point, p.leg.american, p.leg.ml]), [['E Five 2-0', 'set_spread', -1.5, -150, -400], ['G Seven 2-0', 'set_spread', -1.5, -150, -400]]);
   assert.ok(short.every((p) => p.prob < 0.8 && p.prob > 0.5 && /marketId=s\d/.test(p.leg.link)), 'the chance is scaled down with the price, and the link is the 2-0\'s own');
   // Two of them at -150 pay +178: one call, a parlay.
-  const two = pregameSlate([], { tomorrow: TOMORROW, lower: lowerBoard(withAlt, NINE_PM, null, reads, WITH_MISSED) }).calls.find((c) => c.kind === 'parlay');
+  const two = pregameSlate([], { tomorrow: TOMORROW, lower: lowerBoard(withAlt, NINE_PM, null, reads, WITH_MISSED), lowerLeans: true }).calls.find((c) => c.kind === 'parlay');
   assert.deepEqual([two.legs.map((l) => l.short), two.american], [['E Five 2-0', 'G Seven 2-0'], 178]);
   const why = straights[0].legs[0].why;
   assert.match(why[0], /^The edge: A One is 75% on the facts/);
@@ -265,7 +265,7 @@ test('the researched leans below the tours are calls: an edge or a missed price 
   assert.match(why[3], /^This week: A One 2 wins here/);
   assert.match(straights[0].legs[0].link, /marketId=m1&selectionId=1a/);
   // In the slate: with the tours' calls, most likely first; the two short ones together pay too little (-400 twice is -178), so they are no call.
-  const slate = pregameSlate([lean()], { tomorrow: TOMORROW, matchesTomorrow: 4, lower: board });
+  const slate = pregameSlate([lean()], { tomorrow: TOMORROW, matchesTomorrow: 4, lower: board, lowerLeans: true });
   assert.deepEqual(slate.calls.map((c) => c.legs[0].short), ['Taylor Fritz ML', 'A One ML', 'C Three ML']);
   assert.equal(slate.matches, 10, 'the board\'s six matches tomorrow count toward the slate\'s size');
   assert.ok(slate.calls.every((c) => c.kind !== 'straight' || c.american > STRAIGHT_MIN));
@@ -285,7 +285,7 @@ test('the researched leans below the tours are calls: an edge or a missed price 
 
 test('a call below the tours is graded from the board\'s own result, and one the draw never settles is void', async () => {
   const { board, log } = lowerSet();
-  const slate = pregameSlate([], { tomorrow: TOMORROW, lower: board });
+  const slate = pregameSlate([], { tomorrow: TOMORROW, lower: board, lowerLeans: true });
   const call = slate.calls.find((c) => c.legs[0].short === 'A One ML');
   assert.equal(gradeEntry(call, new Map()).result, null);
   const won = gradeEntry(call, new Map([[lowerLegId('1'), { lower: true, winner: 'a' }]]));
@@ -295,7 +295,7 @@ test('a call below the tours is graded from the board\'s own result, and one the
   // The night's run: the board's leans go up with no tour lean at all, and the result follows the board's log.
   const { env, store } = makeEnv({ DISCORD_PREGAME_WEBHOOK: HOOK, DISCORD_UPDATES_WEBHOOK: UPD, DISCORD_LIVE_ROLE_ID: ROLE });
   const d = fakeDiscord();
-  const first = await runPregame(env, NINE_PM, { deps: { fetch: d.fetch, record: { leans: [] }, card: { slate: [], results: [] }, lower: board, lowerLog: log } });
+  const first = await runPregame(env, NINE_PM, { deps: { fetch: d.fetch, record: { leans: [] }, card: { slate: [], results: [] }, lower: board, lowerLeans: true, lowerLog: log } });
   assert.equal(first.posted, 2);
   assert.match(d.calls[0].body.embeds[0].description, /A One ML/);
   const settled = { matches: { ...log.matches, 1: { ...log.matches['1'], result: 'a' }, 2: { ...log.matches['2'], result: 'unknown' } } };
@@ -606,7 +606,7 @@ test('below the tours a lean too short to take alone goes on a ticket as its pla
   assert.deepEqual(straights.map((c) => [c.legs[0].short, c.american, c.units, c.legs[0].ml]), [['Io Nine 2-0', -150, LOWER_UNITS, -420]]);
   assert.deepEqual(pieces.map((p) => [p.leg.short, p.leg.american]).sort(), [['Al One to win a set', -450], ['Cy Three to win a set', -420], ['Ed Five to win a set', -480], ['Gu Seven ML', -230]].sort());
   // The player went through: to win a set is won on the draw alone, before any score is on file.
-  const [call] = pregameSlate([], { tomorrow: TOMORROW, lower: { matches: board.matches.slice(0, 3) } }).calls;
+  const [call] = pregameSlate([], { tomorrow: TOMORROW, lower: { matches: board.matches.slice(0, 3) }, lowerLeans: true }).calls;
   assert.deepEqual([call.kind, call.safe, call.legs.length], ['parlay', true, 3]);
   const settled = (winner) => ({ lower: true, settled: true, winner });
   const won = gradeEntry(call, new Map([['lower:1', settled('a')], ['lower:2', settled('a')], ['lower:3', settled('a')]]), TIP + 6 * 3600e3);
@@ -617,4 +617,16 @@ test('below the tours a lean too short to take alone goes on a ticket as its pla
   assert.equal(lostIn2.result, 'loss');
   const lostIn3 = gradeEntry(call, new Map([['lower:1', { lower: true, winner: 'b', sets: [[6, 3], [4, 6], [2, 6]] }], ['lower:2', settled('a')], ['lower:3', settled('a')]]), TIP + 6 * 3600e3);
   assert.equal(lostIn3.result, 'win', 'lost the match and still took a set');
+});
+
+test('since 2026-12-21 the researched leans below the tours are not staked: the night\'s slate leaves them out, and the favourites parlays still ride', () => {
+  assert.equal(LOWER_LEANS_STAKED, false);
+  const { board } = lowerSet();
+  const staked = pregameSlate([], { tomorrow: TOMORROW, lower: board, lowerLeans: true });
+  const now = pregameSlate([], { tomorrow: TOMORROW, lower: board });
+  assert.ok(staked.calls.some((c) => !c.tag), 'with the old setting the leans are calls');
+  assert.deepEqual(now.calls.filter((c) => !c.tag), [], 'no lean below the tours is a call');
+  assert.equal(now.calls.length, now.calls.filter((c) => c.tag).length, 'only the tagged favourites parlays, where the board has them');
+  // A tour lean beside them is untouched.
+  assert.equal(pregameSlate([lean()], { tomorrow: TOMORROW, matchesTomorrow: 4, lower: board }).calls.filter((c) => !c.tag).length, 1);
 });
