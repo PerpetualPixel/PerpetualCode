@@ -88,6 +88,14 @@ export async function run({ from = '2025-10-21', to = new Date().toISOString().s
   const pct = (a, b) => (b ? `${((a / b) * 100).toFixed(1)}%` : 'n/a');
   const favWins = games.filter((g) => g.final[0] > g.final[1]).length; const favCovers = games.filter((g) => g.final[0] - g.final[1] + g.spread > 0).length;
   say(`all games: the favourite won ${pct(favWins, games.length)} and covered the close ${pct(favCovers, games.length)}`);
+  // The favourite outright, by how much it was favoured and where it played (2026-12-21, the owner: "solid ML calls"): what a
+  // moneyline leg is worth. `fair` is the price that win rate breaks even at.
+  const fairOf = (p) => (p >= 1 || p <= 0 ? 'n/a' : p >= 0.5 ? `-${Math.round((p / (1 - p)) * 100)}` : `+${Math.round(((1 - p) / p) * 100)}`);
+  for (const [lo, hi] of [[1, 2.5], [3, 4.5], [5, 6.5], [7, 8.5], [9, 10.5], [11, 12.5], [13, 30]]) {
+    const band = games.filter((g) => Math.abs(g.spread) >= lo && Math.abs(g.spread) <= hi);
+    const of = (list) => { const w = list.filter((g) => g.final[0] > g.final[1]).length; return `${w}/${list.length} ${pct(w, list.length)} (fair ${fairOf(list.length ? w / list.length : 0)})`; };
+    say(`ML favourites by ${lo} to ${hi}: all ${of(band)} | at home ${of(band.filter((g) => g.favHome))} | away ${of(band.filter((g) => !g.favHome))}`);
+  }
   for (const after of [1, 2]) for (const move of [6, 8, 10, 12]) {
     const t = tallyDip(games, { after, move });
     if (!t.bets) continue;
