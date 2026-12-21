@@ -310,27 +310,63 @@ export const FLOOR_SEASON_RATE = 0.85;
 export const FLOOR_L20 = 0.9;
 export const FLOOR_Z = 1;
 export const FLOOR_LEG = [-700, -250];
-export const FLOOR_PARLAY = [-220, 100];
-export const FLOOR_BAND = [-180, -130];
+export const FLOOR_PARLAY = [-200, 100];
+export const FLOOR_BAND = [-185, -150];
+/**
+ * The profile (2026-12-21, the owner, of the record since the floor went in and of a ticket of his own, a guard at 5+
+ * points and a shooter at 10+, each "missed only once this season": "find the flaws and correct them ... -200 to -150
+ * or better ... low ceiling, high consistent props").
+ *
+ * The tickets were 6-1 by then, but the measure (179 graded floor lines, ticket or not) had landed 81% against a price
+ * that asked for 85%. Cut by what each line stood on, the loss was in three places:
+ *
+ *   never missed      a number he had not missed this season, or in his last 20: 21 of 33 (64%). The highest number a
+ *                     player has never missed sits at the edge of what he does, and a book that prices it at -600 and
+ *                     not -2000 has a reason.
+ *   85% to 90%        three misses or more this season: 23 of 33 (70%).
+ *   boards and dimes  rebounds alone 23 of 33 (70%), assists alone 4 of 6, and points with both (26 of 38): small
+ *                     numbers that one quiet night takes away.
+ *
+ * What was left, a points number (alone, or with rebounds, or with assists) he has missed once or twice (90% or more
+ * of the season, 16 games or more, a miss in his last 20 too), landed 87 of 92 (95%) against the same 85% price, and
+ * on every one of nine days. That is the owner's own rule, and it is the ticket's now: floorFit. The pool still keeps
+ * every line that passes the wider test, marked fit or not, so the measure goes on saying whether the cut holds; nine
+ * days chose it, and more days may unchoose it.
+ *
+ * With it: the ticket sits between -200 and +100 (it had gone to -222), a player at FLOOR_MINUTES a game is in a real
+ * role (a bench scorer at 5+ was one of the owner's legs), and a day with four such players in four games may post two
+ * tickets. A moneyline leg was weighed and left out: over 1,489 games (scripts/dip-backtest.mjs) favourites of 7 to
+ * 12.5 points won 75.5% of the time, where a moneyline of that size asks for about 80%.
+ */
+export const FLOOR_FIT_STATS = ['points', 'pr', 'pa'];
+export const FLOOR_FIT_SEASON = 0.9;
+export const FLOOR_FIT_GAMES = 16;
+export const FLOOR_MINUTES = 20;
+/** Whether a floor line fits the profile: `floor` is floorLine's record, `l20` the last twenty's {hits, games}. */
+export function floorFit({ statKey, floor, l20 } = {}) {
+  if (!floor || !FLOOR_FIT_STATS.includes(statKey)) return false;
+  if (!(floor.games >= FLOOR_FIT_GAMES) || !(floor.hits < floor.games) || !(floor.hits / floor.games >= FLOOR_FIT_SEASON)) return false;
+  return Boolean(l20) && l20.hits < l20.games;
+}
 /** A team favoured by this much has the game going its way without the starters sitting the fourth. */
 export const FLOOR_FAVOURED = [-11.5, -3];
 /** Players screened a look (stored records only), players researched a look, looks a day, tickets a day, and the lines kept for the measure. */
 export const FLOOR_SCREEN = 24;
-export const FLOOR_RESEARCHED = 4;
+export const FLOOR_RESEARCHED = 6;
 export const FLOOR_TRIES = 8;
-export const FLOOR_MAX_BETS = 1;
+export const FLOOR_MAX_BETS = 2;
 export const FLOOR_POOL = 60;
 /** The floor test's numbers in one place, so the preview can set another setting beside the one in use. */
-export const FLOOR_RULE = { season: FLOOR_SEASON_RATE, l20: FLOOR_L20, l5: 1, z: FLOOR_Z, leg: FLOOR_LEG };
+export const FLOOR_RULE = { season: FLOOR_SEASON_RATE, l20: FLOOR_L20, l5: 1, z: FLOOR_Z, leg: FLOOR_LEG, fit: true, parlay: FLOOR_PARLAY, band: FLOOR_BAND };
 /**
  * The settings the preview sets side by side (floorPreview): the one in use, the same test with shorter legs let in,
  * and two looser tests at the same prices. For judging a change on a real board before it is made.
  */
 export const FLOOR_VARIANTS = {
   'in use': FLOOR_RULE,
+  'before the profile (to 2026-12-21)': { ...FLOOR_RULE, fit: false, parlay: [-220, 100], band: [-180, -130] },
   'legs to -1200': { ...FLOOR_RULE, leg: [-1200, -250] },
-  'looser: 80% season, 4 of 5, 85% of 20, 0.75 sd': { season: 0.8, l20: 0.85, l5: 0.8, z: 0.75, leg: FLOOR_LEG },
-  'loosest: 75% season, 4 of 5, 80% of 20, 0.5 sd': { season: 0.75, l20: 0.8, l5: 0.8, z: 0.5, leg: FLOOR_LEG },
+  'looser: 80% season, 4 of 5, 85% of 20, 0.75 sd': { ...FLOOR_RULE, season: 0.8, l20: 0.85, l5: 0.8, z: 0.75, fit: false },
 };
 
 /**
@@ -352,7 +388,8 @@ export function floorLine(r, now = Date.now(), rule = FLOOR_RULE) {
   const sd = Math.sqrt(values.reduce((a, v) => a + (v - m) ** 2, 0) / (values.length - 1));
   const need = overNeed(point);
   if (!(sd > 0) || !((s.avg - need) / sd >= rule.z)) return null;
-  return { year, games: s.games, hits: s.hits, avg: round1(s.avg), sd: round1(sd), need, z: Math.round(((s.avg - need) / sd) * 100) / 100, low: Math.min(...values) };
+  const base = { year, games: s.games, hits: s.hits, avg: round1(s.avg), sd: round1(sd), need, z: Math.round(((s.avg - need) / sd) * 100) / 100, low: Math.min(...values) };
+  return { ...base, fit: floorFit({ statKey: r.statKey, floor: base, l20: p.l20 }) };
 }
 
 /**
@@ -363,7 +400,7 @@ export function floorLine(r, now = Date.now(), rule = FLOOR_RULE) {
  * to the band, `closest` the band's lines that miss by the least depth: the numbers a setting would be judged on.
  */
 export function floorWhy(rows, dateKey, now = Date.now()) {
-  const out = { lines: 0, pass: 0, short: 0, inBand: 0, long: 0, unpriced: 0, band: 0, bandMiss: {}, nearest: [], closest: [] };
+  const out = { lines: 0, pass: 0, short: 0, inBand: 0, fit: 0, long: 0, unpriced: 0, band: 0, bandMiss: {}, nearest: [], closest: [] };
   const near = []; const close = [];
   for (const r of rows ?? []) {
     if (!r || r.commenceMs <= now || etParts(r.commenceMs).date !== dateKey || r.noLog || Number.isFinite(r.prob) || r.side !== 'over') continue;
@@ -374,7 +411,7 @@ export function floorWhy(rows, dateKey, now = Date.now()) {
     const base = floorLine(r, now);
     if (base) {
       out.pass += 1;
-      if (best == null) out.unpriced += 1; else if (best < FLOOR_LEG[0]) { out.short += 1; near.push({ selection: r.selection, american: best, z: base.z }); } else if (best > FLOOR_LEG[1]) out.long += 1; else out.inBand += 1;
+      if (best == null) out.unpriced += 1; else if (best < FLOOR_LEG[0]) { out.short += 1; near.push({ selection: r.selection, american: best, z: base.z }); } else if (best > FLOOR_LEG[1]) out.long += 1; else { out.inBand += 1; if (base.fit) out.fit += 1; }
     }
     if (!quotes.some((q) => inRange(q.american, FLOOR_LEG))) continue;
     out.band += 1;
@@ -409,7 +446,7 @@ export function floorCase(row, lineup = [], { spread = null } = {}) {
   const stat = String(row.statLabel ?? row.marketLabel ?? row.statKey ?? 'the stat').toLowerCase();
   const reasons = [
     { key: 'floor', text: `Averages ${f.avg} ${stat} this season and the number asks for ${f.need}. The fewest in a game this season: ${f.low}.` },
-    { key: 'run', text: `Landed in ${f.hits} of ${f.games} this season, ${p.l20.hits} of the last ${p.l20.games} and all of the last ${p.l5.games}.` },
+    { key: 'run', text: `Landed in ${f.hits} of ${f.games} this season${f.games - f.hits === 1 ? ' (one miss)' : f.games - f.hits === 2 ? ' (two misses)' : ''}, ${p.l20.hits} of the last ${p.l20.games} and all of the last ${p.l5.games}.` },
   ];
   let supports = 0;
   const matchups = (lineup ?? []).filter((x) => String(x.key).startsWith('matchup:'));
@@ -531,8 +568,9 @@ export function qualifyingRows(rows, dateKey, now, { strong = false, edge = fals
   for (const g of out) { g.lines.sort((a, b) => b.american - a.american); g.best = g.lines[0]; }
   if (floor) {
     // Every number of his that passes stays for the ticket builder; the deepest floor leads, and the groups with it.
-    for (const g of out) { g.tier = 'floor'; g.best = [...g.lines].sort((a, b) => b.floor.z - a.floor.z)[0]; }
-    return out.sort((a, b) => (b.best.floor.z - a.best.floor.z) || (b.best.american - a.best.american));
+    // A group with a number that fits the profile (floorFit) is led by it and stands ahead of the groups with none.
+    for (const g of out) { g.tier = 'floor'; g.fit = g.lines.some((l) => l.floor.fit); g.best = [...g.lines].sort((a, b) => (Number(b.floor.fit) - Number(a.floor.fit)) || (b.floor.z - a.floor.z))[0]; }
+    return out.sort((a, b) => (Number(b.fit) - Number(a.fit)) || (b.best.floor.z - a.best.floor.z) || (b.best.american - a.best.american));
   }
   if (edge) {
     // One number a player and stat: the safest one a straight can use (the lowest price inside EDGE_STRAIGHT), else the best paying.
@@ -680,10 +718,12 @@ export function buildEdgeBet(groups) {
  * players in different games, one book, each leg priced inside FLOOR_LEG and the pair inside FLOOR_PARLAY. Among the
  * pairs that fit, the one nearest FLOOR_BAND, from the better-ranked groups. One ticket, or null.
  */
-const offFloorBand = (american) => (american < FLOOR_BAND[0] ? FLOOR_BAND[0] - american : american > FLOOR_BAND[1] ? american - FLOOR_BAND[1] : 0);
+const offFloorBand = (american, band) => (american < band[0] ? band[0] - american : american > band[1] ? american - band[1] : 0);
 export function buildFloorBet(groups, rule = FLOOR_RULE) {
   const list = groups ?? [];
-  const opts = (g) => g.lines.flatMap((line) => line.quotes.filter((q) => q.bookId !== PRIZEPICKS && inRange(q.american, rule.leg))
+  const parlay = rule.parlay ?? FLOOR_PARLAY; const band = rule.band ?? FLOOR_BAND;
+  // Only the numbers that fit the profile, where the rule asks for it (see floorFit).
+  const opts = (g) => g.lines.filter((line) => !rule.fit || line.floor.fit).flatMap((line) => line.quotes.filter((q) => q.bookId !== PRIZEPICKS && inRange(q.american, rule.leg))
     .map((q) => ({ group: g, line, bookId: q.bookId, american: q.american, decimal: q.decimal ?? americanToDecimal(q.american), link: q.link ?? null })));
   let best = null;
   for (let i = 0; i < list.length; i++) for (let j = i + 1; j < list.length; j++) {
@@ -694,9 +734,9 @@ export function buildFloorBet(groups, rule = FLOOR_RULE) {
     for (const a of opts(list[i])) for (const b of opts(list[j])) {
       if (a.bookId !== b.bookId) continue;
       const decimal = a.decimal * b.decimal; const american = toAmerican(decimal);
-      if (!inRange(american, FLOOR_PARLAY)) continue;
+      if (!inRange(american, parlay)) continue;
       // The band first, then the better-ranked groups and the deeper floors.
-      const score = offFloorBand(american) * 10 + (i + j) - (a.line.floor.z + b.line.floor.z) / 10;
+      const score = offFloorBand(american, band) * 10 + (i + j) - (a.line.floor.z + b.line.floor.z) / 10;
       if (!best || score < best.score) best = { legs: [a, b], decimal, american, score };
     }
   }
@@ -721,7 +761,7 @@ function poolEntry(g, now) {
  * research calls a look; `skip` are the players an earlier look passed on), a leg that fails making way for the next pair. Returns {bet, summary, pool}: `pool` is every screened
  * line, for the measure.
  */
-async function floorLook(rows, dateKey, now, env, ctx, { deps = {}, taken = new Set(), skip = new Set(), byPlayer = new Map(), research = new Map() } = {}) {
+async function floorLook(rows, dateKey, now, env, ctx, { deps = {}, taken = new Set(), skip = new Set(), byPlayer = new Map(), research = new Map(), want = FLOOR_MAX_BETS } = {}) {
   const groups = qualifyingRows(rows, dateKey, now, { floor: true }).filter((g) => !taken.has(fold(g.playerName)));
   const teams = new Map(); const reports = new Map(); const contexts = new Map();
   const teamOf = async (row) => {
@@ -753,11 +793,13 @@ async function floorLook(rows, dateKey, now, env, ctx, { deps = {}, taken = new 
     if (!screened.has(who) && screened.size >= FLOOR_SCREEN) continue;
     if (!roles.has(who)) {
       const mins = (await minutesIn(g.best)).filter(Number.isFinite);
-      roles.set(who, mins.length < 5 || (mean(mins.slice(0, 10)) >= PICK_EDGE_MINUTES && mean(mins.slice(0, 3)) >= mean(mins.slice(0, 10)) * PICK_MIN_MINUTES_RATIO));
+      roles.set(who, mins.length < 5 || (mean(mins.slice(0, 10)) >= FLOOR_MINUTES && mean(mins.slice(0, 3)) >= mean(mins.slice(0, 10)) * PICK_MIN_MINUTES_RATIO));
     }
     if (!roles.get(who)) continue;
     screened.add(who);
     pool.push(poolEntry(g, now));
+    // Only a line that fits the profile can be a leg; the rest are kept for the measure and read no further.
+    if (!g.fit) continue;
     const lineup = deps.lineup ? await deps.lineup(g.best) : await lineupFlags(env, g.best, ctx, { deps: { team: teamOf, report: reportOf, context: async () => null } }).catch(() => []);
     const spread = await spreadOf(g.best);
     const found = floorCase(g.best, lineup, { spread });
@@ -770,14 +812,16 @@ async function floorLook(rows, dateKey, now, env, ctx, { deps = {}, taken = new 
   // to the same four every hour). The builder takes the best pair off every screened line; each leg not yet researched is
   // researched; a leg the research passes on is dropped and the pair is built again, until both legs stand or the look's
   // research calls are spent.
-  const passed = []; let researched = 0; let bet = null;
+  const passed = []; let researched = 0; const bets = [];
   const caseBy = new Map(cases.map((c) => [c.g.key, c]));
   const out = new Set(skip);
   for (;;) {
+    if (bets.length >= want) break;
     const pair = buildFloorBet(cases.map((c) => c.g).filter((g) => !out.has(fold(g.playerName))));
     if (!pair) break;
     const todo = pair.legs.map((l) => l.group).filter((g) => !byPlayer.has(fold(g.playerName)));
-    if (!todo.length) { bet = pair; break; }
+    // Both legs stand: the ticket is made, and its players are out of the next one.
+    if (!todo.length) { bets.push(pair); for (const l of pair.legs) out.add(fold(l.group.playerName)); continue; }
     if (researched + todo.length > FLOOR_RESEARCHED) break;
     for (const g of todo) {
       const who = fold(g.playerName);
@@ -789,14 +833,14 @@ async function floorLook(rows, dateKey, now, env, ctx, { deps = {}, taken = new 
     // A player researched before this look (the day's shared research) who did not pass is out too.
     for (const l of pair.legs) { const who = fold(l.group.playerName); if (byPlayer.get(who)?.verdict !== 'post') out.add(who); }
   }
-  if (bet) for (const l of bet.legs) {
+  for (const bet of bets) for (const l of bet.legs) {
     const c = caseBy.get(l.group.key);
     // The leg carries the case of the number the builder took.
     l.line.caseOf = floorCase(l.line, c.lineup, { spread: c.spread }).reasons.map((x) => x.text);
     research.set(l.group.key, byPlayer.get(fold(l.group.playerName)));
   }
   // With no ticket, what the board held: how the passing lines were priced and what the band's lines missed.
-  return { bet, pool, summary: { at: now, considered: groups.length, screened: cases.length, researched, passed, posted: Boolean(bet), ...(bet ? {} : { why: floorWhy(rows, dateKey, now) }) } };
+  return { bets, pool, summary: { at: now, considered: groups.length, fit: groups.filter((g) => g.fit).length, screened: cases.length, researched, passed, posted: bets.length > 0, ...(bets.length ? {} : { why: floorWhy(rows, dateKey, now) }) } };
 }
 
 /**
@@ -1544,11 +1588,12 @@ export async function runTrendPicksDaily(env, ctx, now = Date.now(), { deps = {}
         const research = new Map();
         const taken = new Set((existing.bets ?? []).flatMap((b) => b.legs.map((l) => fold(l.playerName))));
         const skip = new Set(existing.floor?.skip ?? []);
-        const look = await floorLook(rows, dateKey, now, env, ctx, { deps, taken, skip, research });
+        const have = (existing.bets ?? []).filter((b) => b.tier === 'floor').length;
+        const look = await floorLook(rows, dateKey, now, env, ctx, { deps, taken, skip, research, want: FLOOR_MAX_BETS - have });
         existing = { ...existing, floor: { ...look.summary, tries: (existing.floor?.tries ?? 0) + 1, skip: [...new Set([...skip, ...look.summary.passed.map((x) => fold(x.player))])] }, floorPool: mergePool(existing.floorPool, look.pool) };
-        if (look.bet) existing.bets = [...(existing.bets ?? []), betRecord(look.bet, existing.bets?.length ?? 0, dateKey, research, now, rows)];
+        for (const bet of look.bets) existing.bets = [...(existing.bets ?? []), betRecord(bet, existing.bets?.length ?? 0, dateKey, research, now, rows)];
         await env.POTD_KV.put(key(dateKey), JSON.stringify(existing), { expirationTtl: KV_TTL_SECONDS });
-        if (look.bet) return { skipped: false, dateKey, posted: 1, floor: true };
+        if (look.bets.length) return { skipped: false, dateKey, posted: look.bets.length, floor: true };
       }
     }
     if (classic && !(existing.bets ?? []).some((b) => b.tier === 'edge') && (existing.edge?.tries ?? 0) < PICK_EDGE_TRIES && now - (existing.edge?.at ?? 0) >= RETRY_MINUTES * 60e3) {
@@ -1623,13 +1668,13 @@ export async function runTrendPicksDaily(env, ctx, now = Date.now(), { deps = {}
   const open = wideLookOpen(rows, dateKey, now);
   let edge = existing?.edge ?? null;
   let edgeBet = null;
-  // The floor ticket (see PICK_STYLE): the day's one ticket, looked for once the later look is open, FLOOR_TRIES looks at most.
+  // The floor tickets (see PICK_STYLE): the day's tickets, looked for once the later look is open, FLOOR_TRIES looks at most.
   let floor = existing?.floor ?? null;
   let floorPool = existing?.floorPool ?? [];
   if (!classic && open && (floor?.tries ?? 0) < FLOOR_TRIES) {
     const skip = new Set(floor?.skip ?? []);
     const look = await floorLook(rows, dateKey, now, env, ctx, { deps, skip, byPlayer, research });
-    if (look.bet) built = [look.bet];
+    if (look.bets.length) built = look.bets;
     for (const x of look.summary.passed) passed.push({ selection: x.selection, reasons: x.reasons });
     floor = { ...look.summary, tries: (floor?.tries ?? 0) + 1, skip: [...new Set([...skip, ...look.summary.passed.map((x) => fold(x.player))])] };
     floorPool = mergePool(floorPool, look.pool);
@@ -1823,7 +1868,8 @@ export function betRecordOf(bets) {
 
 /**
  * The measure (see PICK_STYLE): over the days' pools, how often a floor line landed against what its price asked, in
- * all and by how deep the floor was. {lines, hits, rate, priced, byDepth: {'1 to 1.25': {...}, ...}}; null with no line graded.
+ * all, by how deep the floor was, and for the lines that fit the profile against the rest.
+ * {lines, hits, rate, priced, byDepth: {'1 to 1.25': {...}, ...}, fit, rest}; null with no line graded.
  */
 export function floorMeasure(history) {
   const legs = (history ?? []).flatMap((d) => (d.floorPool ?? []).map((e) => e.legs?.[0])).filter((l) => l && (l.result === 'win' || l.result === 'loss'));
@@ -1832,7 +1878,9 @@ export function floorMeasure(history) {
   const depth = (l) => (l.floor?.z >= 1.5 ? '1.5 and deeper' : l.floor?.z >= 1.25 ? '1.25 to 1.5' : '1 to 1.25');
   const byDepth = {};
   for (const k of ['1 to 1.25', '1.25 to 1.5', '1.5 and deeper']) { const list = legs.filter((l) => depth(l) === k); if (list.length) byDepth[k] = sum(list); }
-  return { ...sum(legs), byDepth };
+  // The profile against the rest (floorFit, read off what each line stood on, so the lines kept before it count too).
+  const fits = legs.filter((l) => floorFit({ statKey: l.statKey, floor: l.floor, l20: l.l20 })); const rest = legs.filter((l) => !fits.includes(l));
+  return { ...sum(legs), byDepth, ...(fits.length ? { fit: sum(fits) } : {}), ...(rest.length ? { rest: sum(rest) } : {}) };
 }
 
 /** Today's record and the last `days` days of bets, newest first, with the running record overall and per league. */

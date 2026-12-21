@@ -11,7 +11,7 @@ import {
   qualifyingRows, researchPick, runTrendPicksDaily, runTrendPicksGrading, getTrendPicks, settle, settleBet, parseVerdict, buildBets, pickQuotes, refreshLegs,
   PICK_MIN_GAMES, PICK_MAX_BETS, PICK_BOOKS, TICKET_UNITS, bestOnBoard, PICK_RULES, wideLookOpen, strongEdge, PICK_STRONG_EDGE, vettedBoard, BOARD_CHECKS,
   currentForm, formEdge, scriptRisk, allowedLastFive, matchWinProb, PICK_FORM_MIN_GAMES, PICK_FORM_EDGE, PARLAY_BAND, SCRIPT_PASS,
-  edgeRoom, edgeCase, buildEdgeBet, floorLine, floorCase, buildFloorBet, floorMeasure, floorWhy, floorPreview, FLOOR_VARIANTS, PICK_STYLE, FLOOR_LEG,
+  edgeRoom, edgeCase, buildEdgeBet, floorLine, floorCase, buildFloorBet, floorMeasure, floorWhy, floorPreview, floorFit, FLOOR_VARIANTS, FLOOR_PARLAY, FLOOR_MAX_BETS, PICK_STYLE, FLOOR_LEG,
 } from '../worker/src/trend-picks.js';
 
 const NOW = Date.parse('2026-10-27T15:00:00Z'); // 11am ET Oct 27
@@ -949,19 +949,20 @@ test('the day: a ticket posted before the later look opens gets the edge ticket 
 
 /* ---------- the high floor (2026-12-09) ---------- */
 
-// A number far under what he does: about 15 a game with little swing, a number of 9.5, 11 of 12 this season, 19 of 20, five of five.
+// A number far under what he does: about 15 a game with little swing, a number of 9.5, 19 of 20 this season (one miss), 19 of the last 20, five of five.
 const FLOOR_VALUES = [15, 17, 13, 16, 14, 18, 15, 16, 12, 17, 14, 16];
 function floorRow(id, over = {}) {
   const r = row(id, { rate: 0.95, l10: period(1, 10), h2h: period(null, 0), american: -400, ...over });
   r.periods.l5 = over.l5 ?? period(1, 5);
-  r.periods.s2026 = { rate: over.seasonRate ?? 11 / 12, hits: Math.round((over.seasonRate ?? 11 / 12) * 12), games: 12, avg: 15.25, median: 15.5 };
+  const games = over.seasonGames ?? 20;
+  r.periods.s2026 = { rate: over.seasonRate ?? 19 / 20, hits: Math.round((over.seasonRate ?? 19 / 20) * games), games, avg: 15.25, median: 15.5 };
   r.series = (over.values ?? FLOOR_VALUES).map((value, i) => ({ value, season: 2026, date: NOW - (i + 1) * 2 * 864e5, opponent: 'DEN' }));
   return r;
 }
 
 test('a floor leg: an NBA over on points, rebounds, assists or their sums, his rule passed and a standard deviation under the average, at a price that agrees', () => {
   const f = floorLine(floorRow('a'), NOW);
-  assert.deepEqual([f.year, f.games, f.hits, f.avg, f.need, f.low], [2026, 12, 11, 15.3, 10, 12]);
+  assert.deepEqual([f.year, f.games, f.hits, f.avg, f.need, f.low, f.fit], [2026, 20, 19, 15.3, 10, 12, true]);
   assert.ok(f.z > 2.5 && f.sd > 1.5 && f.sd < 2);
   assert.equal(floorLine(floorRow('a', { point: 13.5 }), NOW), null, 'a number inside his usual swing is no floor');
   assert.equal(floorLine(floorRow('a', { l5: period(0.8, 5) }), NOW), null, 'four of the last five is not all of them');
@@ -988,7 +989,7 @@ test('the floor\'s case: the average against the number and the run; a soft matc
   assert.deepEqual(c.reasons.map((r) => r.key), ['floor', 'run', 'matchup', 'h2h', 'favoured']);
   assert.deepEqual(c.reasons.map((r) => r.text), [
     'Averages 15.3 pts this season and the number asks for 10. The fewest in a game this season: 12.',
-    'Landed in 11 of 12 this season, 19 of the last 20 and all of the last 5.',
+    'Landed in 19 of 20 this season (one miss), 19 of the last 20 and all of the last 5.',
     SOFT.text,
     'Landed in all 3 against ORL, 12 a game.',
     'CHA are favoured by 9.5: a game going their way, not one the starters sit out.',
@@ -1043,7 +1044,7 @@ test('the day in the floor style: one two-leg floor ticket, its reasons on each 
   assert.deepEqual(rec.bets.map((b) => [b.tier, b.type, b.american, b.legs.map((l) => l.playerName).sort()]), [['floor', 'parlay', -165, ['A One', 'B Two']]]);
   const legOf = (name) => rec.bets[0].legs.find((l) => l.playerName === name);
   assert.equal(legOf('A One').tier, 'floor'); assert.equal(legOf('A One').floor.need, 10);
-  assert.match(legOf('A One').case.join(' '), /Averages 15\.3 pts this season and the number asks for 10\..*Landed in 11 of 12 this season.*ORL give opposing guards/);
+  assert.match(legOf('A One').case.join(' '), /Averages 15\.3 pts this season and the number asks for 10\..*Landed in 19 of 20 this season \(one miss\).*ORL give opposing guards/);
   assert.match(legOf('B Two').case.join(' '), /ORL are favoured by 6\.5/);
   assert.ok(!researched.includes('Brandon Miller') && !researched.includes('C Bench'), 'a classic line and a bench player cost no research');
   // The pair is built first and its two legs researched: the third line, which research would pass on, is never asked about.
@@ -1133,10 +1134,12 @@ test('the floor look builds the pair first and researches its legs: four well-ra
   const deps = { rowsFor: async () => rows, minutes: async (r) => { researched.push(r.playerName); return Array(20).fill(33); }, edgeMinutes: async () => Array(12).fill(33), context: async () => null, model: async () => '{"verdict":"post","reason":"ok","note":"none"}', lineup: async (r) => (/One$|Two$|Three$|Four$/.test(r.playerName) && r.eventId === 'same' ? [SOFT] : []), spread: async () => null };
   const out = await runTrendPicksDaily(env, ctx, NOW, { deps, enabled: ['basketball_nba'] });
   const rec = JSON.parse(store.get('trendpicks:2026-10-27'));
-  assert.equal(out.posted, 1);
-  assert.equal(new Set(rec.bets[0].legs.map((l) => l.eventId)).size, 2, 'two games');
-  assert.equal(researched.length, 2, 'only the pair\'s two legs are researched');
-  assert.deepEqual([rec.floor.screened, rec.floor.researched, rec.floor.posted], [6, 2, true]);
+  // Two tickets a day at most: each takes one of the four and one of the two others, so each is two games.
+  assert.equal(out.posted, 2);
+  assert.ok(rec.bets.every((b) => b.tier === 'floor' && new Set(b.legs.map((l) => l.eventId)).size === 2), 'two games a ticket');
+  assert.equal(new Set(rec.bets.flatMap((b) => b.legs.map((l) => l.playerName))).size, 4, 'no player on both');
+  assert.equal(researched.length, 4, 'only the pairs\' legs are researched');
+  assert.deepEqual([rec.floor.screened, rec.floor.researched, rec.floor.posted], [6, 4, true]);
   assert.ok(rec.bets[0].legs.every((l) => l.case?.length >= 2), 'each leg carries its own case');
   // A leg the research passes on makes way for the next pair, inside the same look.
   const second = makeKvStore(); const calls = [];
@@ -1144,4 +1147,51 @@ test('the floor look builds the pair first and researches its legs: four well-ra
   await runTrendPicksDaily(second.env, ctx, NOW, { deps: { ...deps, rowsFor: async () => three, lineup: async () => [], minutes: async (r) => { calls.push(r.playerName); return r.playerName === 'B Two' ? [10, 11, 12, ...Array(17).fill(33)] : Array(20).fill(33); } }, enabled: ['basketball_nba'] });
   const day = JSON.parse(second.store.get('trendpicks:2026-10-27'));
   assert.deepEqual([day.bets.length, day.bets[0].legs.map((l) => l.playerName).sort(), day.floor.skip, calls.length], [1, ['A One', 'C Three'], ['b two'], 3]);
+});
+
+/* ---------- the profile (2026-12-21) ---------- */
+
+test('the profile: a points number missed once or twice this season, and in the last 20 too; never-missed numbers, rebounds and assists alone, and three misses are kept for the measure and off the ticket', () => {
+  const fit = (o) => floorLine(floorRow('a', o), NOW)?.fit;
+  assert.equal(fit({}), true, '19 of 20 on points');
+  assert.equal(fit({ statKey: 'pr' }), true); assert.equal(fit({ statKey: 'pa' }), true);
+  assert.equal(fit({ seasonRate: 1 }), false, 'never missed this season: the edge of what he does');
+  assert.equal(fit({ rate: 1 }), false, 'never missed in the last 20');
+  assert.equal(fit({ seasonRate: 0.85 }), false, 'three misses in 20');
+  assert.equal(fit({ seasonGames: 12, seasonRate: 11 / 12 }), false, 'twelve games is too few to say');
+  for (const statKey of ['rebounds', 'assists', 'ra', 'pra']) assert.equal(fit({ statKey }), false, statKey);
+  assert.equal(floorFit({ statKey: 'points', floor: { games: 25, hits: 24 }, l20: { hits: 19, games: 20 } }), true);
+  assert.equal(floorFit({ statKey: 'points', floor: { games: 25, hits: 24 }, l20: { hits: 20, games: 20 } }), false);
+  assert.equal(floorFit({}), false);
+  // A line off the profile still passes the wider test (it goes in the pool), but the builder does not take it.
+  const groups = qualifyingRows([floorRow('a', { player: 'A One', eventId: 'e1', books: { draftkings: -400 } }), floorRow('b', { player: 'B Two', eventId: 'e2', statKey: 'rebounds', books: { draftkings: -350 } })], '2026-10-27', NOW, { floor: true });
+  assert.deepEqual(groups.map((g) => [g.playerName, g.fit]), [['A One', true], ['B Two', false]]);
+  assert.equal(buildFloorBet(groups), null);
+  assert.equal(buildFloorBet(groups, FLOOR_VARIANTS['before the profile (to 2026-12-21)']).american, -165);
+  // The ticket sits between -200 and +100.
+  assert.deepEqual([FLOOR_PARLAY, FLOOR_MAX_BETS], [[-200, 100], 2]);
+  const two = (a, b) => buildFloorBet(qualifyingRows([floorRow('a', { player: 'A One', eventId: 'e1', books: { draftkings: a } }), floorRow('b', { player: 'B Two', eventId: 'e2', books: { draftkings: b } })], '2026-10-27', NOW, { floor: true }));
+  assert.equal(two(-480, -310).american, -167, 'the owner\'s own ticket: 5+ at -480 with 10+ at -310');
+  assert.equal(two(-525, -500), null, '-233 is past it');
+});
+
+test('the day with the profile: the ticket takes only numbers that fit, the pool keeps the rest, a bench scorer at twenty minutes is in a real role, and the measure sets the fit lines against the rest', async () => {
+  const { env, store } = makeKvStore();
+  const rows = [
+    floorRow('a', { player: 'A One', eventId: 'e1', books: { draftkings: -480 } }),
+    floorRow('b', { player: 'B Bench', eventId: 'e2', books: { draftkings: -310 } }),
+    floorRow('n', { player: 'N Never', eventId: 'e3', books: { draftkings: -400 }, seasonRate: 1 }),
+    floorRow('r', { player: 'R Boards', eventId: 'e4', books: { draftkings: -400 }, statKey: 'rebounds' }),
+    floorRow('d', { player: 'D Deep Bench', eventId: 'e5', books: { draftkings: -400 } }),
+  ];
+  const deps = { rowsFor: async () => rows, minutes: async () => Array(20).fill(30), edgeMinutes: async (r) => (r.playerName === 'B Bench' ? Array(12).fill(21) : r.playerName === 'D Deep Bench' ? Array(12).fill(14) : Array(12).fill(33)), context: async () => null, model: async () => '{"verdict":"post","reason":"ok","note":"none"}', lineup: async () => [], spread: async () => null };
+  const out = await runTrendPicksDaily(env, ctx, NOW, { deps, enabled: ['basketball_nba'] });
+  const rec = JSON.parse(store.get('trendpicks:2026-10-27'));
+  assert.equal(out.posted, 1);
+  assert.deepEqual([rec.bets[0].american, rec.bets[0].legs.map((l) => l.playerName).sort()], [-167, ['A One', 'B Bench']]);
+  assert.deepEqual([rec.floor.considered, rec.floor.fit, rec.floor.screened], [5, 3, 2], 'five pass the wider test, three fit, two of those are in a real role');
+  assert.deepEqual(rec.floorPool.map((e) => `${e.legs[0].playerName} ${e.legs[0].floor.fit}`).sort(), ['A One true', 'B Bench true', 'N Never false', 'R Boards false']);
+  await runTrendPicksGrading(env, ctx, NOW + 30 * 3600e3, { deps: { actual: async (leg) => (leg.playerName === 'N Never' ? 7 : 14) } });
+  const m = (await getTrendPicks(env, NOW + 30 * 3600e3)).floorMeasure;
+  assert.deepEqual([m.lines, m.hits, m.fit.lines, m.fit.hits, m.rest.lines, m.rest.hits], [4, 3, 2, 2, 2, 1]);
 });

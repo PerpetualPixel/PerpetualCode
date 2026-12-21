@@ -108,6 +108,15 @@ export const ALT_MIN_PROB = 0.7;
 /** A lean below the tours is half a unit: the board's own most for one. */
 export const LOWER_UNITS = 0.5;
 /**
+ * Whether the researched leans below the tours go on the night's slate as staked calls. Not since 2026-12-21. The
+ * back-test of 2026-12-05 (12,366 priced matches) had the price calling winners better than the research at every
+ * blend, and no rule variant ahead of the book's cut; the leans themselves stood 4-6 then and 7-16, 8.8 units down,
+ * by 2026-12-20. The owner, of the pre-game calls: "find the flaws and correct them". The leans stay on the Tennis
+ * tab as what the research reads, said to be a read and not a play, and the board goes on counting them, so the
+ * record can say if that changes. The favourites parlays (17-1 as pieces by then) are untouched.
+ */
+export const LOWER_LEANS_STAKED = false;
+/**
  * The favourites parlays (2026-11-30). The owner, of fourteen matches the research agreed with the favourite on and
  * the price already charged for: "could we not make 2-3 leg parlays for a better price?" The answer given was that
  * a parlay of legs with no edge has no edge, only a bigger price and the book's cut three times over, and two honest
@@ -435,7 +444,7 @@ function parlaysOf(pieces, { safe = false } = {}) {
  * again, their units count toward the five, their favourites parlays toward the night's two, and the slate returned
  * holds only what is new (`added: true`).
  */
-export function pregameSlate(leans, { tomorrow, matchesTomorrow = 0, lower = null, after = 0, sameDay = false, posted = null } = {}) {
+export function pregameSlate(leans, { tomorrow, matchesTomorrow = 0, lower = null, after = 0, sameDay = false, posted = null, lowerLeans = LOWER_LEANS_STAKED } = {}) {
   const out = posted ?? [];
   const idOf = (l) => l.match?.matchId ?? l.matchId;
   const already = new Set(out.flatMap((c) => c.legs.map(idOf)).filter(Boolean));
@@ -447,7 +456,8 @@ export function pregameSlate(leans, { tomorrow, matchesTomorrow = 0, lower = nul
     if (c.kind === 'straight') straights.push(c);
     else pieces.push({ matchId: lean.matchId, prob: c.prob, leg: c.leg });
   }
-  const found = lowerCalls(lower, { tomorrow, after });
+  // The researched leans below the tours are staked only where the setting says so (see LOWER_LEANS_STAKED).
+  const found = lowerLeans ? lowerCalls(lower, { tomorrow, after }) : { straights: [], pieces: [] };
   const below = { straights: found.straights.filter((c) => !already.has(idOf(c.legs[0]))), pieces: found.pieces.filter((p) => !already.has(p.matchId)) };
   const lowerMatches = (lower?.matches ?? []).filter((m) => Number.isFinite(m.start) && m.start > after && etParts(m.start).date === tomorrow).length;
   const all = [...straights, ...below.straights, ...parlaysOf([...pieces, ...below.pieces], { safe: true })].sort((x, y) => y.prob - x.prob);
@@ -622,7 +632,7 @@ export async function runPregame(env, now = Date.now(), { deps = {} } = {}) {
     const matchesTomorrow = (card?.slate ?? []).filter((m) => !m.qualifying && Number.isFinite(Date.parse(m.date)) && Date.parse(m.date) > after && etParts(Date.parse(m.date)).date === tomorrow).length;
     // The board below the tours, with the research's calls: never stops the night's post.
     const lower = deps.lower !== undefined ? deps.lower : await getTennisLower(env, now).catch(() => null);
-    const slate = pregameSlate(record?.leans ?? [], { tomorrow, matchesTomorrow, lower, after, sameDay });
+    const slate = pregameSlate(record?.leans ?? [], { tomorrow, matchesTomorrow, lower, after, sameDay, lowerLeans: deps.lowerLeans ?? LOWER_LEANS_STAKED });
     if (slate.calls.length) {
       // Marked before it is sent: a run that dies mid-send does not send it twice.
       ledger.posted[tomorrow] = { state: 'sending', at: now };
@@ -716,7 +726,7 @@ export async function runPregameAsk(env, now = Date.now(), { deps = {} } = {}) {
   const matchesToday = (card?.slate ?? []).filter((m) => !m.qualifying && Number.isFinite(Date.parse(m.date)) && Date.parse(m.date) > after && etParts(Date.parse(m.date)).date === date).length;
   const lower = deps.lower !== undefined ? deps.lower : await getTennisLower(env, now).catch(() => null);
   const rec = await readJson(env, PREGAME_SLATE_KEY(date));
-  const slate = pregameSlate(record?.leans ?? [], { tomorrow: date, matchesTomorrow: matchesToday, lower, after, sameDay: true, posted: rec?.calls ?? [] });
+  const slate = pregameSlate(record?.leans ?? [], { tomorrow: date, matchesTomorrow: matchesToday, lower, after, sameDay: true, posted: rec?.calls ?? [], lowerLeans: deps.lowerLeans ?? LOWER_LEANS_STAKED });
   if (!slate.calls.length) return done({ date, posted: 0, reason: 'nothing new clears the rules' });
   // Marked before it is sent, as the night's post is: a run that dies mid-send does not send it twice.
   ledger.lastAsk = { at: now, askedAt: ask.at ?? null, date, posted: 0, reason: 'sending' };
