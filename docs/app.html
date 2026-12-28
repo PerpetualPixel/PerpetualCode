@@ -21,12 +21,12 @@
      only page that reads the feed; the other pages' connect-src stays the
      worker alone. -->
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: https:; connect-src 'self' https://pixel-pick-odds.mgbouldering.workers.dev https://perpetualpixel.github.io; object-src 'none'; base-uri 'self'; form-action 'self'">
-<script src="frame-guard.js?v=1.471"></script>
+<script src="frame-guard.js?v=1.472"></script>
 <!-- The first board is asked for here, while the rest of the page is still arriving (docs/early.js). -->
 <link rel="preconnect" href="https://pixel-pick-odds.mgbouldering.workers.dev" crossorigin>
-<script src="early.js?v=1.471"></script>
+<script src="early.js?v=1.472"></script>
 <!-- The loader's animation (docs/loader-fx.js): deferred, it draws the loaders already in the page as soon as the page has arrived. -->
-<script src="loader-fx.js?v=1.471" defer></script>
+<script src="loader-fx.js?v=1.472" defer></script>
 <title>Perpetual Picks - App</title>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#05050A">
@@ -42,7 +42,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Syne:wght@600;700;800&family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="styles.css?v=1.471">
+<link rel="stylesheet" href="styles.css?v=1.472">
 <!-- modulepreload:start (written by update-version.js: every file app.js imports, fetched alongside it rather than one after another) -->
 <link rel="modulepreload" href="config.js">
 <link rel="modulepreload" href="demo.js">
@@ -76,9 +76,10 @@
 <link rel="modulepreload" href="take-or-fade.js">
 <!-- modulepreload:end -->
 <!-- Before first paint: a desktop reader who chose "Fit screen" gets the wide shell without a flash of the narrow one. -->
-<script src="wide.js?v=1.471"></script>
+<script src="wide.js?v=1.472"></script>
 </head>
 <body>
+<a class="skip-link" href="#main">Skip to content</a>
 
 
 <div id="welcomeToast" class="welcome-toast" hidden role="status" aria-live="polite"></div>
@@ -133,7 +134,8 @@
   </div>
 </header>
 
-<nav class="top-tabs" role="tablist" aria-label="Sections">
+<main id="mainContent">
+<div class="top-tabs" role="tablist" aria-label="Sections">
   <!-- The old board tabs stay for their scripts but are hidden; the site is
        Trends and the Pixel's Picks drawn from it. -->
   <button id="tabSlate" class="top-tab" role="tab" aria-selected="false" aria-controls="slateView" hidden>
@@ -182,7 +184,7 @@
   <button id="tabPlayers" class="top-tab is-search" role="tab" aria-selected="false" aria-controls="playersView">
     <svg class="top-tab-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M10 2a8 8 0 1 0 4.9 14.3l5.4 5.4 1.4-1.4-5.4-5.4A8 8 0 0 0 10 2zm0 2a6 6 0 1 1 0 12 6 6 0 0 1 0-12z"/></svg>Player search
   </button>
-</nav>
+</div>
 
 <!-- Both notices collapse to a single line and open on demand. The copy is
      unchanged and still one click away — but mounted open above every board
@@ -191,15 +193,16 @@
      document. A <details> rather than a JS popover: keyboard and screen
      reader behaviour comes free, and it degrades to open-by-default if the
      stylesheet never lands. -->
-<details id="whatsNewHint" class="notice" hidden>
+<div id="whatsNewHint" class="notice" hidden>
+<details>
   <summary class="notice-summary">
     <span class="notice-tag">New</span>
     <span class="notice-title">What's new: UFC, Tennis, Live</span>
     <span class="notice-more" aria-hidden="true">Details</span>
-    <button type="button" id="whatsNewHintClose" class="icon-btn notice-close" aria-label="Dismiss">✕</button>
   </summary>
   <div class="notice-body">
     <ul class="notice-list">
+      <li><strong>Accessibility:</strong> the site now works fully from a keyboard, with a visible outline on whatever has focus, a "Skip to content" link, and panels that take focus when they open and give it back when they close. Text that was too faint is brighter, every page is labelled for screen readers, and animations switch off if your device asks for less motion. There is an Accessibility page, linked at the foot of every page, with a way to report a problem.</li>
       <li><strong>UFC:</strong> a Recommended button on the parlay section opens ready-made builders, parlays and lottos for the card, each leg with its odds and why it was picked. Sort and filter them by confidence, payout, favorites, underdogs or type.</li>
       <li><strong>Tennis:</strong> each lean now shows set betting (-1.5 sets to win 2-0, +1.5 sets to win a set), the second set, and every book's price. Every play says the price to take it at or better.</li>
       <li><strong>Live, NFL weather:</strong> the slips are now built with the weather at the stadium. In wind, rain or snow a quarterback's passing yards stay off them. The Live tab showed the weather tag before, but the slips were being built without it.</li>
@@ -251,6 +254,8 @@
     <p>The Guide has the full walk-through of every tab.</p>
   </div>
 </details>
+<button type="button" id="whatsNewHintClose" class="icon-btn notice-close" aria-label="Dismiss the what's new notice">✕</button>
+</div>
 
 
 <div id="dayFilterBar" class="day-toggle-bar">
@@ -271,7 +276,7 @@
         aria-label="MMA always shows every card in the next week, regardless of this toggle.">i</span>
 </div>
 
-<main id="main">
+<div id="main" tabindex="-1">
 <section id="slateView" role="tabpanel" aria-labelledby="tabSlate">
   <!-- One toolbar instead of the four separate rows this used to be (a
        centred token row, a lone Refresh button, a Status row, an Event/Sort
@@ -350,7 +355,7 @@
     That's what the Pixel's Picks tab is for.
   </div>
 
-  <section id="slateBody" class="slate-body" aria-live="polite">
+  <section id="slateBody" class="slate-body">
     <p class="empty">Loading odds…</p>
   </section>
 </section>
@@ -392,7 +397,7 @@
     </select>
   </div>
 
-  <section id="picks" class="picks" aria-live="polite"></section>
+  <section id="picks" class="picks"></section>
 
   <p class="disclaimer">
     Odds move. Always confirm the number at the book before you bet.
@@ -423,6 +428,7 @@
      they post (worker/src/trend-picks.js), with the running record and the
      last 30 days underneath. -->
 <section id="trendPicksView" role="tabpanel" aria-labelledby="tabTrendPicks" hidden>
+  <h2 class="sr-only">Pixel's Picks</h2>
   <!-- Pixel's Picks: the day's tickets (a same-book parlay near +100 or a
        straight between -200 and +150, at most two a day, one unit each),
        the record, a running-total graph with a tooltip per day, and the
@@ -430,7 +436,7 @@
        renderTrendPicks from the worker's /trend-picks. -->
   <div id="trendPicksFilters" class="trend-leagues pick-filters" role="group" aria-label="League"></div>
   <div id="trendPicksStatus" class="status trends-status" role="status" aria-live="polite"><span class="pp-loader is-line"><span class="pp-loader-art" aria-hidden="true"><svg viewBox="0 3.5 120 60" focusable="false"><defs><linearGradient id="ppInfS1g" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#ff2bd6"/><stop offset="0.5" stop-color="#8b5cf6"/><stop offset="1" stop-color="#22e3ff"/></linearGradient></defs><path id="ppInfS1t" class="pp-inf-track" stroke="url(#ppInfS1g)" d="M60 32 C46 8 12 8 12 32 C12 56 46 56 60 32 C74 8 108 8 108 32 C108 56 74 56 60 32 Z"/><rect class="pp-inf-pixel" x="-3.5" y="-3.5" width="7" height="7" rx="1"><animateMotion dur="1.9s" repeatCount="indefinite" calcMode="linear"><mpath href="#ppInfS1t"/></animateMotion></rect></svg><canvas class="pp-loader-fx"></canvas></span><span class="pp-loader-text">Loading picks…</span></span></div>
-  <section id="trendPicksBody" class="trends-body" aria-live="polite"></section>
+  <section id="trendPicksBody" class="trends-body"></section>
   <!-- The record, the graph and the history moved to the Results tab (2026-11-23); this is the way there. -->
   <button type="button" id="trendPicksResults" class="parlay-btn res-link">See the results: record, units and the graph ›</button>
 </section>
@@ -438,6 +444,7 @@
 <!-- Results: every tracked record in one place (docs/results.js does the sums, docs/app.js's renderResults draws it).
      Two sides, Pregame first and Live on a toggle; a total and a card per sport, each condensed and open on a tap. -->
 <section id="resultsView" role="tabpanel" aria-labelledby="tabResults" hidden>
+  <h2 class="sr-only">Results</h2>
   <div id="resultsStatus" class="status trends-status" role="status" aria-live="polite"></div>
   <section id="resultsBody" class="results-body"></section>
 </section>
@@ -453,8 +460,9 @@
      each player sits against his number (worker/src/live-board.js; docs/app.js's
      renderLive). -->
 <section id="liveView" role="tabpanel" aria-labelledby="tabLive" hidden>
+  <h2 class="sr-only">Live</h2>
   <div id="liveStatus" class="status trends-status" role="status" aria-live="polite"></div>
-  <section id="liveBody" class="trends-body" aria-live="polite"></section>
+  <section id="liveBody" class="trends-body"></section>
 </section>
 
 <!-- Tennis: the plays on both tours that clear the model's bar (aces, games
@@ -483,7 +491,7 @@
   <div class="sc-inputs">
     <div class="sc-card">
       <h3 class="sc-h">Upload a slip</h3>
-      <div id="slipDrop" class="tail-fade-drop sc-drop" tabindex="0" role="button" aria-label="Upload a bet slip screenshot or photo">
+      <div id="slipDrop" class="tail-fade-drop sc-drop" tabindex="0" role="button">
         <span class="tail-fade-drop-icon" aria-hidden="true">⬆︎</span>
         <p class="tail-fade-drop-title">Click to upload</p>
         <p class="tail-fade-drop-sub">A screenshot or a photo from your library, on a phone or a PC · drag one here · or paste an image with <kbd>Ctrl</kbd>+<kbd>V</kbd></p>
@@ -507,11 +515,13 @@
 </section>
 
 <section id="tennisView" role="tabpanel" aria-labelledby="tabTennis" hidden>
+  <h2 class="sr-only">Tennis</h2>
   <div id="tennisStatus" class="status trends-status" role="status" aria-live="polite"></div>
-  <section id="tennisBody" class="trends-body" aria-live="polite"></section>
+  <section id="tennisBody" class="trends-body"></section>
 </section>
 
 <section id="ufcView" role="tabpanel" aria-labelledby="tabUfc" hidden>
+  <h2 class="sr-only">UFC</h2>
   <div id="ufcSub" class="ufc-sub" role="group" aria-label="UFC section"></div>
   <div id="ufcCardView">
     <div id="ufcEvents" class="rate-chips ufc-events" role="group" aria-label="Upcoming cards"></div>
@@ -570,6 +580,7 @@
      for the opponent, home or away, the season and the playoffs. Built in
      docs/app.js from the worker's /players and /player. -->
 <section id="playersView" role="tabpanel" aria-labelledby="tabPlayers" hidden>
+  <h2 class="sr-only">Player search</h2>
   <div class="players-search">
     <label class="trends-search players-field">
       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" stroke-width="2"/><path d="M20 20l-3.5-3.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
@@ -589,6 +600,7 @@
 </section>
 
 <section id="trendsView" role="tabpanel" aria-labelledby="tabTrends" hidden>
+  <h2 class="sr-only">Trends</h2>
   <!-- Trends: every player-prop line on the week's games with the player's
        real hit rate at that number — laid out the way the prop research
        apps do it. League chips and a search up top; a card per line
@@ -606,7 +618,7 @@
     </label>
   </div>
   <div id="trendsStatus" class="status trends-status" role="status" aria-live="polite"><span class="pp-loader is-line"><span class="pp-loader-art" aria-hidden="true"><svg viewBox="0 3.5 120 60" focusable="false"><defs><linearGradient id="ppInfS2g" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#ff2bd6"/><stop offset="0.5" stop-color="#8b5cf6"/><stop offset="1" stop-color="#22e3ff"/></linearGradient></defs><path id="ppInfS2t" class="pp-inf-track" stroke="url(#ppInfS2g)" d="M60 32 C46 8 12 8 12 32 C12 56 46 56 60 32 C74 8 108 8 108 32 C108 56 74 56 60 32 Z"/><rect class="pp-inf-pixel" x="-3.5" y="-3.5" width="7" height="7" rx="1"><animateMotion dur="1.9s" repeatCount="indefinite" calcMode="linear"><mpath href="#ppInfS2t"/></animateMotion></rect></svg><canvas class="pp-loader-fx"></canvas></span><span class="pp-loader-text">Loading trends…</span></span></div>
-  <section id="trendsBody" class="trends-body" aria-live="polite"></section>
+  <section id="trendsBody" class="trends-body"></section>
 
   <!-- The floating controls, fixed to the bottom while this tab is open. -->
   <div class="trends-dock" role="toolbar" aria-label="Trends controls">
@@ -626,7 +638,13 @@
 
 </section>
 </section>
+</div>
 </main>
+
+<footer class="site-foot">
+  <p>21+. For entertainment only, nothing here is financial advice. Odds move: confirm the number at the book before you bet.</p>
+  <p><a href="terms.html">Terms</a> <span aria-hidden="true">·</span> <a href="privacy.html">Privacy</a> <span aria-hidden="true">·</span> <a href="accessibility.html">Accessibility</a> <span aria-hidden="true">·</span> <a href="https://www.1800gambler.net/" target="_blank" rel="noopener">1-800-GAMBLER<span class="sr-only"> (opens in a new tab)</span></a></p>
+</footer>
 
 <!-- One sheet element, re-rendered per sheet type (Filters, Markets,
      Games, Odds, Sportsbooks, Period Hit Rate, Period, Sort, Detail).
@@ -661,7 +679,7 @@
   </div>
 </aside>
 
-<aside id="bankrollPanel" class="history" aria-label="Bankroll settings" hidden>
+<div id="bankrollPanel" class="history" role="dialog" aria-modal="true" aria-label="Bankroll settings" hidden>
   <div class="history-head">
     <h2>Bankroll</h2>
     <button id="bankrollClose" class="icon-btn overlay-close-btn" aria-label="Close bankroll settings">✕</button>
@@ -706,9 +724,9 @@
     the standard range; leave Unit size blank to use the 2% recommendation
     automatically.
   </p>
-</aside>
+</div>
 
-<aside id="guidePanel" class="history" aria-label="App guide" hidden>
+<div id="guidePanel" class="history" role="dialog" aria-modal="true" aria-label="App guide" hidden>
   <div class="history-head">
     <h2>Guide</h2>
     <button id="guideClose" class="icon-btn overlay-close-btn" aria-label="Close guide">✕</button>
@@ -836,9 +854,9 @@
       <p>A minus number such as -150 means bet 150 to win 100: the book thinks the line is more likely than not to land. A plus number such as +120 means bet 100 to win 120: the book thinks it is less likely than not. A 100% hit rate at -300 is a line the market already expects to land; a 100% hit rate at -110 is the one worth a closer look.</p>
     </details>
   </div>
-</aside>
+</div>
 
-<aside id="aboutPanel" class="history" aria-label="About Perpetual Picks" hidden>
+<div id="aboutPanel" class="history" role="dialog" aria-modal="true" aria-label="About Perpetual Picks" hidden>
   <div class="history-head">
     <h2>About</h2>
     <button id="aboutClose" class="icon-btn overlay-close-btn" aria-label="Close about">✕</button>
@@ -867,9 +885,9 @@
       <span id="aboutVersion" class="about-version"></span>
     </p>
   </div>
-</aside>
+</div>
 
-<aside id="tailFadePanel" class="history tail-fade-panel" role="dialog"
+<div id="tailFadePanel" class="history tail-fade-panel" role="dialog"
        aria-label="Tail or Fade bet audit" aria-modal="true" hidden>
   <div class="history-head">
     <h2>Tail or Fade <span class="tail-fade-beta">BETA</span></h2>
@@ -920,8 +938,7 @@
     </div>
 
     <div class="tail-fade-pane" data-tf-pane="image" hidden>
-      <div id="tailFadeDrop" class="tail-fade-drop" tabindex="0" role="button"
-           aria-label="Upload or paste a bet slip screenshot">
+      <div id="tailFadeDrop" class="tail-fade-drop" tabindex="0" role="button">
         <span class="tail-fade-drop-icon" aria-hidden="true">⬆︎</span>
         <p class="tail-fade-drop-title">Drop a bet slip screenshot</p>
         <p class="tail-fade-drop-sub">or click to choose · or press <kbd>Ctrl</kbd>+<kbd>V</kbd> to paste</p>
@@ -944,7 +961,7 @@
 
     <div id="tailFadeResult" class="tail-fade-result" aria-live="polite"></div>
   </div>
-</aside>
+</div>
 
 <aside id="statsDrawer" class="history stats-drawer" aria-label="More stats" hidden>
   <div class="history-head">
@@ -954,7 +971,7 @@
   <div id="statsDrawerBody" class="stats-body"></div>
 </aside>
 
-<aside id="learningPanel" class="history" aria-label="Tracking dashboard" hidden>
+<div id="learningPanel" class="history" role="dialog" aria-modal="true" aria-label="Tracking dashboard" hidden>
   <div id="learningPanelResize" class="panel-resize-handle" role="separator" aria-orientation="vertical"
        aria-label="Resize dashboard width" title="Resize (double-click to reset)"></div>
   <div class="history-head">
@@ -1280,8 +1297,8 @@
     </section>
 
   </div>
-</aside>
+</div>
 
-<script type="module" src="app.js?v=1.471"></script>
+<script type="module" src="app.js?v=1.472"></script>
 </body>
 </html>

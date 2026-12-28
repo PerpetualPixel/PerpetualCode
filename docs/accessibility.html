@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+<!-- Content-Security-Policy. The load-bearing directive is script-src
+     without 'unsafe-inline': every page's JavaScript lives in its own .js
+     file now, and inline handlers are all delegated listeners, so an
+     injected <script> or onerror="" simply does not run. That matters most
+     because the auth token lives in localStorage, which any executing
+     script can read.
+     Delivered as <meta> because GitHub Pages serves static files and can't
+     set response headers. That costs frame-ancestors and report-uri, which
+     <meta> ignores — X-Frame-Options equivalent protection would need a
+     real header, so clickjacking is not covered here. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: https:; connect-src 'self' https://pixel-pick-odds.mgbouldering.workers.dev; object-src 'none'; base-uri 'self'; form-action 'self'">
+<script src="frame-guard.js?v=1.472"></script>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Perpetual Picks - Accessibility</title>
+  <link rel="icon" href="assets/logo-icon-64.png" type="image/png">
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      background: linear-gradient(135deg, #05050A 0%, #0a0515 50%, #05050A 100%);
+      min-height: 100vh;
+      color: #c8c8e8;
+      line-height: 1.7;
+    }
+    .container { max-width: 720px; margin: 0 auto; padding: 40px 20px 80px; }
+    .back-link { color: #a0a0cc; text-decoration: none; font-size: 13px; font-weight: 600; }
+    .back-link:hover { color: #d946ef; }
+    h1 {
+      font-size: 26px; font-weight: 700; margin: 24px 0 6px;
+      background: linear-gradient(135deg, #d946ef 0%, #00d9ff 100%);
+      -webkit-background-clip: text; -webkit-text-fill-color: transparent; background-clip: text;
+    }
+    .updated { color: #8f8fb8; font-size: 12px; margin-bottom: 32px; }
+    h2 { font-size: 16px; color: #d946ef; margin: 28px 0 10px; }
+    p, li { font-size: 14px; margin-bottom: 10px; }
+    ul { padding-left: 22px; margin-bottom: 10px; }
+    strong { color: #e0e0ff; }
+    a { color: #d946ef; }
+    .footer-links { margin-top: 48px; text-align: center; font-size: 12px; color: #8f8fb8; }
+    .footer-links a { color: #8f8fb8; }
+    :focus-visible { outline: 2px solid #e9d5ff !important; outline-offset: 2px; }
+  </style>
+</head>
+<body>
+  <main class="container">
+    <a href="app.html" class="back-link">&larr; Back to app</a>
+    <h1>Accessibility</h1>
+    <p class="updated">Last reviewed: December 28, 2026</p>
+
+    <p>Perpetual Picks should work for everyone, including people who use a screen reader, a keyboard
+    instead of a mouse, a screen magnifier, voice control, or larger text. This page says what we
+    build to, what we have checked, where the known gaps are, and how to tell us about a problem.</p>
+
+    <h2>1. The standard we build to</h2>
+    <p>We build and test this site against the <strong>Web Content Accessibility Guidelines (WCAG) 2.1,
+    Level AA</strong>, the standard most often used to measure whether a website is accessible.</p>
+
+    <h2>2. What we have done</h2>
+    <ul>
+      <li>Every page has a title, a main heading, labelled regions and a stated language, so a screen
+      reader can announce where you are and move by heading or region.</li>
+      <li>Everything that can be pressed with a mouse can be reached and pressed with a keyboard, in a
+      sensible order, with a visible outline on the item that has focus. A "Skip to content" link is
+      the first stop on the app's page.</li>
+      <li>Text meets the contrast the standard asks for against its background.</li>
+      <li>Form fields have labels, sign-in and account errors are announced when they appear, and
+      fields tell your browser what they are so it can fill them in.</li>
+      <li>Images that carry meaning have a text description; decorative ones are hidden from screen
+      readers.</li>
+      <li>Pages can be zoomed to 200% and read on a narrow screen without sideways scrolling of the
+      page itself.</li>
+      <li>If your device is set to reduce motion, the site's animations are switched off.</li>
+      <li>Results are never shown by colour alone: a win, a loss or a push is always written out.</li>
+    </ul>
+
+    <h2>3. How we check</h2>
+    <p>Each page and each tab of the app is tested with an automated accessibility checker, with
+    measured colour contrast, and by hand with a keyboard, on a desktop and a phone-sized screen.
+    We repeat the checks when the site changes.</p>
+
+    <h2>4. Known limits</h2>
+    <ul>
+      <li><strong>Sportsbooks and other outside sites.</strong> Links to a sportsbook, to Discord or to
+      any other outside service open that company's own site or app. We do not control how accessible
+      those are.</li>
+      <li><strong>Charts.</strong> The small bar charts and line graphs are drawn pictures. The numbers
+      behind them (hit rates, records, units) are also written as text beside or under each chart.</li>
+      <li><strong>Wide tables.</strong> A few tables of numbers scroll sideways inside their own box on a
+      small screen rather than reflowing.</li>
+      <li><strong>Live scores.</strong> Scores and prices on the Live tab refresh on their own while a
+      game is in play, because the page would be out of date otherwise.</li>
+      <li><strong>Sportsbook logos.</strong> A book's logo is loaded from an outside service; each one
+      also carries the book's name in text.</li>
+    </ul>
+
+    <h2>5. Tell us about a problem</h2>
+    <p>If something on this site is hard or impossible for you to use, please tell us. Say which page
+    or tab it was, what you were trying to do, and what device, browser and assistive technology you
+    use, if you can.</p>
+    <ul>
+      <li>Email: <a href="mailto:bugs@perpetualpicks.com?subject=Accessibility">bugs@perpetualpicks.com</a></li>
+      <li>In the app: About, then Report a Bug / Suggestion.</li>
+    </ul>
+    <p>We read every report, aim to reply within a few business days, and will work with you to get
+    you the information or the feature another way while a fix is made.</p>
+
+    <div class="footer-links">
+      <a href="terms.html">Terms of Service</a> · <a href="privacy.html">Privacy Policy</a> · <a href="accessibility.html">Accessibility</a> · <a href="./">Perpetual Picks</a>
+    </div>
+  </main>
+</body>
+</html>

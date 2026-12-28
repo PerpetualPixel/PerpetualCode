@@ -61,6 +61,8 @@ export function enhanceSelect(select, { label } = {}) {
     const options = [...select.options];
     const active = options.find((o) => o.value === select.value) ?? options[0];
     btn.innerHTML = `<span class="custom-select-value">${esc(active?.textContent ?? '')}</span>${CARET}`;
+    // The name a screen reader says holds the words on the button too (the label, then the value chosen).
+    if (label) btn.setAttribute('aria-label', `${label}: ${active?.textContent ?? ''}`);
     menu.innerHTML = options
       .map((o) => `<li role="option" class="custom-select-option${
         o.value === select.value ? ' is-selected' : ''

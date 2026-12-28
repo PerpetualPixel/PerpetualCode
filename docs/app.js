@@ -8011,10 +8011,8 @@ function showWhatsNewHintIfFresh() {
   el.whatsNewHint.hidden = false;
 }
 
-// The button lives inside the <summary> (anything outside it isn't
-// rendered while the notice is collapsed, which is its normal state),
-// so the click has to be stopped from also toggling the disclosure open
-// on its way out.
+// The button sits beside the <details>, not in its <summary> (2026-12-28: a button inside a summary is one control
+// inside another, which a screen reader cannot tell apart), so a press on it never toggles the disclosure.
 el.whatsNewHintClose.addEventListener('click', (event) => {
   event.preventDefault();
   event.stopPropagation();
@@ -9276,7 +9274,15 @@ function bookBadge(bookKey, bookName, cls = 'book-badge') {
   try {
     if (meta?.url) logo = `<img class="book-logo" src="https://www.google.com/s2/favicons?domain=${encodeURIComponent(new URL(meta.url).hostname)}&amp;sz=64" alt="" width="18" height="18" loading="lazy" data-mono="${esc(mono)}">`;
   } catch { logo = ''; }
-  return `<span class="${cls}" style="--book:${esc(color)}" title="${esc(name)}">${logo || esc(mono)}</span>`;
+  return `<span class="${cls}" style="--book:${esc(color)};color:${onColour(color)}" title="${esc(name)}">${logo || esc(mono)}</span>`;
+}
+/** The text colour that reads on a solid colour: near-black or white, whichever has the higher contrast (WCAG's formula). */
+function onColour(hex) {
+  const m = /^#?([0-9a-f]{6})$/i.exec(String(hex ?? '').trim());
+  if (!m) return '#fff';
+  const lin = (i) => { const v = parseInt(m[1].slice(i, i + 2), 16) / 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; };
+  const l = 0.2126 * lin(0) + 0.7152 * lin(2) + 0.0722 * lin(4);
+  return (1.05) / (l + 0.05) >= (l + 0.05) / 0.05 ? '#fff' : '#06120a';
 }
 
 async function loadTrends({ force = false } = {}) {
@@ -9456,15 +9462,17 @@ function injuryBanner(name, injury) {
 
 function renderTrendCard(row) {
   const rate = row.rates[trendsState.period];
-  return `<article class="trend-card" data-trend-id="${esc(row.id)}" tabindex="0" role="button" aria-label="${esc(row.selection)}, ${pct(rate)} in ${esc(periodLong(trendsState.period))}">
+  // The card opens on a press anywhere; for a keyboard and a screen reader the way in is the button on the player and line
+  // (2026-12-28, the accessibility pass: a card that is itself a button cannot hold the price link inside it).
+  return `<article class="trend-card" data-trend-id="${esc(row.id)}">
     <div class="trend-head">
       ${avatarHtml(row)}
       <span class="trend-game"><strong>${esc(teamAbbr(row.away))} @ ${esc(teamAbbr(row.home))}</strong><span class="trend-dot"></span>${row.commenceMs <= Date.now() ? '<span class="trend-live">Live</span>' : esc(trendTimeFmt.format(new Date(row.commenceMs)))}</span>
     </div>
     <div class="trend-main">
       <div>
-        <p class="trend-player">${esc(row.playerName)}${row.team ? `<small>${esc(row.team)}</small>` : ''}${String(row.sportKey).startsWith('soccer_') ? `<span class="trend-league">${esc(SPORT_SHORT[row.sportKey] ?? row.sportTitle ?? '')}</span>` : ''}</p>
-        <p class="trend-line">${esc(lineText(row))}</p>
+        <button type="button" class="card-open" title="See the game log and every book's price"><span class="trend-player">${esc(row.playerName)}${row.team ? `<small>${esc(row.team)}</small>` : ''}${String(row.sportKey).startsWith('soccer_') ? `<span class="trend-league">${esc(SPORT_SHORT[row.sportKey] ?? row.sportTitle ?? '')}</span>` : ''}</span>
+        <span class="trend-line">${esc(lineText(row))}</span></button>
         ${injuryTag(row.injury)}${pickemTag(row)}
       </div>
       ${row.pickemShown ? pickemPill(row.pickemShown, row.link) : pricePill(row.bookKey, row.book, row.american, row.link)}
@@ -9917,6 +9925,15 @@ function trendImageFallback(event) {
 }
 el.trendsBody?.addEventListener('error', trendImageFallback, true);
 el.trendsSheet?.addEventListener('error', trendImageFallback, true);
+document.querySelector('.top-tabs')?.addEventListener('keydown', (event) => {
+  if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key) || !event.target.closest('[role="tab"]')) return;
+  const tabs = [...event.currentTarget.querySelectorAll('[role="tab"]')].filter((t) => !t.hidden && t.offsetParent !== null);
+  const i = tabs.indexOf(event.target.closest('[role="tab"]'));
+  if (i < 0) return;
+  event.preventDefault();
+  const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : (i + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
+  tabs[next].focus();
+});
 el.trendsPeriodBtn?.addEventListener('click', () => openTrendsSheet('period'));
 el.trendsFilterBtn?.addEventListener('click', () => openTrendsSheet('filters'));
 el.trendsSortBtn?.addEventListener('click', () => openTrendsSheet('sort'));
@@ -9931,6 +9948,8 @@ el.trendsBody?.addEventListener('click', (event) => {
 });
 el.trendsBody?.addEventListener('keydown', (event) => {
   if (event.key !== 'Enter' && event.key !== ' ') return;
+  // A control inside the card (its own button, the price link) acts for itself.
+  if (event.target.closest('a, button, input, select, textarea, summary')) return;
   const card = event.target.closest('[data-trend-id]');
   if (!card) return;
   event.preventDefault();
@@ -10186,7 +10205,7 @@ function renderPickLeg(leg, bet) {
     ? `<span class="pick-leg-result is-${esc(leg.result)}">${esc(leg.result === 'void' ? legResultText(leg) : `${RESULT_LABEL[leg.result] ?? leg.result}${Number.isFinite(leg.actual) ? ` · ${leg.actual} ${leg.statLabel}` : ''}`)}</span>`
     : '';
   const moved = (leg.moves ?? []).at(-1);
-  return `<div class="pick-leg" data-pick-leg="${esc(bet.id)}|${esc(String(bet.legs.indexOf(leg)))}" tabindex="0" role="button" aria-label="${esc(leg.selection)}, see the player's numbers">
+  return `<div class="pick-leg" data-pick-leg="${esc(bet.id)}|${esc(String(bet.legs.indexOf(leg)))}">
     <div class="trend-head">
       ${avatarHtml(row)}
       <span class="trend-game"><strong>${esc(teamAbbr(leg.away))} @ ${esc(teamAbbr(leg.home))}</strong><span class="trend-dot"></span>${esc(trendTimeFmt.format(new Date(leg.commenceMs)))}</span>
@@ -10194,8 +10213,8 @@ function renderPickLeg(leg, bet) {
     </div>
     <div class="trend-main">
       <div>
-        <p class="trend-player">${esc(leg.playerName)}${leg.team ? `<small>${esc(leg.team)}</small>` : ''}</p>
-        <p class="trend-line">${esc(lineText(leg))}</p>
+        <button type="button" class="card-open" title="See the player's numbers"><span class="trend-player">${esc(leg.playerName)}${leg.team ? `<small>${esc(leg.team)}</small>` : ''}</span>
+        <span class="trend-line">${esc(lineText(leg))}</span></button>
         ${leg.form ? `<p class="row-sub pick-form">This season ${esc(String(leg.form.hits))} of ${esc(String(leg.form.games))}${leg.form.low != null ? ` · ${leg.side === 'under' ? 'most' : 'fewest'} in a game ${esc(String(leg.form.low))}` : ''}${leg.periods?.l20?.games ? ` · last 20: ${esc(String(leg.periods.l20.hits))} of ${esc(String(leg.periods.l20.games))}` : ''}</p>` : ''}
         ${leg.floor ? `<p class="row-sub pick-form">${esc(String(leg.floor.avg))} a game this season · the number asks for ${esc(String(leg.floor.need))} · fewest this season ${esc(String(leg.floor.low))}</p>` : ''}
         ${leg.edge ? `<p class="row-sub pick-form">${esc(String(leg.edge.avg))} a game this season · the number asks for ${esc(String(leg.edge.need))}${leg.side === 'under' ? ' or fewer' : ''}</p>` : ''}
@@ -10309,7 +10328,7 @@ function renderBoardSuggestion(row) {
       <span class="pick-emblem is-static"><span class="pick-emblem-star">★</span> Today's suggestion <small>${esc(row.league)} · not tracked</small></span>
       <span class="pick-bet-stake">${esc(unitsLabel(row.units))} suggested</span>
     </div>
-    <div class="pick-board-row is-solo" ${row.go ? `data-board-go="${esc(row.go)}" role="button" tabindex="0"` : ''}><span class="pick-board-main"><strong>${esc(row.title)}</strong><small>${esc(row.sub)}</small></span>${row.price}</div>
+    <div class="pick-board-row is-solo" ${row.go ? `data-board-go="${esc(row.go)}"` : ''}>${row.go ? `<button type="button" class="card-open pick-board-main"><strong>${esc(row.title)}</strong><small>${esc(row.sub)}</small></button>` : `<span class="pick-board-main"><strong>${esc(row.title)}</strong><small>${esc(row.sub)}</small></span>`}${row.price}</div>
   </article>`;
 }
 
@@ -10356,10 +10375,10 @@ function pickBoardRows() {
 function renderPickBoard(rows) {
   if (!rows.length) return '';
   return `<section class="pick-board" aria-label="Best on the board by sport, not tracked">
-    <div class="pick-board-head"><h3>Best on the board</h3><small>today's games · one per sport · not tracked · stake by confidence</small></div>
-    ${rows.map((r) => `<div class="pick-board-row" ${r.leg ? `data-pick-leg="showcase:${esc(r.sportKey)}|0"` : r.go ? `data-board-go="${esc(r.go)}"` : ''} role="button" tabindex="0" aria-label="${esc(`${r.league}: ${r.title}`)}">
+    <div class="pick-board-head"><h2>Best on the board</h2><small>today's games · one per sport · not tracked · stake by confidence</small></div>
+    ${rows.map((r) => `<div class="pick-board-row" ${r.leg ? `data-pick-leg="showcase:${esc(r.sportKey)}|0"` : r.go ? `data-board-go="${esc(r.go)}"` : ''}>
       <span class="pick-board-league">${esc(r.league)}</span>
-      <span class="pick-board-main"><strong>${esc(r.title)}</strong><small>${esc(r.sub)}</small></span>
+      ${r.leg || r.go ? `<button type="button" class="card-open pick-board-main"><strong>${esc(r.title)}</strong><small>${esc(r.sub)}</small></button>` : `<span class="pick-board-main"><strong>${esc(r.title)}</strong><small>${esc(r.sub)}</small></span>`}
       <span class="pick-board-units" title="Suggested stake, sized by confidence">${esc(unitsLabel(r.units))}</span>
       ${r.price}
     </div>`).join('')}
@@ -10789,6 +10808,7 @@ el.trendPicksView?.addEventListener('pointerover', (event) => {
   if (trendPicksState.hover !== i) { trendPicksState.hover = i; renderPickGraph(); }
 });
 el.trendPicksView?.addEventListener('keydown', (event) => {
+  if (event.target.closest('a, button, input, select, textarea, summary')) return; // a control acts for itself: its click opens the leg
   const leg = event.target.closest('[data-pick-leg]');
   if (leg && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); return openPickLeg(leg); }
   const dot = event.target.closest('[data-pick-day]');
@@ -11893,7 +11913,7 @@ async function loadUfcPicks() {
 }
 
 const ufcRecordFor = (eventId) => (ufcState.picks?.history ?? []).find((r) => r.eventId === eventId) ?? null;
-const confStars = (n) => `<span class="parlay-stars" aria-label="confidence ${esc(String(n))} of 5">${'★'.repeat(Math.max(0, Math.min(5, n)))}${'☆'.repeat(Math.max(0, 5 - Math.min(5, n)))}</span>`;
+const confStars = (n) => `<span class="parlay-stars" role="img" aria-label="confidence ${esc(String(n))} of 5">${'★'.repeat(Math.max(0, Math.min(5, n)))}${'☆'.repeat(Math.max(0, 5 - Math.min(5, n)))}</span>`;
 const ufcPickBadge = (pick) => {
   if (pick.status === 'graded' || pick.status === 'void') return `<span class="pick-result is-${esc(pick.result)}">${esc(RESULT_LABEL[pick.result] ?? pick.result)}${Number.isFinite(pick.net) && pick.result !== 'void' ? ` · ${esc(unitsText(pick.net))}` : ''}${pick.voidReason ? ` · ${esc(pick.voidReason)}` : ''}</span>`;
   return pick.commenceMs <= Date.now() ? '<span class="pick-result is-live">In play</span>' : '<span class="pick-result">Pending</span>';
@@ -12074,8 +12094,8 @@ function renderUfcBout(b, ev) {
   const sprinkleOpen = ufcState.sprinkleOpen === b.id;
   const sprinkleTag = sprinkles.length && b.status === 'scheduled' ? `<button type="button" class="ufc-sprinkle-tag" data-sprinkle="${esc(b.id)}" aria-expanded="${sprinkleOpen ? 'true' : 'false'}" title="Long shots worth a couple of dollars">Sprinkle ${sprinkleOpen ? '▴' : '▾'}</button>` : '';
   const foot = bd ? `<div class="ufc-bout-foot">${price(bd.bestA)}<span class="ufc-foot-mid">${pick ? `<span class="ufc-pick-tag">Pixel's Pick</span>` : bd.confidence ? `<span class="ufc-lean">Lean ${esc(short(bd.leanName))} ${confStars(bd.confidence)}</span>` : ''}${dog ? `<button type="button" class="ufc-dog-tag" data-dog-how="${esc(b.id)}" aria-expanded="${ufcState.dogHow ? 'true' : 'false'}" title="How ${esc(dog.name)} wins">Underdog of the week · ${esc(short(dog.name))} ${ufcState.dogHow ? '▴' : '▾'}</button>` : ''}${cap}${sprinkleTag}</span>${price(bd.bestB)}</div>${dog && ufcState.dogHow ? ufcDogHowHtml(dog) : ''}${sprinkleOpen ? ufcSprinkleHtml(sprinkles) : ''}` : '';
-  return `<article class="ufc-bout ${b.status === 'cancelled' ? 'is-cancelled' : ''} ${pick ? 'is-picked' : ''}" data-bout="${esc(b.id)}" data-ufc-bout="${esc(b.id)}" tabindex="0" role="button" aria-label="${esc(b.a?.name ?? 'TBA')} vs ${esc(b.b?.name ?? 'TBA')}, open the matchup">
-    <div class="ufc-bout-head"><span class="ufc-weight">${esc(b.weightClass ?? '')}${b.title ? ' · <b>Title fight</b>' : ''}${b.rounds ? ` · ${esc(String(b.rounds))} rounds` : ''}</span>${status || '<span class="ufc-open">Matchup ›</span>'}</div>
+  return `<article class="ufc-bout ${b.status === 'cancelled' ? 'is-cancelled' : ''} ${pick ? 'is-picked' : ''}" data-bout="${esc(b.id)}" data-ufc-bout="${esc(b.id)}">
+    <div class="ufc-bout-head"><span class="ufc-weight">${esc(b.weightClass ?? '')}${b.title ? ' · <b>Title fight</b>' : ''}${b.rounds ? ` · ${esc(String(b.rounds))} rounds` : ''}</span>${status}<button type="button" class="card-open ufc-open" aria-label="Matchup: ${esc(b.a?.name ?? 'TBA')} vs ${esc(b.b?.name ?? 'TBA')}">Matchup <span aria-hidden="true">›</span></button></div>
     <div class="ufc-bout-body">${side(b.a, 'a')}<span class="ufc-vs">vs</span>${side(b.b, 'b')}</div>
     ${foot}
     ${pickLine}
@@ -12240,7 +12260,7 @@ function renderUfcSharp(sharp) {
   const missing = (sharp.missing ?? []).length
     ? `<p class="row-sub">No UFC stat line on file for ${esc(sharp.missing.join(' or '))}, so the strikes and takedown reads could not be made for this fight; what is here comes from the two records.</p>`
     : '';
-  return `<h4 class="ufc-h4">Sharp analysis <small>beyond the moneyline</small></h4><div class="ufc-sharp ${plays.length ? '' : 'is-none'}">${body}${missing}</div>`;
+  return `<h3 class="ufc-h4">Sharp analysis <small>beyond the moneyline</small></h3><div class="ufc-sharp ${plays.length ? '' : 'is-none'}">${body}${missing}</div>`;
 }
 
 function renderUfcBoutSheet(sheet) {
@@ -12283,20 +12303,20 @@ function renderUfcBoutSheet(sheet) {
     ${b.status === 'final' && b.result ? `<p class="ufc-result">${b.result.draw ? 'Draw' : `${esc((b.result.winnerId === b.a?.id ? b.a : b.b)?.name ?? '')} wins`}${b.result.method ? ` · ${esc(b.result.method)}` : ''}${b.result.round ? ` · R${esc(String(b.result.round))}${b.result.time ? ` ${esc(b.result.time)}` : ''}` : ''}</p>` : b.status === 'cancelled' ? '<p class="ufc-result is-off">Off the card</p>' : ''}
     <div class="ufc-h2h">${col(b.a, fa, 'a')}<span class="ufc-h2h-vs">vs</span>${col(b.b, fb, 'b')}</div>
     ${pick ? `<div class="ufc-h2h-pick"><span class="ufc-pick-tag">Pixel's Pick</span> <strong>${esc(pick.type === 'parlay' ? pick.legs.map((l) => l.selection).join(' + ') : pick.legs[0].selection)}</strong>${Number.isFinite(pick.american) ? ` at ${esc(pick.book)} ${esc(formatAmerican(pick.american))}` : ' at your book'}${pick.type === 'parlay' ? ' (parlay)' : ''} ${ufcPickBadge(pick)}${pick.warning ? `<p class="pick-move is-out"><span class="pick-move-tag">Line moved · not tracked</span> ${esc(pick.warning)}</p>` : ''}${pick.link || pick.bookUrl ? `<a class="pick-bet-link" href="${escUrl(pick.link ?? pick.bookUrl)}" target="_blank" rel="noopener">Open ${esc(pick.book)}</a>` : ''}</div>` : ''}
-    ${bd ? `<h4 class="ufc-h4">Pixel's read</h4><div class="parlay-breakdown ${bd.confidence >= 4 ? 'is-good' : 'is-risky'}">
+    ${bd ? `<h3 class="ufc-h4">Pixel's read</h3><div class="parlay-breakdown ${bd.confidence >= 4 ? 'is-good' : 'is-risky'}">
       <p><strong>${bd.leanName ? `${esc(bd.leanName)} ${confStars(bd.confidence)}` : 'No read yet.'}</strong> ${esc(bd.summary ?? '')}</p>
       ${(bd.reasons ?? []).length ? `<ul>${bd.reasons.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}
       <p class="row-sub">${bd.straight ? `Straight it likes: ${bd.straight.market === 'totals' ? `${bd.straight.side === 'under' ? 'Under' : 'Over'} ${esc(String(bd.straight.point ?? ''))} rounds` : `${esc((bd.straight.fighter === 'b' ? b.b : b.a)?.name ?? '')} to win`}. ` : ''}${bd.parlayPiece ? 'A sound parlay piece.' : ''}${bd.model ? '' : ' The model read was unavailable.'}</p>
     </div>` : '<p class="row-sub">No odds posted for this bout yet; the read comes with them.</p>'}
     ${renderUfcSharp(bd?.sharp)}
-    ${bd?.engine ? `<h4 class="ufc-h4">Capper consensus <small>${esc(bd.engine.moneyline?.source ?? bd.engine.methods?.[0]?.source ?? 'the MMA Engine')}</small></h4><div class="ufc-h2h-engine">
+    ${bd?.engine ? `<h3 class="ufc-h4">Capper consensus <small>${esc(bd.engine.moneyline?.source ?? bd.engine.methods?.[0]?.source ?? 'the MMA Engine')}</small></h3><div class="ufc-h2h-engine">
       ${bd.engine.moneyline ? `<p><strong>${esc(bd.engine.moneyline.selection)}</strong> · ${esc(String(Math.round(bd.engine.moneyline.consensusPct)))}% ${bd.engine.moneyline.source ? `across ${esc(String(bd.engine.moneyline.pickCount))} channels and the best predictors` : `of ${esc(String(bd.engine.moneyline.pickCount))} picks`} · strength ${esc(String(bd.engine.moneyline.strength))} of 10 · <span class="ufc-fav-tier is-${esc(bd.engine.moneyline.tier)}">${esc(bd.engine.moneyline.tier)}</span>${bd.engine.moneyline.suggestedUnits ? ` · ${esc(String(bd.engine.moneyline.suggestedUnits))}u` : ''}</p>` : '<p class="row-sub">No moneyline consensus on this bout.</p>'}
       ${bd.engine.methods?.length ? `<ul>${bd.engine.methods.map((m) => `<li>${esc(m.selection)} · ${esc(String(Math.round(m.consensusPct)))}% · ${esc(m.tier)}</li>`).join('')}</ul>` : ''}
       ${(bd.engine.moneyline?.comments ?? []).length ? `<ul class="ufc-h2h-quotes">${bd.engine.moneyline.comments.slice(0, bd.engine.moneyline.source ? 6 : 3).map((c) => `<li>${esc(typeof c === 'string' ? c : c.text ?? c.comment ?? '')}</li>`).join('')}</ul>` : ''}
     </div>` : ''}
-    ${oddsRows ? `<h4 class="ufc-h4">Moneyline by book</h4><table class="ufc-odds"><thead><tr><th>Book</th><th>${esc((b.a?.name ?? '').split(' ').at(-1))}</th><th>${esc((b.b?.name ?? '').split(' ').at(-1))}</th></tr></thead><tbody>${oddsRows}</tbody></table>` : ''}
-    ${totals ? `<h4 class="ufc-h4">Rounds total</h4><ul class="ufc-totals">${totals}</ul>` : ''}
-    ${changes ? `<h4 class="ufc-h4">Card changes</h4><ul class="ufc-changes-list">${changes}</ul>` : ''}
+    ${oddsRows ? `<h3 class="ufc-h4">Moneyline by book</h3><table class="ufc-odds"><thead><tr><th>Book</th><th>${esc((b.a?.name ?? '').split(' ').at(-1))}</th><th>${esc((b.b?.name ?? '').split(' ').at(-1))}</th></tr></thead><tbody>${oddsRows}</tbody></table>` : ''}
+    ${totals ? `<h3 class="ufc-h4">Rounds total</h3><ul class="ufc-totals">${totals}</ul>` : ''}
+    ${changes ? `<h3 class="ufc-h4">Card changes</h3><ul class="ufc-changes-list">${changes}</ul>` : ''}
     ${sheetClose()}`;
 }
 
@@ -12337,11 +12357,11 @@ function renderUfc() {
     const dogHref = dog ? (dog.link ?? (dog.bookId ? SPORTSBOOKS[dog.bookId]?.url : null)) : null;
     const dogResult = dog?.result ? `<span class="ufc-dog-result is-${esc(dog.result)}">${dog.result === 'win' ? 'Won' : dog.result === 'loss' ? 'Lost' : dog.result === 'push' ? 'Draw' : 'Off the card'}${dog.actual ? ` · ${esc(dog.actual)}` : ''}</span>` : '';
     const underdogHtml = dog ? `<section class="ufc-underdog"><h3>Underdog of the week <small>the live dog with the best chance</small></h3>
-      <div class="ufc-dog ${dogBout ? 'is-link' : ''}" ${dogBout ? `data-bout-link="${esc(dogBout.id)}"` : ''}>
+      <${dogBout ? 'button type="button"' : 'div'} class="ufc-dog ${dogBout ? 'is-link card-open' : ''}" ${dogBout ? `data-bout-link="${esc(dogBout.id)}" title="Open the matchup"` : ''}>
         ${dogBout ? ufcAvatar(dogBout[dog.side], 48) : ''}
         <span class="ufc-dog-main"><strong>${esc(dog.name)}</strong><small>vs ${esc(dog.opponent)}${dog.weightClass ? ` · ${esc(dog.weightClass)}` : ''}</small>${dogResult}</span>
         <span class="ufc-dog-num">${esc(String(Math.round(dog.chance * 100)))}%<small>to win</small></span>
-      </div>
+      </${dogBout ? 'button' : 'div'}>
       <div class="ufc-dog-foot">
         ${dogHref ? `<a class="ufc-price" href="${escUrl(dogHref)}" target="_blank" rel="noopener" title="${esc(dog.link ? `Open this line on your ${dog.book} slip` : `Open ${dog.book}`)}">${bookBadge(dog.bookId, dog.book)}${esc(formatAmerican(dog.american))} ↗</a>` : `<span class="ufc-price">${bookBadge(dog.bookId, dog.book)}${esc(formatAmerican(dog.american))}</span>`}
         ${dog.pickAgrees ? `<span class="ufc-pick-tag">Also a Pixel's Pick</span>` : ''}
@@ -12387,9 +12407,9 @@ function renderUfcFighterSheet(sheet) {
   return `${head}
     <div class="ufc-sheet-head">${ufcAvatar(f, 72)}<div><p class="ufc-sheet-name">${esc(f.name)}${f.nickname ? ` <small>"${esc(f.nickname)}"</small>` : ''}</p><p class="ufc-sheet-record">${esc(recordText(f.record))}</p></div></div>
     ${bioRow ? `<div class="ufc-bio">${bioRow}</div>` : ''}
-    <h4 class="ufc-h4">Last five</h4><div class="ufc-five-row">${five}</div>
+    <h3 class="ufc-h4">Last five</h3><div class="ufc-five-row">${five}</div>
     <div class="ufc-methods-wrap">${bars('Wins by method', f.methods?.wins)}${bars('Losses by method', f.methods?.losses)}</div>
-    <h4 class="ufc-h4">Fight history <small>${(f.history ?? []).length}</small></h4>
+    <h3 class="ufc-h4">Fight history <small>${(f.history ?? []).length}</small></h3>
     <div class="ufc-hist-wrap"><table class="ufc-hist"><thead><tr><th>Date</th><th></th><th>Opponent</th><th>Method</th><th>Event</th></tr></thead><tbody>${history || '<tr><td colspan="5" class="row-sub">No fights on record.</td></tr>'}</tbody></table></div>
     ${sheetClose()}`;
 }
@@ -12413,7 +12433,7 @@ el.ufcView?.addEventListener('click', (event) => {
   const row = t.closest('[data-ufc-bout]');
   if (row && !t.closest('a')) { openUfcBout(row.dataset.ufcBout); return; }
   const jump = t.closest('[data-bout-link]');
-  if (jump && !t.closest('a, button, .pb-block')) { openUfcBout(jump.dataset.boutLink); }
+  if (jump && !t.closest('a, .pb-block') && (!t.closest('button') || t.closest('button') === jump)) { openUfcBout(jump.dataset.boutLink); }
 });
 el.ufcView?.addEventListener('keydown', (event) => {
   const row = event.target.closest('[data-ufc-bout]');
@@ -14273,7 +14293,7 @@ function resultsPeriods(entries, bucket, id, { sport = false } = {}) {
   const all = Boolean(resultsState.more[id]);
   const shown = all ? periods : periods.slice(0, 2);
   const hidden = periods.slice(shown.length).reduce((n, p) => n + p.count, 0);
-  return `${shown.map((p) => `<div class="res-period"><h4>${esc(p.label)} <small>${p.wins}-${p.losses}${p.pushes ? `-${p.pushes}` : ''} · <span class="${resultsTone(p.net)}">${esc(resultsNet(p.net))}</span> · ROI ${esc(resultsRoi(p.roi))}</small></h4>${p.entries.map((e) => resultsRow(e, { sport, byDay: bucket.key === 'day' })).join('')}</div>`).join('')}
+  return `${shown.map((p) => `<div class="res-period"><h3>${esc(p.label)} <small>${p.wins}-${p.losses}${p.pushes ? `-${p.pushes}` : ''} · <span class="${resultsTone(p.net)}">${esc(resultsNet(p.net))}</span> · ROI ${esc(resultsRoi(p.roi))}</small></h3>${p.entries.map((e) => resultsRow(e, { sport, byDay: bucket.key === 'day' })).join('')}</div>`).join('')}
       ${hidden ? `<button type="button" class="parlay-btn res-more" data-res-more="${esc(id)}">Show ${hidden} earlier result${hidden === 1 ? '' : 's'}</button>` : all && periods.length > 2 ? `<button type="button" class="parlay-btn res-more" data-res-more="${esc(id)}">Show fewer</button>` : ''}`;
 }
 /** A sport's leans on this side: graded, shown in the sport's own card, and in none of its numbers. */
@@ -14294,7 +14314,7 @@ function resultsCard(key, label, icon) {
   if (open) {
     const bucket = RESULT_BUCKETS.find((b) => b.key === resultsState.bucket) ?? RESULT_BUCKETS[1];
     body = `<div class="res-body">
-      <div class="res-graph-head"><h4>Net units by ${esc(bucket.label.toLowerCase())}</h4>
+      <div class="res-graph-head"><h3>Net units by ${esc(bucket.label.toLowerCase())}</h3>
         <div class="res-buckets" role="group" aria-label="Group the graph and the list by">${RESULT_BUCKETS.map((b) => `<button type="button" class="res-bucket ${b.key === bucket.key ? 'is-active' : ''}" data-res-bucket="${b.key}" aria-pressed="${b.key === bucket.key}">${b.label}</button>`).join('')}</div>
       </div>
       <div class="res-chart" data-res-chart="${esc(key)}"></div>
@@ -14423,3 +14443,61 @@ window.addEventListener('resize', () => { if (el.resultsView?.hidden !== false) 
 
 // A Discord post's button names one live slip (docs/live-slips.js's liveSlipHash): open the Live tab on it.
 if (parseLiveHash(location.hash)) openLiveFromHash();
+
+/* ================================================================ */
+/* Keyboard focus (2026-12-28, the accessibility pass)               */
+/* ================================================================ */
+/* A dialog or a side panel: focus moves into it when it opens, Tab stays inside it, Escape closes a side panel (the sheets
+   close on Escape themselves), and focus goes back to what opened it. And a tab that redraws itself (a refresh, a filter)
+   gives focus back to the same control in the new markup, where before it fell to the top of the page. */
+const FOCUS_MODALS = '[role="dialog"]';
+const focusTabbable = (root) => [...root.querySelectorAll('a[href], button, input, select, textarea, summary, [tabindex]')]
+  .filter((n) => !n.disabled && n.tabIndex >= 0 && n.type !== 'hidden' && (n.checkVisibility ? n.checkVisibility() : n.offsetParent !== null));
+const focusModalOpen = () => [...document.querySelectorAll(FOCUS_MODALS)].filter((d) => !d.hidden && (d.checkVisibility ? d.checkVisibility() : true)).at(-1) ?? null;
+/** What a control is, in words that survive a redraw: its tag, its data attributes, its id and its name. */
+const focusSignature = (n) => [n.tagName, n.id, ...Object.entries(n.dataset ?? {}).map(([k, v]) => `${k}=${v}`).sort(), n.getAttribute('aria-label') ?? (n.textContent ?? '').trim().slice(0, 60)].join('|');
+const focusKeep = { node: null, box: null, signature: '', outside: null };
+const focusReturn = new WeakMap();
+document.addEventListener('focusin', (event) => {
+  const n = event.target;
+  if (!(n instanceof Element)) return;
+  focusKeep.node = n; focusKeep.signature = focusSignature(n);
+  // The nearest thing with an id that is not the control itself: the box a redraw fills.
+  focusKeep.box = n.parentElement?.closest('[id]')?.id ?? null;
+  if (!n.closest(FOCUS_MODALS)) focusKeep.outside = n;
+});
+new MutationObserver(() => {
+  const { node, box, signature } = focusKeep;
+  if (!node || node.isConnected || !box) return;
+  if (document.activeElement && document.activeElement !== document.body) { focusKeep.node = null; return; }
+  const home = document.getElementById(box);
+  if (!home || home.closest('[hidden]')) { focusKeep.node = null; return; }
+  const same = [...home.querySelectorAll(node.tagName)].find((c) => focusSignature(c) === signature);
+  focusKeep.node = null;
+  if (same) same.focus({ preventScroll: true });
+}).observe(document.body, { childList: true, subtree: true });
+const focusModalWatch = new MutationObserver((changes) => {
+  for (const { target: d } of changes) {
+    if (!d.hidden) {
+      const opener = d.contains(document.activeElement) ? focusKeep.outside : document.activeElement;
+      if (opener && opener !== document.body) focusReturn.set(d, opener);
+      if (!d.contains(document.activeElement)) { if (!d.hasAttribute('tabindex')) d.setAttribute('tabindex', '-1'); d.focus({ preventScroll: true }); }
+    } else {
+      const back = focusReturn.get(d); focusReturn.delete(d);
+      if (back?.isConnected && (document.activeElement === document.body || !document.activeElement || d.contains(document.activeElement))) back.focus({ preventScroll: true });
+    }
+  }
+});
+for (const d of document.querySelectorAll(FOCUS_MODALS)) focusModalWatch.observe(d, { attributes: true, attributeFilter: ['hidden'] });
+document.addEventListener('keydown', (event) => {
+  if (event.key !== 'Tab' && event.key !== 'Escape') return;
+  const d = focusModalOpen();
+  if (!d) return;
+  if (event.key === 'Escape') { if (d.classList.contains('history')) d.querySelector('.overlay-close-btn')?.click(); return; }
+  const items = focusTabbable(d);
+  if (!items.length) { event.preventDefault(); d.focus({ preventScroll: true }); return; }
+  const first = items[0]; const last = items.at(-1); const at = document.activeElement;
+  if (!d.contains(at)) { event.preventDefault(); first.focus(); }
+  else if (event.shiftKey && (at === first || at === d)) { event.preventDefault(); last.focus(); }
+  else if (!event.shiftKey && at === last) { event.preventDefault(); first.focus(); }
+});
