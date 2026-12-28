@@ -13,8 +13,8 @@
      <meta> ignores — X-Frame-Options equivalent protection would need a
      real header, so clickjacking is not covered here. -->
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: https:; connect-src 'self' https://pixel-pick-odds.mgbouldering.workers.dev; object-src 'none'; base-uri 'self'; form-action 'self'">
-<script src="frame-guard.js?v=1.471"></script>
-<script src="loader-fx.js?v=1.471" defer></script>
+<script src="frame-guard.js?v=1.472"></script>
+<script src="loader-fx.js?v=1.472" defer></script>
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>PerpetualPicks - Account Settings</title>
   <style>
@@ -72,6 +72,7 @@
     .back-link:hover { color: #d946ef; }
 
     .page-title {
+      margin: 0;
       font-size: 24px;
       font-weight: 700;
       background: linear-gradient(135deg, #d946ef 0%, #00d9ff 100%);
@@ -100,7 +101,7 @@
     }
 
     .card p.card-desc {
-      color: #7070aa;
+      color: #8f8fb8;
       font-size: 12.5px;
       margin: -12px 0 18px;
       line-height: 1.5;
@@ -140,11 +141,11 @@
       box-shadow: 0 0 20px rgba(217, 70, 239, 0.2);
     }
 
-    input::placeholder { color: #5050aa; }
+    input::placeholder { color: #8f8fb8; }
 
     .picks-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 14px; margin-bottom: 16px; }
     .picks-grid label { display: flex; flex-direction: column; gap: 6px; font-size: 12px; font-weight: 700; letter-spacing: 0.5px; text-transform: uppercase; color: #9d9dd0; }
-    .picks-grid label small { font-weight: 500; text-transform: none; letter-spacing: 0; color: #7070aa; }
+    .picks-grid label small { font-weight: 500; text-transform: none; letter-spacing: 0; color: #8f8fb8; }
     .live-books-grid { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px 14px; }
     .live-books-grid label { flex-direction: row; align-items: center; gap: 10px; text-transform: none; letter-spacing: 0; font-size: 14px; color: #e0e0ff; cursor: pointer; }
     .live-books-grid input { width: 18px; height: 18px; accent-color: #9d4edd; }
@@ -230,7 +231,7 @@
     }
     .toggle-label small {
       display: block;
-      color: #7070aa;
+      color: #8f8fb8;
       font-size: 11px;
       font-weight: 400;
       margin-top: 2px;
@@ -243,6 +244,8 @@
       height: 24px;
     }
     .switch input { opacity: 0; width: 0; height: 0; }
+    .switch input:focus-visible + .switch-track { outline: 2px solid #e9d5ff; outline-offset: 2px; }
+    :focus-visible { outline: 2px solid #e9d5ff !important; outline-offset: 2px; }
     .switch-track {
       position: absolute;
       inset: 0;
@@ -282,7 +285,7 @@
       padding: 1px 7px;
       border-radius: 999px;
       background: rgba(112, 112, 170, 0.15);
-      color: #7070aa;
+      color: #8f8fb8;
       font-size: 10px;
       font-weight: 600;
       text-transform: uppercase;
@@ -307,7 +310,7 @@
     .acct-loader .pp-loader-fx { position: absolute; left: -14%; top: -22%; width: 128%; height: 144%; pointer-events: none; }
     @media (prefers-reduced-motion: reduce) { .acct-loader { display: none; } }
     .skeleton {
-      color: #7070aa;
+      color: #8f8fb8;
       font-size: 13px;
       text-align: center;
       padding: 40px 0;
@@ -317,11 +320,11 @@
 <body>
   <div class="bg-grid"></div>
 
-  <div class="container">
+  <main class="container">
     <div class="topbar">
       <a href="app.html" class="back-link">&larr; Back to app</a>
     </div>
-    <div class="page-title"><img src="assets/logo-icon-32.png" alt="" width="24" height="24" style="vertical-align: -3px; margin-right: 8px;">Account Settings</div>
+    <h1 class="page-title"><img src="assets/logo-icon-32.png" alt="" width="24" height="24" style="vertical-align: -3px; margin-right: 8px;">Account Settings</h1>
 
     <div id="loading-state" class="skeleton"><span class="acct-loader"><canvas class="pp-loader-fx"></canvas></span><span>Loading account…</span></div>
 
@@ -330,7 +333,7 @@
            no password, the way to get one. Hidden for an account that signs in with a password alone. -->
       <div class="card hidden" id="sso-card">
         <h2>Sign-in</h2>
-        <div id="sso-card-message"></div>
+        <div id="sso-card-message" role="status"></div>
         <p id="sso-card-text" style="color: #c0c0e0; font-size: 14px; line-height: 1.5; margin-bottom: 16px;"></p>
         <button type="button" class="button hidden" id="sso-set-password">Email me a link to set a password</button>
       </div>
@@ -338,11 +341,11 @@
       <!-- Profile: username -->
       <div class="card">
         <h2>Username</h2>
-        <div id="username-message"></div>
+        <div id="username-message" role="status"></div>
         <form id="username-form">
           <div class="form-group">
             <label for="username-input">Username</label>
-            <input type="text" id="username-input" minlength="3" maxlength="20" pattern="[a-zA-Z0-9_]{3,20}" required>
+            <input type="text" id="username-input" minlength="3" maxlength="20" pattern="[a-zA-Z0-9_]{3,20}" autocomplete="username" required>
           </div>
           <button type="submit" class="button">Save Username</button>
         </form>
@@ -352,7 +355,7 @@
       <div class="card">
         <h2>Email</h2>
         <div id="pending-email-banner"></div>
-        <div id="email-message"></div>
+        <div id="email-message" role="status"></div>
         <form id="email-form">
           <div class="form-group">
             <label for="email-current">Current Email</label>
@@ -373,15 +376,15 @@
       <!-- Password -->
       <div class="card">
         <h2>Password</h2>
-        <div id="password-message"></div>
+        <div id="password-message" role="status"></div>
         <form id="password-form">
           <div class="form-group">
             <label for="password-current">Current Password</label>
-            <input type="password" id="password-current" placeholder="••••••••" required>
+            <input type="password" id="password-current" placeholder="••••••••" autocomplete="current-password" required>
           </div>
           <div class="form-group">
             <label for="password-new">New Password</label>
-            <input type="password" id="password-new" placeholder="••••••••" minlength="8" required>
+            <input type="password" id="password-new" placeholder="••••••••" minlength="8" autocomplete="new-password" required>
           </div>
           <button type="submit" class="button">Change Password</button>
         </form>
@@ -391,7 +394,7 @@
       <div class="card" id="my-state">
         <h2>Your state</h2>
         <p class="card-desc">The state you bet in. FanDuel, Caesars and BetMGM run a separate site in each state: with yours saved, their links open your state's sportsbook and do not ask where you are.</p>
-        <div id="my-state-message"></div>
+        <div id="my-state-message" role="status"></div>
         <form id="my-state-form">
           <div class="picks-grid">
             <label>State<select id="my-state-select" data-state-select></select></label>
@@ -403,7 +406,7 @@
       <div class="card" id="my-books">
         <h2>Your sportsbooks</h2>
         <p class="card-desc">The books you play at. Trends, the Parlay Builder and Live slips show these only. Tick "Show every book" to see them all.</p>
-        <div id="my-books-message"></div>
+        <div id="my-books-message" role="status"></div>
         <form id="my-books-form">
           <div class="picks-grid live-books-grid">
             <label><input type="checkbox" name="myBook" value="draftkings"> DraftKings</label>
@@ -427,7 +430,7 @@
       <div class="card" id="playbook">
         <h2>Playbook on Discord</h2>
         <p class="card-desc">Playbook (playbookbot.com) turns a written bet into a slip at any book, Fanatics included. Every ticket in the app can send its legs to your Discord for the bot and take the slip link back as its Bet now button. Keep your channel link here for a one-tap open, and the bot's user id so the message tags it for real (Discord: User Settings → Advanced → Developer Mode, then right-click Playbook → Copy User ID).</p>
-        <div id="playbook-message"></div>
+        <div id="playbook-message" role="status"></div>
         <form id="playbook-form">
           <div class="picks-grid">
             <label>Discord channel link
@@ -445,7 +448,7 @@
       <div class="card" id="live-books">
         <h2>Live slips: your books</h2>
         <p class="card-desc">The Live tab builds a slip at every book posting in-play props. Tick the books you play at and it shows those first, with the rest a tap away. None ticked means every book.</p>
-        <div id="live-books-message"></div>
+        <div id="live-books-message" role="status"></div>
         <form id="live-books-form">
           <div class="picks-grid live-books-grid">
             <label><input type="checkbox" name="liveBook" value="draftkings"> DraftKings</label>
@@ -468,26 +471,26 @@
       <div class="card">
         <h2>Notifications</h2>
         <p class="card-desc">An email when the day's Pixel's Picks tickets post, and a report every Monday on how the week's tickets did.</p>
-        <div id="notif-message"></div>
+        <div id="notif-message" role="status"></div>
 
         <div class="toggle-row">
-          <span class="toggle-label">Pixel's Picks &mdash; Email<small>The day's tickets, with every leg, the book and the price, as soon as they post</small></span>
+          <span class="toggle-label" id="lbl-picks-email">Pixel's Picks &mdash; Email<small>The day's tickets, with every leg, the book and the price, as soon as they post</small></span>
           <label class="switch">
-            <input type="checkbox" id="notif-picks-email" data-field="picksEmail">
+            <input type="checkbox" id="notif-picks-email" data-field="picksEmail" aria-labelledby="lbl-picks-email">
             <span class="switch-track"></span>
           </label>
         </div>
         <div class="toggle-row">
-          <span class="toggle-label">Pixel's Picks &mdash; SMS<span class="coming-soon-tag">Coming soon</span></span>
+          <span class="toggle-label" id="lbl-picks-sms">Pixel's Picks &mdash; SMS<span class="coming-soon-tag">Coming soon</span></span>
           <label class="switch">
-            <input type="checkbox" id="notif-picks-sms" disabled>
+            <input type="checkbox" id="notif-picks-sms" aria-labelledby="lbl-picks-sms" disabled>
             <span class="switch-track"></span>
           </label>
         </div>
         <div class="toggle-row">
-          <span class="toggle-label">Weekly Tracking Report &mdash; Email<small>The week's tickets, the record, the net in units and the ROI, every Monday</small></span>
+          <span class="toggle-label" id="lbl-tracking-report">Weekly Tracking Report &mdash; Email<small>The week's tickets, the record, the net in units and the ROI, every Monday</small></span>
           <label class="switch">
-            <input type="checkbox" id="notif-tracking-report" data-field="trackingReportEmail">
+            <input type="checkbox" id="notif-tracking-report" data-field="trackingReportEmail" aria-labelledby="lbl-tracking-report">
             <span class="switch-track"></span>
           </label>
         </div>
@@ -496,7 +499,7 @@
       <!-- Sign out -->
       <div class="card">
         <h2>Session</h2>
-        <div id="session-message"></div>
+        <div id="session-message" role="status"></div>
         <div class="button-row">
           <button type="button" id="signout-btn" class="button" style="background: transparent; color: #ff6b6b; border: 1px solid #ff6b6b; box-shadow: none;">Sign Out</button>
           <button type="button" id="signout-all-btn" class="button" style="background: transparent; color: #fbbf24; border: 1px solid #fbbf24; box-shadow: none;">Sign Out Everywhere</button>
@@ -508,25 +511,27 @@
       <div class="card" style="border-color: rgba(239, 68, 68, 0.35);">
         <h2 style="color: #ff6b6b;">Delete Account</h2>
         <p class="card-desc">Permanently deletes your account, notification preferences, saved sportsbooks, and any bug reports you've submitted. This cannot be undone.</p>
-        <div id="delete-message"></div>
+        <div id="delete-message" role="status"></div>
         <form id="delete-form">
           <div class="form-group">
             <label for="delete-password">Confirm Your Password</label>
-            <input type="password" id="delete-password" placeholder="••••••••" required>
+            <input type="password" id="delete-password" placeholder="••••••••" autocomplete="current-password" required>
           </div>
           <button type="submit" class="button" style="background: transparent; color: #ff6b6b; border: 1px solid #ff6b6b; box-shadow: none;">Permanently Delete My Account</button>
         </form>
       </div>
 
       <p style="text-align: center; margin-top: 8px;">
-        <a href="terms.html" style="color: #7070aa; font-size: 12px;">Terms of Service</a>
-        <span style="color: #40406a;"> · </span>
-        <a href="privacy.html" style="color: #7070aa; font-size: 12px;">Privacy Policy</a>
+        <a href="terms.html" style="color: #8f8fb8; font-size: 12px;">Terms of Service</a>
+        <span style="color: #8f8fb8;"> · </span>
+        <a href="privacy.html" style="color: #8f8fb8; font-size: 12px;">Privacy Policy</a>
+        <span style="color: #8f8fb8;"> · </span>
+        <a href="accessibility.html" style="color: #8f8fb8; font-size: 12px;">Accessibility</a>
       </p>
     </div>
-  </div>
+  </main>
 
-  <script src="states.js?v=1.471" defer></script>
-  <script src="account.js?v=1.471" defer></script>
+  <script src="states.js?v=1.472" defer></script>
+  <script src="account.js?v=1.472" defer></script>
 </body>
 </html>

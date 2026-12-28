@@ -13,7 +13,7 @@
      <meta> ignores — X-Frame-Options equivalent protection would need a
      real header, so clickjacking is not covered here. -->
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: https:; connect-src 'self' https://pixel-pick-odds.mgbouldering.workers.dev; object-src 'none'; base-uri 'self'; form-action 'self'">
-<script src="frame-guard.js?v=1.471"></script>
+<script src="frame-guard.js?v=1.472"></script>
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Perpetual Picks - Terms of Service</title>
   <link rel="icon" href="assets/logo-icon-64.png" type="image/png">
@@ -34,18 +34,19 @@
       background: linear-gradient(135deg, #d946ef 0%, #00d9ff 100%);
       -webkit-background-clip: text; -webkit-text-fill-color: transparent; background-clip: text;
     }
-    .updated { color: #7070aa; font-size: 12px; margin-bottom: 32px; }
+    .updated { color: #8f8fb8; font-size: 12px; margin-bottom: 32px; }
     h2 { font-size: 16px; color: #d946ef; margin: 28px 0 10px; }
     p, li { font-size: 14px; margin-bottom: 10px; }
     ul { padding-left: 22px; margin-bottom: 10px; }
     strong { color: #e0e0ff; }
     a { color: #d946ef; }
-    .footer-links { margin-top: 48px; text-align: center; font-size: 12px; color: #7070aa; }
-    .footer-links a { color: #7070aa; }
+    .footer-links { margin-top: 48px; text-align: center; font-size: 12px; color: #8f8fb8; }
+    .footer-links a { color: #8f8fb8; }
+    :focus-visible { outline: 2px solid #e9d5ff !important; outline-offset: 2px; }
   </style>
 </head>
 <body>
-  <div class="container">
+  <main class="container">
     <a href="app.html" class="back-link">&larr; Back to app</a>
     <h1>Terms of Service</h1>
     <p class="updated">Last updated: August 9, 2026</p>
@@ -145,8 +146,8 @@
     (or use the Report a Bug / Suggestion form in the app's About panel).</p>
 
     <div class="footer-links">
-      <a href="terms.html">Terms of Service</a> · <a href="privacy.html">Privacy Policy</a> · <a href="./">Perpetual Picks</a>
+      <a href="terms.html">Terms of Service</a> · <a href="privacy.html">Privacy Policy</a> · <a href="accessibility.html">Accessibility</a> · <a href="./">Perpetual Picks</a>
     </div>
-  </div>
+  </main>
 </body>
 </html>

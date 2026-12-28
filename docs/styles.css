@@ -29,6 +29,7 @@
   --text: #F3F1FA;
   --muted: #9C98B8;
   --accent: #7C3AED;             /* Violet — primary */
+  --accent-text: #A78BFA;        /* The violet for words: the primary is under 4.5:1 on this page as small text (2026-12-28) */
   --accent-dim: rgba(124, 58, 237, 0.16);
   /* Text/icon color for anything sitting on a SOLID --accent fill (buttons,
      active toggle pills). White, not near-black: the old palette's near-
@@ -475,7 +476,7 @@ body {
   /* Its size and its X are the shared X rule's, at the end of this file. */
   background: var(--accent-dim);
   border: 1px solid var(--accent);
-  color: var(--accent);
+  color: var(--accent-text);
   box-shadow: 0 0 0 3px rgba(124, 58, 237, 0.15), 0 0 16px 3px rgba(124, 58, 237, 0.4);
 }
 .overlay-close-btn:hover {
@@ -863,7 +864,7 @@ body {
 }
 
 .filter-count {
-  color: var(--accent);
+  color: var(--accent-text);
   font-weight: 700;
   /* Keeps the tab from jittering as the count changes width. */
   font-variant-numeric: tabular-nums;
@@ -941,7 +942,7 @@ body {
   text-transform: uppercase;
   color: var(--muted);
 }
-.filter-cost strong { color: var(--accent); font-weight: 700; }
+.filter-cost strong { color: var(--accent-text); font-weight: 700; }
 /* At the cap the spend is as high as it goes — say so rather than just blocking. */
 .filter-cost.is-max strong { color: var(--warn); }
 
@@ -956,7 +957,7 @@ body {
   text-transform: uppercase;
   cursor: pointer;
 }
-.link-btn:hover { color: var(--accent); text-decoration: underline; }
+.link-btn:hover { color: var(--accent-text); text-decoration: underline; }
 
 .filter-hint {
   margin: 10px 0 0;
@@ -979,7 +980,7 @@ body {
 
 .slider-value {
   font-weight: 700;
-  color: var(--accent);
+  color: var(--accent-text);
   font-variant-numeric: tabular-nums;
 }
 
@@ -1194,13 +1195,13 @@ input[type="range"]:focus-visible {
   text-transform: uppercase;
   color: var(--muted);
 }
-.chip strong { color: var(--accent); font-weight: 600; }
+.chip strong { color: var(--accent-text); font-weight: 600; }
 
 .price {
   font-family: var(--mono);
   font-size: 1.05rem;
   font-weight: 700;
-  color: var(--accent);
+  color: var(--accent-text);
   white-space: nowrap;
 }
 
@@ -1285,7 +1286,7 @@ input[type="range"]:focus-visible {
   font-size: 0.87rem;
   overflow-wrap: anywhere;
 }
-.meta .book { color: var(--accent); font-family: var(--mono); }
+.meta .book { color: var(--accent-text); font-family: var(--mono); }
 
 .leg-foot {
   display: flex;
@@ -1302,7 +1303,7 @@ input[type="range"]:focus-visible {
   border-radius: 50%;
   border: 1px solid var(--line);
   background: var(--surface-2);
-  color: var(--accent);
+  color: var(--accent-text);
   font-family: var(--mono);
   font-size: 0.9rem;
   font-weight: 700;
@@ -1354,7 +1355,7 @@ input[type="range"]:focus-visible {
   font-size: 0.63rem;
   letter-spacing: 0.14em;
   text-transform: uppercase;
-  color: var(--accent);
+  color: var(--accent-text);
 }
 .why ul { margin: 0; padding-left: 16px; }
 .why li { font-size: 0.84rem; color: #cbd5df; margin-bottom: 6px; }
@@ -1572,7 +1573,7 @@ input[type="range"]:focus-visible {
   font-weight: 700;
   letter-spacing: 0.1em;
   text-transform: uppercase;
-  color: var(--accent);
+  color: var(--accent-text);
   margin-bottom: 6px;
 }
 
@@ -1585,7 +1586,7 @@ input[type="range"]:focus-visible {
 
 .main-play-price {
   font-family: var(--mono);
-  color: var(--accent);
+  color: var(--accent-text);
   font-weight: 700;
 }
 
@@ -1636,7 +1637,7 @@ input[type="range"]:focus-visible {
 .book-btn .book-best {
   font-size: 0.55rem;
   letter-spacing: 0.1em;
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 /* Book isn't pricing this exact line — visible, but not actionable. */
@@ -1802,7 +1803,7 @@ input[type="range"]:focus-visible {
   border: 1px solid var(--line);
   font-size: 0.75rem;
   line-height: 1.5;
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .clv-summary.is-negative { color: #f87171; }
@@ -1835,7 +1836,7 @@ input[type="range"]:focus-visible {
   font-size: 0.68rem;
   color: var(--muted);
 }
-.history-item .h-price { color: var(--accent); }
+.history-item .h-price { color: var(--accent-text); }
 
 /* Where the line sits now versus where it sat when the pick was made. */
 .h-now {
@@ -1844,7 +1845,7 @@ input[type="range"]:focus-visible {
   margin-top: 3px;
   color: var(--muted);
 }
-.h-now .h-moved-up { color: var(--accent); }
+.h-now .h-moved-up { color: var(--accent-text); }
 .h-now .h-moved-down { color: #f87171; }
 .h-now .h-gone { color: var(--warn); }
 
@@ -1862,7 +1863,7 @@ input[type="range"]:focus-visible {
   text-transform: uppercase;
   color: var(--muted);
 }
-.history-foot .h-reopen { color: var(--accent); }
+.history-foot .h-reopen { color: var(--accent-text); }
 
 .history-books {
   display: flex;
@@ -1883,7 +1884,7 @@ input[type="range"]:focus-visible {
   padding: 4px 7px;
   white-space: nowrap;
 }
-.h-book:hover { color: var(--accent); }
+.h-book:hover { color: var(--accent-text); }
 .h-book.is-off { opacity: 0.32; color: var(--muted); border-left-color: var(--line); }
 
 .clear-btn {
@@ -2056,7 +2057,7 @@ input[type="range"]:focus-visible {
   content: '+';
   display: inline-block;
   width: 1em;
-  color: var(--accent);
+  color: var(--accent-text);
   font-weight: 700;
 }
 .guide-body details[open] summary::before { content: '−'; }
@@ -2369,7 +2370,7 @@ input[type="range"]:focus-visible {
   letter-spacing: 0.06em;
 }
 .stats-table tr:last-child td { border-bottom: none; }
-.stats-table tr.is-best td { color: var(--accent); }
+.stats-table tr.is-best td { color: var(--accent-text); }
 .stats-table td a {
   color: inherit;
   text-decoration: underline;
@@ -2421,7 +2422,7 @@ input[type="range"]:focus-visible {
   font-size: 0.7rem;
   font-weight: 700;
 }
-.form-badge.is-win { background: var(--accent-dim); color: var(--accent); }
+.form-badge.is-win { background: var(--accent-dim); color: var(--accent-text); }
 .form-badge.is-loss { background: rgba(248, 113, 113, 0.15); color: #f87171; }
 
 .stats-empty {
@@ -2606,7 +2607,7 @@ input[type="range"]:focus-visible {
   font-size: 0.62rem;
   font-weight: 700;
 }
-.mma-form-circle.is-win { background: var(--accent-dim); color: var(--accent); border: 1px solid var(--accent); }
+.mma-form-circle.is-win { background: var(--accent-dim); color: var(--accent-text); border: 1px solid var(--accent); }
 .mma-form-circle.is-loss { background: rgba(248, 113, 113, 0.15); color: #f87171; border: 1px solid rgba(248, 113, 113, 0.4); }
 .mma-form-circle.is-draw { background: rgba(251, 191, 36, 0.15); color: var(--warn); border: 1px solid rgba(251, 191, 36, 0.4); }
 
@@ -3135,7 +3136,7 @@ button, [role="tab"], .league-chip, .parlay-btn, .trend-price { touch-action: ma
   font-family: var(--mono);
   font-size: 0.9rem;
   font-weight: 700;
-  color: var(--accent);
+  color: var(--accent-text);
   letter-spacing: 0.08em;
   text-transform: uppercase;
   margin: 0 0 12px 0;
@@ -3154,7 +3155,7 @@ button, [role="tab"], .league-chip, .parlay-btn, .trend-price { touch-action: ma
   font-size: 0.72rem;
   line-height: 1.5;
 }
-.slate-event-stamp a { color: var(--accent); }
+.slate-event-stamp a { color: var(--accent-text); }
 .slate-event-stamp time { font-family: var(--mono); color: var(--text); }
 
 /* Glassmorphism surface + glowing gradient border (violet/magenta/laser),
@@ -3289,7 +3290,7 @@ button, [role="tab"], .league-chip, .parlay-btn, .trend-price { touch-action: ma
   font-family: var(--sans);
   font-size: 0.8rem;
   font-weight: 500;
-  color: var(--accent);
+  color: var(--accent-text);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -3413,7 +3414,7 @@ button, [role="tab"], .league-chip, .parlay-btn, .trend-price { touch-action: ma
   box-shadow: inset 0 -2px 0 var(--danger);
 }
 
-.box-row.is-winner .box-team { color: var(--accent); }
+.box-row.is-winner .box-team { color: var(--accent-text); }
 
 /* The loser's whole line fades — box grid row and the card's team row
    alike (see app.js's boxScoreGridHtml/slateTeamRow) — so a finished
@@ -3639,7 +3640,7 @@ button, [role="tab"], .league-chip, .parlay-btn, .trend-price { touch-action: ma
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.5px;
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .stats-grid {
@@ -3710,7 +3711,7 @@ button, [role="tab"], .league-chip, .parlay-btn, .trend-price { touch-action: ma
 
 .stat-rank.good {
   background: rgba(124, 58, 237, 0.2);
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .stat-rank.bad {
@@ -3752,7 +3753,7 @@ button, [role="tab"], .league-chip, .parlay-btn, .trend-price { touch-action: ma
 }
 
 .stats-tab.is-active {
-  color: var(--accent);
+  color: var(--accent-text);
   border-bottom-color: var(--accent);
 }
 
@@ -3976,7 +3977,7 @@ button, [role="tab"], .league-chip, .parlay-btn, .trend-price { touch-action: ma
 }
 
 .schedule-result.win {
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .schedule-result.loss {
@@ -3989,7 +3990,7 @@ button, [role="tab"], .league-chip, .parlay-btn, .trend-price { touch-action: ma
   color: var(--muted);
   font-size: 0.7rem;
 }
-.schedule-ats.win, .schedule-ou.win { color: var(--accent); }
+.schedule-ats.win, .schedule-ou.win { color: var(--accent-text); }
 .schedule-ats.loss, .schedule-ou.loss { color: #ef4444; }
 
 .pitcher-card .team-header {
@@ -4010,7 +4011,7 @@ button, [role="tab"], .league-chip, .parlay-btn, .trend-price { touch-action: ma
   padding: 6px 0;
   background: none;
   border: none;
-  color: var(--accent);
+  color: var(--accent-text);
   font-size: 0.75rem;
   font-weight: 600;
   cursor: pointer;
@@ -4178,7 +4179,7 @@ button, [role="tab"], .league-chip, .parlay-btn, .trend-price { touch-action: ma
 .metric-value {
   font-size: 18px;
   font-weight: 700;
-  color: var(--accent);
+  color: var(--accent-text);
   font-family: var(--mono);
 }
 
@@ -4238,7 +4239,7 @@ button, [role="tab"], .league-chip, .parlay-btn, .trend-price { touch-action: ma
 }
 
 .learning-table-row .stat.roi {
-  color: var(--accent);
+  color: var(--accent-text);
   font-weight: 600;
 }
 
@@ -4341,7 +4342,7 @@ button, [role="tab"], .league-chip, .parlay-btn, .trend-price { touch-action: ma
   border-radius: 999px;
   background: rgba(124, 58, 237, 0.15);
   border: 1px solid rgba(124, 58, 237, 0.4);
-  color: var(--accent);
+  color: var(--accent-text);
   font-family: var(--mono);
   font-size: 0.62rem;
   font-weight: 700;
@@ -4485,7 +4486,7 @@ button, [role="tab"], .league-chip, .parlay-btn, .trend-price { touch-action: ma
 }
 .notice-more {
   flex: none;
-  color: var(--accent);
+  color: var(--accent-text);
   font-size: 0.7rem;
   font-weight: 600;
 }
@@ -4494,7 +4495,7 @@ button, [role="tab"], .league-chip, .parlay-btn, .trend-price { touch-action: ma
   display: inline-block;
   transition: transform 160ms ease;
 }
-.notice[open] .notice-more::after { content: ' ▾'; }
+.notice details[open] .notice-more::after { content: ' ▾'; }
 
 .notice-body {
   padding: 0 16px 13px 14px;
@@ -4561,7 +4562,7 @@ button, [role="tab"], .league-chip, .parlay-btn, .trend-price { touch-action: ma
 }
 .explainer-more {
   flex: none;
-  color: var(--accent);
+  color: var(--accent-text);
   font-size: 0.7rem;
   font-weight: 600;
   white-space: nowrap;
@@ -5035,7 +5036,7 @@ button, [role="tab"], .league-chip, .parlay-btn, .trend-price { touch-action: ma
    doesn't deliver. */
 .calendar-cell.is-positive { background: var(--accent-dim); border-color: var(--accent); }
 .calendar-cell.is-positive .calendar-value,
-.calendar-cell.is-positive .calendar-daynum { color: var(--accent); }
+.calendar-cell.is-positive .calendar-daynum { color: var(--accent-text); }
 .calendar-cell.is-negative { background: rgba(239, 68, 68, 0.14); border-color: var(--danger); }
 .calendar-cell.is-negative .calendar-value,
 .calendar-cell.is-negative .calendar-daynum { color: var(--danger); }
@@ -5201,9 +5202,9 @@ button, [role="tab"], .league-chip, .parlay-btn, .trend-price { touch-action: ma
   border-radius: 8px; background: color-mix(in srgb, var(--accent) 7%, transparent);
   font-size: 0.8rem;
 }
-.slate-straight-label { color: var(--accent); font-weight: 800; letter-spacing: 0.04em; }
+.slate-straight-label { color: var(--accent-text); font-weight: 800; letter-spacing: 0.04em; }
 .slate-straight-selection { font-weight: 700; }
-.slate-straight-odds { font-family: var(--mono); font-weight: 800; color: var(--accent); }
+.slate-straight-odds { font-family: var(--mono); font-weight: 800; color: var(--accent-text); }
 .slate-straight-note { color: var(--muted); font-size: 0.72rem; }
 
 /* Prop Play of the Day — safe-line prop straight/parlay with its stats case. */
@@ -5212,7 +5213,7 @@ button, [role="tab"], .league-chip, .parlay-btn, .trend-price { touch-action: ma
   background: var(--surface); padding: 14px 16px;
 }
 .prop-play-header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 10px; margin-bottom: 8px; }
-.prop-play-title { font-weight: 800; letter-spacing: 0.03em; color: var(--accent); text-transform: uppercase; font-size: 0.8rem; }
+.prop-play-title { font-weight: 800; letter-spacing: 0.03em; color: var(--accent-text); text-transform: uppercase; font-size: 0.8rem; }
 .prop-play-kind { color: var(--muted); font-size: 0.8rem; font-weight: 700; }
 .prop-play-status { font-weight: 800; font-size: 0.78rem; padding: 1px 8px; border-radius: 999px; }
 .prop-play-status.is-won { color: var(--success); background: rgba(16, 185, 129, 0.14); }
@@ -5220,7 +5221,7 @@ button, [role="tab"], .league-chip, .parlay-btn, .trend-price { touch-action: ma
 .prop-play-status.is-void { color: var(--muted); background: rgba(148, 163, 184, 0.14); }
 .prop-play-leg { padding: 8px 0; border-top: 1px dashed var(--border); }
 .prop-play-leg-line { display: flex; flex-wrap: wrap; gap: 8px; align-items: baseline; }
-.prop-play-price { font-family: var(--mono); font-weight: 800; color: var(--accent); }
+.prop-play-price { font-family: var(--mono); font-weight: 800; color: var(--accent-text); }
 .prop-play-leg-sub { color: var(--muted); font-size: 0.76rem; }
 .prop-play-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
 .prop-play-chip {
@@ -5413,7 +5414,7 @@ button, [role="tab"], .league-chip, .parlay-btn, .trend-price { touch-action: ma
   font-weight: 800;
   letter-spacing: 0.05em;
   text-transform: uppercase;
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .ladder-play-pick {
@@ -5953,7 +5954,7 @@ button, [role="tab"], .league-chip, .parlay-btn, .trend-price { touch-action: ma
   background: var(--accent-dim);
   outline: none;
 }
-.tail-fade-drop-icon { font-size: 1.5rem; color: var(--accent); }
+.tail-fade-drop-icon { font-size: 1.5rem; color: var(--accent-text); }
 .tail-fade-drop-title { margin: 4px 0 0; font-weight: 700; font-size: 0.88rem; }
 .tail-fade-drop-sub { margin: 0; color: var(--muted); font-size: 0.74rem; }
 .tail-fade-drop kbd {
@@ -6471,7 +6472,7 @@ button, [role="tab"], .league-chip, .parlay-btn, .trend-price { touch-action: ma
 .hit-chip.is-warm { color: #eab308; background: rgba(234, 179, 8, 0.1); border-color: rgba(234, 179, 8, 0.4); }
 .hit-chip.is-cold { color: var(--danger, #f87171); background: rgba(248, 113, 113, 0.1); border-color: rgba(248, 113, 113, 0.4); }
 .hit-chip.is-avg { color: var(--text); }
-.hit-chip.is-final { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
+.hit-chip.is-final { color: var(--accent-text); border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
 
 /* ---------------------------------------------------------------- */
 /* Trends                                                            */
@@ -6590,7 +6591,7 @@ body:has(.history:not([hidden])) .trends-dock, body:has(.stats-panel:not([hidden
 .books-chip { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface); color: var(--text); font: inherit; font-weight: 700; cursor: pointer; text-align: left; }
 .books-chip .book-badge { width: 22px; height: 22px; flex: 0 0 auto; }
 .books-chip.is-active { border-color: var(--accent); background: var(--accent-dim); }
-.books-chip .league-chip-on { margin-left: auto; color: var(--accent); }
+.books-chip .league-chip-on { margin-left: auto; color: var(--accent-text); }
 .books-onboard-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .books-onboard-actions .parlay-build { padding: 10px 18px; }
 .trends-sheet {
@@ -6813,7 +6814,7 @@ body:has(.history:not([hidden])) .trends-dock, body:has(.stats-panel:not([hidden
 .pick-filters { margin-bottom: 10px; }
 .pick-bet-card { cursor: default; padding: 0; overflow: hidden; }
 .pick-bet-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; padding: 12px 16px; background: var(--surface-2); border-bottom: 1px solid var(--line); font-size: 0.86rem; }
-.pick-bet-type { font-weight: 800; letter-spacing: 0.06em; text-transform: uppercase; font-size: 0.74rem; color: var(--accent, #c084fc); }
+.pick-bet-type { font-weight: 800; letter-spacing: 0.06em; text-transform: uppercase; font-size: 0.74rem; color: var(--accent-text); }
 .pick-tier { border-left: 3px solid var(--warn, #f5c542); padding-left: 10px; }
 .pick-bet-book { display: inline-flex; align-items: center; gap: 6px; font-weight: 700; }
 .pick-bet-price { font-family: var(--mono); font-weight: 800; font-size: 1rem; }
@@ -7135,7 +7136,7 @@ span.pick-book { cursor: default; }
 .ufc-sharp-plays .row-sub { margin-top: 6px; }
 .ufc-sharp-grade { font-size: 0.68rem; font-weight: 800; letter-spacing: 0.06em; text-transform: uppercase; padding: 2px 7px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
 .ufc-sharp-grade.is-strong { color: var(--success); border-color: var(--success); }
-.ufc-sharp-grade.is-solid { color: var(--accent, #9d4edd); border-color: var(--accent, #9d4edd); }
+.ufc-sharp-grade.is-solid { color: var(--accent-text); border-color: var(--accent, #9d4edd); }
 .ufc-sharp-price { margin-left: auto; font-weight: 700; white-space: nowrap; color: var(--success); text-decoration: none; }
 .ufc-sharp-price.is-none { font-weight: 400; font-size: 0.78rem; color: var(--muted); }
 .ufc-sharp-alt { margin-top: 8px !important; }
@@ -7451,9 +7452,10 @@ span.pick-book { cursor: default; }
 .live-swing-line span { color: var(--muted); font-size: 0.86rem; }
 .live-swing-card .row-sub { margin: 0; line-height: 1.45; }
 .live-swing-books { padding: 10px 0 0; }
-.live-swing-books a.pick-book, .live-swing-books a.pick-book * { text-decoration: none; }
-.live-swing-books a.pick-book { color: var(--text); }
-.live-swing-books a.pick-book.is-main, .live-swing-books a.pick-book.is-main small { color: #06120a; }
+/* Named through the tab: its own rule gives every link a muted colour and an underline (#liveView a), which on the green chip could not be read. */
+#liveView .live-swing-books a.pick-book, #liveView .live-swing-books a.pick-book * { text-decoration: none; }
+#liveView .live-swing-books a.pick-book { color: var(--text); }
+#liveView .live-swing-books a.pick-book.is-main, #liveView .live-swing-books a.pick-book.is-main * { color: #06120a; }
 .live-units { padding: 1px 8px; border-radius: 999px; border: 1px solid color-mix(in srgb, var(--success) 60%, var(--line)); color: var(--success); font-weight: 800; white-space: nowrap; }
 .live-cross-why { margin: 0; padding: 2px 12px 8px; font-size: 0.8rem; line-height: 1.45; }
 .live-play-caret { margin-left: auto; width: 0; height: 0; border-left: 6px solid transparent; border-right: 6px solid transparent; border-top: 7px solid var(--muted); transform: rotate(180deg); transition: transform 120ms ease; }
@@ -7536,7 +7538,7 @@ a.live-book:hover { border-color: color-mix(in srgb, var(--accent) 60%, var(--li
 .live-edge { margin-left: 6px; font-weight: 800; color: var(--success); }
 .live-read .live-watch-head strong { font-size: 1rem; }
 .live-mine { margin-left: 6px; font-size: 0.68rem; font-weight: 800; letter-spacing: 0.04em; text-transform: uppercase; color: var(--success); }
-.link-button { background: none; border: 0; padding: 0; color: var(--accent, #c084fc); font: inherit; font-weight: 700; cursor: pointer; text-decoration: underline; }
+.link-button { background: none; border: 0; padding: 0; color: var(--accent-text); font: inherit; font-weight: 700; cursor: pointer; text-decoration: underline; }
 .live-books-wrap { margin-top: 8px; }
 
 /* A calmer Live tab: one accent for the frame (the site's violet hairline), green only where a number has
@@ -7551,7 +7553,7 @@ a.live-book:hover { border-color: color-mix(in srgb, var(--accent) 60%, var(--li
 .live-play.is-best { border-color: rgba(124, 58, 237, 0.5); }
 .live-play .pick-bet-head { background: rgba(255, 255, 255, 0.035); }
 .live-play .pick-bet-type { color: var(--muted); }
-.live-play.is-best .pick-bet-type { color: var(--accent); }
+.live-play.is-best .pick-bet-type { color: var(--accent-text); }
 .live-shared, .live-mine, .live-read.is-fresh, .live-tag.is-rough, .live-play .pick-result.is-win { color: var(--muted); background: var(--surface-2); border: 1px solid var(--line); font-weight: 700; }
 .live-mine { padding: 1px 6px; border-radius: 999px; }
 .live-read.is-fresh { border-style: solid; }
@@ -8263,7 +8265,7 @@ a.tennis-book:hover { background: rgba(255, 255, 255, 0.06); }
 .pb-form input { flex: 1 1 auto; min-width: 0; padding: 9px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); color: var(--text); font: inherit; font-size: 0.86rem; }
 .pb-form .pb-btn { flex: 0 0 auto; }
 .pb-block .row-sub { margin: 0; }
-.pb-note a { color: var(--accent); }
+.pb-note a { color: var(--accent-text); }
 .pb-status { color: var(--success); font-weight: 600; }
 .pb-text { width: 100%; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); color: var(--text); font: inherit; font-size: 0.82rem; resize: vertical; }
 /* Role tag on a parlay leg (worker/src/espn-bundle.js's roles): started, or came off the bench in, his team's last game */
@@ -8282,7 +8284,7 @@ a.tennis-book:hover { background: rgba(255, 255, 255, 0.06); }
 .parlay-presets-row { display: grid; gap: 6px; }
 .parlay-preset { display: flex; align-items: stretch; gap: 6px; }
 .parlay-preset-load { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 10px; padding: 9px 12px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface); color: var(--text); font: inherit; font-size: 0.86rem; font-weight: 600; text-align: left; cursor: pointer; }
-.parlay-preset-load b { flex: none; display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 999px; background: var(--accent-dim); color: var(--accent); font-size: 0.76rem; }
+.parlay-preset-load b { flex: none; display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 999px; background: var(--accent-dim); color: var(--accent-text); font-size: 0.76rem; }
 .parlay-preset-load span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .parlay-preset-load:disabled { cursor: default; color: var(--muted); border-style: dashed; background: transparent; }
 .parlay-preset.is-active .parlay-preset-load { border-color: var(--success); background: rgba(94, 224, 122, 0.1); }
@@ -8338,7 +8340,7 @@ a.tennis-book:hover { background: rgba(255, 255, 255, 0.06); }
 .res-stat.is-down dd, .res-side-net.is-down, .res-period .is-down { color: var(--danger, #ff5c7a); }
 .res-body { margin-top: 14px; display: grid; gap: 10px; min-width: 0; }
 .res-graph-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
-.res-graph-head h4, .res-period h4 { margin: 0; font-size: 0.82rem; font-weight: 800; }
+.res-graph-head h3, .res-period h3 { margin: 0; font-size: 0.82rem; font-weight: 800; }
 .res-buckets { display: inline-flex; padding: 3px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface-2); }
 .res-bucket { border: 0; background: none; color: var(--muted); font: inherit; font-size: 0.78rem; font-weight: 700; padding: 6px 12px; border-radius: 999px; cursor: pointer; min-height: 32px; }
 .res-bucket.is-active { background: var(--accent); color: var(--on-accent, #fff); }
@@ -8357,7 +8359,7 @@ a.tennis-book:hover { background: rgba(255, 255, 255, 0.06); }
 .res-tip-when, .res-tip-more { color: var(--muted); }
 .res-chart-note { margin: 0; color: var(--muted); font-size: 0.72rem; }
 .res-period { display: grid; gap: 6px; padding-top: 10px; border-top: 1px solid var(--line); }
-.res-period h4 small { color: var(--muted); font-weight: 600; margin-left: 4px; font-variant-numeric: tabular-nums; }
+.res-period h3 small { color: var(--muted); font-weight: 600; margin-left: 4px; font-variant-numeric: tabular-nums; }
 /* A result: its name with how it ended beside it (the pill keeps its own width, the name wraps), and one short line under both. Nothing in it is wider than the card. */
 .res-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 3px 10px; padding: 8px 10px; border-radius: 10px; background: var(--surface-2); min-width: 0; }
 .res-row-title { font-size: 0.88rem; overflow-wrap: anywhere; min-width: 0; }
@@ -8394,7 +8396,7 @@ a.tennis-book:hover { background: rgba(255, 255, 255, 0.06); }
 .live-call-floor { color: var(--muted); font-size: 0.68rem; white-space: nowrap; }
 .live-call-sub { grid-column: 1 / -1; color: var(--muted); font-size: 0.76rem; line-height: 1.4; }
 .live-tennis-more { display: grid; gap: 6px; margin-top: 8px; }
-.live-results-link { border: 0; background: none; padding: 0; color: var(--accent); font: inherit; font-weight: 700; cursor: pointer; min-height: 24px; }
+.live-results-link { border: 0; background: none; padding: 0; color: var(--accent-text); font: inherit; font-weight: 700; cursor: pointer; min-height: 24px; }
 .pick-board-units.is-lean { color: #b79cff; }
 
 /* "Too good to be true?" on a Trends line's sheet (docs/app.js lineCheckBlock). */
@@ -8505,3 +8507,49 @@ a.tennis-book:hover { background: rgba(255, 255, 255, 0.06); }
 /* The large X carries a longer stroke. */
 .overlay-close-btn:not(.update-banner *)::before, .overlay-close-btn:not(.update-banner *)::after,
 .sheet-x::before, .sheet-x::after, .sheet-close-x::before, .sheet-close-x::after { width: 17px; height: 2.25px; }
+
+/* ================================================================ */
+/* Accessibility (2026-12-28): the WCAG 2.1 AA pass                  */
+/* ================================================================ */
+/* The way past the header and the tabs for a keyboard: off the page until it takes focus. */
+.skip-link { position: absolute; left: 12px; top: -80px; z-index: 10000; padding: 10px 14px; border-radius: 10px; background: #fff; color: #05050a; font-weight: 800; text-decoration: none; }
+.skip-link:focus { top: 12px; }
+#main:focus { outline: none; }
+/* One focus ring everywhere, light enough to see on the dark page (the violet accent alone is under 3:1 against it). */
+:focus-visible { outline: 2px solid #e9d5ff !important; outline-offset: 2px; }
+/* A card's own button: the card's text, set as a button so a keyboard and a screen reader can open the card. */
+.card-open { display: block; width: 100%; min-height: 24px; padding: 0; margin: 0; border: 0; background: none; color: inherit; font: inherit; letter-spacing: inherit; text-align: left; cursor: pointer; border-radius: 6px; -webkit-appearance: none; appearance: none; }
+.card-open .trend-player, .card-open .trend-line { display: block; }
+.card-open.pick-board-main { display: grid; width: auto; }
+.card-open.ufc-open { display: inline-block; width: auto; margin-left: auto; color: var(--muted); font-weight: 700; }
+.ufc-bout-head .ufc-result + .ufc-open { margin-left: 0; }
+.card-open.ufc-dog { display: flex; }
+/* The notice: its dismiss button sits beside the summary, at the row's right end. */
+.notice > .notice-close { position: absolute; top: 4px; right: 10px; margin: 0; }
+.notice .notice-summary { padding-right: 52px; }
+.notice-more { color: #c4b5fd; }
+/* A link with no style of its own: the browser's blue (and its purple once visited) cannot be read on this page. */
+:where(a:not([class])) { color: #c4b5fd; }
+/* Text that was too faint for its surface. */
+.parlay-star { color: rgba(255, 255, 255, 0.45); }
+.rate-chip small, .parlay-chips-wrap .rate-chip small, .parlay-chips-wrap.is-fights .rate-chip small, .ufc-events .rate-chip small { opacity: 0.95; }
+.pick-result.is-loss { color: #ff8f8f; }
+.league-chip.is-off-season { opacity: 0.8; border-style: dashed; }
+/* The page's foot: the legal links and the accessibility statement. */
+.site-foot { max-width: var(--shell); margin: 0 auto; padding: 8px 20px 40px; text-align: center; color: var(--muted); font-size: 0.78rem; line-height: 1.6; }
+.site-foot p { margin: 0 0 4px; }
+.site-foot a { color: #c4b5fd; display: inline-block; padding: 4px 2px; }
+/* Motion off for anyone whose device asks for less of it: every animation and transition, not only the ones named above. */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
+}
+/* A dialog takes focus as a whole when it opens, so a screen reader names it: no ring round the whole sheet. */
+[role="dialog"]:focus-visible { outline: none !important; }
+/* The Trends toolbar on a very narrow screen (320px, or a phone zoomed to 200%): its row of chips scrolls in its own box, and no longer pushes the page wider than the screen. */
+.trends-top { grid-template-columns: minmax(0, 1fr); }
+/* The sheet's two plain sliders: a touch target as tall as the thumb (the bar itself is drawn on the track, 4px as before). */
+#trendsLastN, #trendsH2hMin { height: 28px; background: transparent; }
+#trendsLastN::-webkit-slider-runnable-track, #trendsH2hMin::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: var(--line); }
+#trendsLastN::-moz-range-track, #trendsH2hMin::-moz-range-track { height: 4px; border-radius: 2px; background: var(--line); }
+#trendsLastN::-webkit-slider-thumb, #trendsH2hMin::-webkit-slider-thumb { margin-top: -12px; }
+.notice .notice-summary { min-height: calc(var(--x-size-sm, 32px) + 8px); box-sizing: border-box; }
