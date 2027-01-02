@@ -6885,6 +6885,10 @@ a.trend-price:hover { background: rgba(255, 255, 255, 0.06); }
 .players-card .trend-player { margin: 0; }
 .players-clear { --x: var(--x-size-sm); margin-left: auto; border: 1px solid var(--line); background: transparent; color: var(--muted); cursor: pointer; }
 .players-form { display: grid; grid-template-columns: 1fr 1fr 1fr auto; gap: 10px; align-items: end; margin-bottom: 10px; }
+/* A yes-or-no stat (a double double): no amount to set, so two fields and the button. */
+@media (min-width: 621px) { .players-form.is-yesno { grid-template-columns: 1fr 1fr auto; } }
+.players-form label[hidden] { display: none; }
+.log-row .log-detail { color: var(--muted); font-family: var(--sans); font-size: 0.78rem; margin-right: 4px; }
 .players-form label { display: grid; gap: 6px; font-size: 0.78rem; font-weight: 700; color: var(--muted); letter-spacing: 0.04em; text-transform: uppercase; }
 .players-form select, .players-form input { width: 100%; min-height: 44px; padding: 0 12px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface-2); color: var(--text); font: inherit; font-size: 1rem; }
 .players-submit { min-height: 44px; padding: 0 22px; border-radius: 12px; border: 0; background: var(--success); color: #06120a; font: inherit; font-weight: 800; cursor: pointer; }

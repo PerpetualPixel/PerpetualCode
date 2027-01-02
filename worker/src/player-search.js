@@ -5,7 +5,7 @@
  * ESPN bundle (worker/src/espn-bundle.js): the league's player index for
  * the type-ahead, the player's team record for the log. No odds credits.
  */
-import { NBA_TREND_MARKETS, basketballStatRows } from './basketball-props.js';
+import { NBA_TREND_MARKETS, NBA_MILESTONES, basketballStatRows, basketballMilestoneRows } from './basketball-props.js';
 import { NFL_TREND_MARKETS, nflStatRows } from './football-props.js';
 import { NHL_PROP_MARKETS, NHL_ALT_MARKETS, nhlStatIndex } from './hockey-props.js';
 import { SOCCER_TREND_MARKETS, soccerStatIndex, isSoccerKey } from './soccer-props.js';
@@ -22,6 +22,8 @@ export function playerStats(sportKey) {
     if (m.noLog || seen.has(m.stat)) continue;
     seen.set(m.stat, { key: m.stat, label: m.marketLabel.replace(/\s*\(alt\)$/i, ''), short: m.label });
   }
+  // The NBA's yes-or-no stats, read from the log alone: a double double, a triple double.
+  if (sportKey === 'basketball_nba') for (const [key, m] of Object.entries(NBA_MILESTONES)) seen.set(key, { key, label: m.label, short: m.short, yesNo: true });
   return [...seen.values()];
 }
 
@@ -41,7 +43,10 @@ export async function getPlayerIndex(env, sportKey) {
 export async function getPlayerLog(env, sportKey, team, athleteId, stat) {
   const player = await bundlePlayer(env, sportKey, team, athleteId);
   if (!player?.log) return null;
-  const rows = sportKey === 'basketball_nba'
+  const yesNo = sportKey === 'basketball_nba' && Boolean(NBA_MILESTONES[stat]);
+  const rows = yesNo
+    ? basketballMilestoneRows(player.log, stat, { allSeasons: true })
+    : sportKey === 'basketball_nba'
     ? basketballStatRows(player.log, stat, { allSeasons: true })
     : sportKey === 'icehockey_nhl'
       ? seasonColumnRows(player.log, nhlStatIndex(player.log, stat), { allSeasons: true })
@@ -51,6 +56,7 @@ export async function getPlayerLog(env, sportKey, team, athleteId, stat) {
   return {
     player: { id: player.id, name: player.name, team: String(team).toUpperCase(), position: player.position ?? null, injuries: player.injuries ?? [], sportKey },
     stat,
-    rows: rows.map((r) => ({ value: r.value, date: r.date, season: r.season, seasonType: r.seasonType ?? null, opponent: r.opponent ?? null, atVs: r.atVs ?? null, result: r.result ?? null, score: r.score ?? null })),
+    ...(yesNo ? { yesNo: true } : {}),
+    rows: rows.map((r) => ({ value: r.value, date: r.date, season: r.season, seasonType: r.seasonType ?? null, opponent: r.opponent ?? null, atVs: r.atVs ?? null, result: r.result ?? null, score: r.score ?? null, ...(r.detail ? { detail: r.detail } : {}) })),
   };
 }

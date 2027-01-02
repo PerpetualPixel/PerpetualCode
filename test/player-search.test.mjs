@@ -42,6 +42,33 @@ test('the index is the runner\'s, and a player\'s log at a stat carries every se
   assert.equal(await getPlayerLog(env, 'basketball_nba', 'POR', '1', 'points'), null);
 });
 
+test('the NBA can be searched on a double double and a triple double, yes or no from the game log', async () => {
+  const nba = playerStats('basketball_nba');
+  assert.deepEqual(nba.slice(-2), [{ key: 'dd', label: 'Double Double', short: 'double double', yesNo: true }, { key: 'td', label: 'Triple Double', short: 'triple double', yesNo: true }]);
+  assert.ok(!playerStats('icehockey_nhl').some((s) => s.yesNo), 'the NBA alone');
+  // Four games: 28-12-4 (a double double), 21-11-10 (a triple double), 9-14-3 with 10 blocks (a double double on blocks), 30-8-9 (neither).
+  const full = {
+    names: ['points', 'totalRebounds', 'assists', 'steals', 'blocks'], labels: ['PTS', 'REB', 'AST', 'STL', 'BLK'],
+    seasonTypes: [{ displayName: '2026-27 Regular Season', categories: [{ events: [
+      { eventId: 'g1', stats: ['28', '12', '4', '1', '2'] }, { eventId: 'g2', stats: ['21', '11', '10', '0', '1'] },
+      { eventId: 'g3', stats: ['9', '14', '3', '2', '10'] }, { eventId: 'g4', stats: ['30', '8', '9', '3', '0'] },
+    ] }] }],
+    events: Object.fromEntries(['g1', 'g2', 'g3', 'g4'].map((id, i) => [id, { gameDate: `2026-12-${20 - i}T00:00Z`, opponent: { abbreviation: 'LAL' }, atVs: 'vs', gameResult: 'W', score: '110-100' }])),
+  };
+  const kv = new Map([[bundleKey('basketball_nba', 'DAL'), JSON.stringify({ sportKey: 'basketball_nba', team: 'DAL', builtAt: 1, players: [{ id: '6583', name: 'Anthony Davis', position: 'F', log: full }] })]]);
+  const e = { POTD_KV: { async get(k) { return kv.get(k) ?? null; } } };
+  const dd = await getPlayerLog(e, 'basketball_nba', 'DAL', '6583', 'dd');
+  assert.equal(dd.yesNo, true);
+  assert.deepEqual(dd.rows.map((r) => [r.value, r.detail]), [[1, '28 PTS · 12 REB · 4 AST'], [1, '21 PTS · 11 REB · 10 AST'], [1, '9 PTS · 14 REB · 3 AST · 10 BLK'], [0, '30 PTS · 8 REB · 9 AST']]);
+  const td = await getPlayerLog(e, 'basketball_nba', 'DAL', '6583', 'td');
+  assert.deepEqual(td.rows.map((r) => r.value), [0, 1, 0, 0], 'three categories in double figures');
+  // A stat with a number carries no yes-or-no mark and no line.
+  const pts = await getPlayerLog(e, 'basketball_nba', 'DAL', '6583', 'points');
+  assert.equal(pts.yesNo, undefined); assert.equal(pts.rows[0].detail, undefined);
+  // A log without assists has no double double to read: no rows, not a wrong answer.
+  assert.deepEqual((await getPlayerLog(env, 'basketball_nba', 'POR', '3995', 'dd')).rows, []);
+});
+
 test('the NFL week runs Tuesday to Monday and is numbered from the Tuesday after Labor Day', () => {
   assert.deepEqual(nflWeekDates(Date.parse('2026-10-28T12:00:00Z')), ['2026-10-28', '2026-10-29', '2026-10-30', '2026-10-31', '2026-11-01', '2026-11-02']);
   assert.equal(nflWeekDates(Date.parse('2026-10-27T14:00:00Z')).length, 7, 'a Tuesday starts a fresh week');

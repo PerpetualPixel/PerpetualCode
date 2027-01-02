@@ -100,6 +100,17 @@ const GAMELOG_COMBO = {
 };
 
 /**
+ * A double double and a triple double (2027-01-02, Player search: "there's no double double stat to pick"): ten or more
+ * in two, or three, of a game's points, rebounds, assists, steals and blocks. A yes-or-no stat read from the game log,
+ * not a market the Trends tab prices.
+ */
+export const NBA_MILESTONES = {
+  dd: { need: 2, label: 'Double Double', short: 'double double' },
+  td: { need: 3, label: 'Triple Double', short: 'triple double' },
+};
+const MILESTONE_PARTS = [['points', 'PTS'], ['rebounds', 'REB'], ['assists', 'AST'], ['steals', 'STL'], ['blocks', 'BLK']];
+
+/**
  * The markets the Trends tab scans for the NBA (2026-10-27 direction:
  * "all props" — every line a book hangs on a player, main and alternate),
  * the stat each settles on, and how a card names it. Every stat here is
@@ -401,4 +412,25 @@ export function basketballStatRows(gamelog, statKey, { allSeasons = true } = {})
     ? (v) => Number(String(v ?? '').split('-')[0])
     : (v) => Number(String(v ?? '').replace(/,/g, ''));
   return seasonColumnRows(gamelog, basketballStatIndex(gamelog, statKey), { parse, allSeasons });
+}
+
+/**
+ * Per-game rows of a double double or a triple double, most recent first: value 1 when the game had one, 0 when it did
+ * not, and the game's line ("28 PTS · 12 REB · 4 AST") as `detail`. A game missing its points, rebounds or assists is
+ * left out; a log with no steals or blocks column is read on the three it has.
+ */
+export function basketballMilestoneRows(gamelog, statKey, { allSeasons = true } = {}) {
+  const need = NBA_MILESTONES[statKey]?.need;
+  if (!need) return [];
+  const parts = MILESTONE_PARTS.map(([key, tag]) => ({ tag, rows: new Map(basketballStatRows(gamelog, key, { allSeasons }).map((r) => [r.eventId, r])) }));
+  const [points, rebounds, assists] = parts;
+  const out = [];
+  for (const [id, base] of points.rows) {
+    if (!rebounds.rows.has(id) || !assists.rows.has(id)) continue;
+    const line = parts.map((p) => ({ tag: p.tag, value: p.rows.get(id)?.value })).filter((x) => Number.isFinite(x.value));
+    const tens = line.filter((x) => x.value >= 10).length;
+    // The three every line shows, and steals or blocks only when they are one of the tens.
+    out.push({ ...base, value: tens >= need ? 1 : 0, detail: line.filter((x, i) => i < 3 || x.value >= 10).map((x) => `${x.value} ${x.tag}`).join(' · ') });
+  }
+  return out.sort((x, y) => y.date - x.date);
 }
