@@ -10927,16 +10927,34 @@ function renderPlayers() {
   el.playersStat.innerHTML = stats.length ? stats.map((s) => `<option value="${esc(s.key)}" ${s.key === playersState.stat ? 'selected' : ''}>${esc(s.label)}</option>`).join('') : '<option value="">Pick a player first</option>';
   el.playersStat.disabled = !stats.length;
   if (el.playersForm) el.playersForm.hidden = tennis;
-  el.playersSide.value = playersState.side;
+  // A yes-or-no stat asks yes or no, and no amount (2027-01-02: "there's no double double stat to pick").
+  const yesNo = playerYesNo();
+  const sideKind = yesNo ? 'yesno' : 'number';
+  if (el.playersSide.dataset.kind !== sideKind) {
+    el.playersSide.dataset.kind = sideKind;
+    el.playersSide.innerHTML = yesNo ? '<option value="over">Yes</option><option value="under">No</option>' : '<option value="over">Over</option><option value="record">To record</option><option value="under">Under</option>';
+    const sideLabel = el.playersSide.closest('label')?.querySelector('span'); if (sideLabel) sideLabel.textContent = yesNo ? 'Yes or no' : 'Over, record, under';
+  }
+  el.playersSide.value = playerSide();
+  const pointField = el.playersPoint.closest('label'); if (pointField) pointField.hidden = yesNo;
+  el.playersForm?.classList.toggle('is-yesno', yesNo);
   if (document.activeElement !== el.playersPoint) el.playersPoint.value = playersState.point;
   const p = playersState.player;
   const injury = playersState.log?.player?.injury ?? null;
   el.playersPicked.innerHTML = tennis ? `<div class="players-card"><div><p class="trend-player">${esc(p.name)}<span class="trend-league">${esc(p.tag)}</span></p><p class="trend-line">${esc(p.meta ?? '')}</p></div><button type="button" class="players-clear" data-players-clear aria-label="Clear player">×</button></div>` : p ? `<div class="players-card">${avatarHtml({ playerName: p.name, team: p.team, sportKey: playerSportOf(p), headshot: p.headshot }, 'trend-avatar')}<div><p class="trend-player">${esc(p.name)}<small>${esc(p.team)}</small><span class="trend-league">${esc(p.tag ?? SPORT_SHORT[playerSportOf(p)] ?? '')}</span></p><p class="trend-line">${esc(p.position ?? '')}</p>${injuryTag(injury)}</div><button type="button" class="players-clear" data-players-clear aria-label="Clear player">✕</button></div>` : '';
-  el.playersSearchBtn.disabled = !(p && !tennis && playersState.stat && Number.isFinite(Number(playersState.point)) && playersState.point !== '');
+  el.playersSearchBtn.disabled = tennis || !playerReady();
   // A tennis player has no game log at a number here: his card from the Trends tab, every line open.
   if (tennis) { tennisTrendsState.open[`${p.tennis.tour}:${p.tennis.key}`] = true; el.playersResult.innerHTML = renderTennisTrendPlayer(p.tennis); el.playersStatus.textContent = 'Tennis lines are the highest number the player cleared in most of his recent matches; the full tour is on the Trends tab.'; return; }
   renderPlayerResult();
 }
+
+/** The stat picked, as the league lists it; a yes-or-no one (a double double, a triple double) has no number to set. */
+const playerStatMeta = () => (playersState.stats[playersState.sport] ?? []).find((s) => s.key === playersState.stat) ?? null;
+const playerYesNo = () => Boolean(playerStatMeta()?.yesNo);
+/** The number and the side a search runs on: a yes-or-no stat is "over a half" for yes and "under a half" for no. */
+const playerPoint = () => (playerYesNo() ? 0.5 : Number(playersState.point));
+const playerSide = () => (playerYesNo() ? (playersState.side === 'under' ? 'under' : 'over') : playersState.side);
+const playerReady = () => Boolean(playersState.player && playersState.stat && (playerYesNo() || (playersState.point !== '' && Number.isFinite(Number(playersState.point)))));
 
 /** The rows the filters leave, most recent first. */
 function filteredPlayerRows() {
@@ -10956,7 +10974,10 @@ function filteredPlayerRows() {
 function renderPlayerResult() {
   const log = playersState.log;
   if (!log) { el.playersResult.innerHTML = ''; return; }
-  const point = Number(playersState.point); const side = playersState.side;
+  const point = playerPoint(); const side = playerSide();
+  // A yes-or-no log (a double double): each game is a yes or a no, with its line beside it.
+  const yesNo = Boolean(log.yesNo);
+  const shown = (v) => (yesNo ? (v >= 1 ? 'Yes' : 'No') : String(v));
   const all = filteredPlayerRows();
   const n = playersState.window === 'all' ? all.length : Number(playersState.window.slice(1));
   const rows = all.slice(0, n);
@@ -10985,12 +11006,12 @@ function renderPlayerResult() {
       <div class="players-filter"><span>Games</span><div class="rate-chips">${[['all', `All ${all.length}`], ['l5', 'Last 5'], ['l10', 'Last 10'], ['l20', 'Last 20']].map(([k, label]) => `<button type="button" class="rate-chip ${playersState.window === k ? 'is-active' : ''}" data-players-window="${k}">${esc(label)}</button>`).join('')}</div></div>
     </div>
     <div class="detail-summary players-summary">
-      <span class="big ${rate === null ? '' : rateTone(rate)}">${rate === null ? '—' : pct(rate)}<small>${hits}/${counted.length} games ${side === 'record' ? `with ${esc(String(point))}+` : `${sideWord(side).toLowerCase()} ${esc(String(point))}`} ${esc(statLabel?.short ?? log.stat)}</small></span>
-      <span class="stats">Avg <b>${avg === null ? '—' : esc(String(Math.round(avg * 10) / 10))}</b> ▪ Median <b>${median === null ? '—' : esc(String(median))}</b></span>
+      <span class="big ${rate === null ? '' : rateTone(rate)}">${rate === null ? '—' : pct(rate)}<small>${hits}/${counted.length} games ${yesNo ? `${side === 'under' ? 'without' : 'with'} a` : side === 'record' ? `with ${esc(String(point))}+` : `${sideWord(side).toLowerCase()} ${esc(String(point))}`} ${esc(statLabel?.short ?? log.stat)}</small></span>
+      ${yesNo ? '' : `<span class="stats">Avg <b>${avg === null ? '—' : esc(String(Math.round(avg * 10) / 10))}</b> ▪ Median <b>${median === null ? '—' : esc(String(median))}</b></span>`}
     </div>
     ${chart.length ? `<div class="detail-chart ${chart.length > 12 ? 'is-dense' : ''}">
-      <span class="chart-line" style="top:${lineTop.toFixed(1)}%"></span><span class="chart-line-label" style="top:${lineTop.toFixed(1)}%">${esc(String(point))}</span>
-      ${chart.map((s) => `<div class="chart-col"><div class="chart-bar ${s.hit === 1 ? 'is-hit' : s.hit === null ? 'is-push' : 'is-miss'}" style="height:${Math.max(2, (s.value / max) * 100).toFixed(1)}%"></div><span class="chart-val ${s.hit === 1 ? 'is-hit' : s.hit === null ? '' : 'is-miss'}">${esc(String(s.value))}</span><span class="chart-opp">${esc(s.atVs ?? '')}${s.opponent ? `<img src="${esc(trendLogo(playerSportOf(log.player), s.opponent))}" alt="${esc(s.opponent)}" loading="lazy">` : ''}</span></div>`).join('')}
+      ${yesNo ? '' : `<span class="chart-line" style="top:${lineTop.toFixed(1)}%"></span><span class="chart-line-label" style="top:${lineTop.toFixed(1)}%">${esc(String(point))}</span>`}
+      ${chart.map((s) => `<div class="chart-col"><div class="chart-bar ${s.hit === 1 ? 'is-hit' : s.hit === null ? 'is-push' : 'is-miss'}" style="height:${Math.max(2, (s.value / max) * 100).toFixed(1)}%"${yesNo && s.detail ? ` title="${esc(s.detail)}"` : ''}></div><span class="chart-val ${s.hit === 1 ? 'is-hit' : s.hit === null ? '' : 'is-miss'}">${esc(shown(s.value))}</span><span class="chart-opp">${esc(s.atVs ?? '')}${s.opponent ? `<img src="${esc(trendLogo(playerSportOf(log.player), s.opponent))}" alt="${esc(s.opponent)}" loading="lazy">` : ''}</span></div>`).join('')}
     </div>` : '<p class="empty">No games match those filters.</p>'}
     <div class="detail-log">
       <div class="log-head">Final</div>
@@ -10998,14 +11019,14 @@ function renderPlayerResult() {
         <span class="log-date">${g.date ? esc(trendDateFmt.format(new Date(g.date))) : ''}</span>
         <span class="row-logos"><img src="${esc(trendLogo(playerSportOf(log.player), log.player.team))}" alt="" loading="lazy">${g.opponent ? `<img src="${esc(trendLogo(playerSportOf(log.player), g.opponent))}" alt="" loading="lazy">` : ''}</span>
         <span class="log-opp"><small>${esc((g.atVs ?? 'vs').toUpperCase())}</small>${esc(g.opponent ?? '')}</span>
-        <span class="log-score">${g.score ? esc(String(g.score).replace(/^[WLT]\s*/, '')) : ''} <span class="log-val">${esc(String(g.value))}</span></span>
+        <span class="log-score">${yesNo && g.detail ? `<span class="log-detail">${esc(g.detail)}</span>` : g.score ? esc(String(g.score).replace(/^[WLT]\s*/, '')) : ''} <span class="log-val">${esc(shown(g.value))}</span></span>
       </div>`).join('')}
     </div>`;
 }
 
 async function runPlayerSearch() {
   const p = playersState.player;
-  if (!p || !playersState.stat || playersState.point === '') return;
+  if (!p || !playerReady()) return;
   playersState.loading = true;
   el.playersStatus.textContent = `Loading ${p.name}'s game log…`;
   try {
@@ -11061,9 +11082,9 @@ el.playersView?.addEventListener('change', (event) => {
   const sel = event.target.closest('[data-players-opponent]');
   if (sel) { playersState.filters.opponent = sel.value; renderPlayerResult(); return; }
   if (event.target === el.playersStat) { playersState.stat = el.playersStat.value; playersState.log = null; renderPlayers(); }
-  if (event.target === el.playersSide) { playersState.side = ['over', 'record', 'under'].includes(el.playersSide.value) ? el.playersSide.value : 'over'; renderPlayerResult(); renderPlayers(); }
+  if (event.target === el.playersSide) { playersState.side = ['over', 'record', 'under'].includes(el.playersSide.value) ? el.playersSide.value : 'over'; renderPlayers(); }
 });
-el.playersPoint?.addEventListener('input', () => { playersState.point = el.playersPoint.value.trim(); el.playersSearchBtn.disabled = !(playersState.player && playersState.stat && playersState.point !== '' && Number.isFinite(Number(playersState.point))); if (playersState.log) renderPlayerResult(); });
+el.playersPoint?.addEventListener('input', () => { playersState.point = el.playersPoint.value.trim(); el.playersSearchBtn.disabled = !playerReady(); if (playersState.log) renderPlayerResult(); });
 el.playersQuery?.addEventListener('input', () => { playersState.focus = -1; if (playersState.player && el.playersQuery.value !== playersState.player.name) { playersState.player = null; playersState.log = null; renderPlayers(); } renderPlayerList(); });
 el.playersQuery?.addEventListener('focus', renderPlayerList);
 el.playersQuery?.addEventListener('keydown', (event) => {
